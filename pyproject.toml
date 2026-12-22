@@ -11,11 +11,11 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
   "pyvmomi>=8.0.3", "fastapi>=0.115", "uvicorn>=0.32", "cryptography>=44", "zstandard>=0.23",
-  "argon2-cffi>=23.1", "pyotp>=2.9", "segno>=1.6", "boto3>=1.36",
+  "argon2-cffi>=23.1", "pyotp>=2.9", "segno>=1.6",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "moto[server]", "httpx", "ruff", "bandit", "pip-audit"]
+dev = ["pytest", "httpx", "ruff", "bandit", "pip-audit"]
 
 [project.scripts]
 vmbackup = "vmbackup.cli:main"

@@ -7,22 +7,78 @@
     <SolidColorBrush x:Key="Line" Color="#C6D2CF"/>
     <SolidColorBrush x:Key="Bad" Color="#B3261E"/>
     <SolidColorBrush x:Key="Ground" Color="#E8EEED"/>
+    <SolidColorBrush x:Key="Ink" Color="#132625"/>
+    <SolidColorBrush x:Key="Sunk" Color="#F3F6F5"/>
+    <SolidColorBrush x:Key="Soft" Color="#D9E8E5"/>
+    <SolidColorBrush x:Key="Good" Color="#1F7A4D"/>
+    <SolidColorBrush x:Key="Warn" Color="#9A5B00"/>
+    <SolidColorBrush x:Key="Focus" Color="#D97A00"/>
+    <Style x:Key="FocusRing"><Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Rectangle Stroke="{StaticResource Focus}" StrokeThickness="2" Margin="-3" RadiusX="5" RadiusY="5"/></ControlTemplate></Setter.Value></Setter></Style>
     <Style TargetType="Button">
-      <Setter Property="Padding" Value="14,6"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Padding" Value="16,7"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Background" Value="White"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Edge" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="{StaticResource Act}"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="Edge" Property="Opacity" Value="0.8"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Edge" Property="Opacity" Value="0.5"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Main" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="{StaticResource Act}"/><Setter Property="Foreground" Value="White"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Act}"/><Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
-    <Style TargetType="TextBox"><Setter Property="Padding" Value="6,5"/><Setter Property="Margin" Value="0,2,0,12"/></Style>
-    <Style TargetType="PasswordBox"><Setter Property="Padding" Value="6,5"/><Setter Property="Margin" Value="0,2,0,12"/></Style>
-    <Style TargetType="ComboBox"><Setter Property="Padding" Value="6,5"/><Setter Property="Margin" Value="0,2,0,12"/></Style>
+    <Style TargetType="Label"><Setter Property="Padding" Value="0"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{StaticResource Ink}"/></Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="8,7"/><Setter Property="Margin" Value="0,3,0,14"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/></Style>
+    <Style TargetType="PasswordBox"><Setter Property="Padding" Value="8,7"/><Setter Property="Margin" Value="0,3,0,14"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/></Style>
+    <Style TargetType="ComboBox"><Setter Property="Padding" Value="8,7"/><Setter Property="Margin" Value="0,3,0,14"/></Style>
+    <Style TargetType="DataGridColumnHeader">
+      <Setter Property="Background" Value="White"/><Setter Property="Foreground" Value="{StaticResource Quiet}"/><Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="14,9"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="0,0,0,1"/>
+    </Style>
+    <Style TargetType="DataGridCell">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell">
+        <Border Background="{TemplateBinding Background}" Padding="14,0"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{StaticResource Soft}"/></Trigger></Style.Triggers>
+    </Style>
+    <Style TargetType="DataGridRow"><Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{StaticResource Sunk}"/></Trigger></Style.Triggers></Style>
     <Style TargetType="DataGrid">
       <Setter Property="AutoGenerateColumns" Value="False"/><Setter Property="IsReadOnly" Value="True"/>
       <Setter Property="SelectionMode" Value="Single"/><Setter Property="GridLinesVisibility" Value="Horizontal"/>
       <Setter Property="HorizontalGridLinesBrush" Value="{StaticResource Line}"/><Setter Property="HeadersVisibility" Value="Column"/>
-      <Setter Property="RowHeight" Value="34"/><Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="RowHeight" Value="40"/><Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
       <Setter Property="CanUserAddRows" Value="False"/>
+    </Style>
+    <!-- State is shown in words as well as colour. -->
+    <Style x:Key="StateText" TargetType="TextBlock">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Style.Triggers>
+        <Trigger Property="Text" Value="Protected"><Setter Property="Foreground" Value="{StaticResource Good}"/></Trigger>
+        <Trigger Property="Text" Value="Succeeded"><Setter Property="Foreground" Value="{StaticResource Good}"/></Trigger>
+        <Trigger Property="Text" Value="Overdue"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
+        <Trigger Property="Text" Value="Finished with warnings"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
+        <Trigger Property="Text" Value="No job"><Setter Property="Foreground" Value="{StaticResource Bad}"/></Trigger>
+        <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="{StaticResource Bad}"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="RailItem" TargetType="TabItem">
+      <Setter Property="Foreground" Value="#E6F1EF"/><Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
+        <Border x:Name="Bg" CornerRadius="4" Padding="14,10" Margin="10,2" Background="Transparent" Cursor="Hand">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Stroke="#E6F1EF" StrokeThickness="1.8" Width="18" Height="18" Stretch="Uniform" Margin="0,0,12,0" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+            <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+          </StackPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="#1FFFFFFF"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bg" Property="Background" Value="#33FFFFFF"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
   </Application.Resources>
 </Application>

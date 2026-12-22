@@ -58,6 +58,7 @@ The Windows app and guest agents pin the certificate, so they must be told about
 | Machines with the agent | This server | 8443/tcp | Agent backups |
 | This server | vCenter | 443/tcp | Everything |
 | This server | ESXi hosts | 443/tcp | Files and scripts in guests |
+| This server | Offsite NAS | 22/tcp | Offsite copy, if you use SSH |
 | ESXi hosts | This server | 111, 2049/tcp | Only while a VM runs from a backup |
 
 ## 6. The Windows app

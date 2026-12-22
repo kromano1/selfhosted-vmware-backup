@@ -16,6 +16,16 @@ function h(tag, props, ...kids) {
   return e;
 }
 
+const NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs, ...kids) { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); e.append(...kids.flat(9).filter(Boolean)); return e; }
+const PATHS = {
+  vms: "M4 5h16v10H4zM9 19h6M12 15v4", jobs: "M12 7v5l3.5 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z", activity: "M3 12h4l3-8 4 16 3-8h4", live: "M4 12a8 8 0 1 1 2.5 5.8M4 20v-4.5h4.5M10 9l5 3-5 3z",
+  agents: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4", repos: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", files: "M4 5h6l2 3h8v11H4z", play: "M7 4l12 8-12 8z", copy: "M8 8h12v12H8zM16 8V4H4v12h4", back: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3", disk: "M4 14h16v6H4zM6 14l2-9h8l2 9M16.5 17h.01",
+  check: "M5 12.5l4.5 4.5L19 7.5", warn: "M12 4L2.5 20h19zM12 10v5M12 17.5v.01", cross: "M6 6l12 12M18 6L6 18", lock: "M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3", shield: "M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+};
+const icon = (n, cls = "") => svg("svg", { viewBox: "0 0 24 24", class: `ico ${cls}`, "aria-hidden": "true" }, svg("path", { d: PATHS[n] }));
+
 let me = null, page = "vms", timer = 0, turn = 0;
 const can = (p) => me?.can.includes(p);
 
@@ -45,7 +55,9 @@ const when = (t) => t ? new Date(t * 1000).toLocaleString([], { weekday: "short"
 const ago = (t) => { if (!t) return "never"; const m = (Date.now() / 1000 - t) / 60; return m < 1 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const STATE = { success: ["Succeeded", "good"], warning: ["Finished with warnings", "warn"], failed: ["Failed", "bad"], running: ["Running", ""], queued: ["Waiting", "quiet"], cancelled: ["Cancelled", "quiet"] };
-const state = (s) => h(`span.state.${STATE[s]?.[1] || "x"}`, null, STATE[s]?.[0] || s);
+const MARK = { good: "check", warn: "warn", bad: "cross" };
+const mark = (cls, text) => h(`span.state.${cls}`, null, MARK[cls] && icon(MARK[cls]), text);
+const state = (s) => mark(STATE[s]?.[1] || "x", STATE[s]?.[0] || s);
 const CONSISTENT = { application: "Application-consistent", filesystem: "Filesystem-consistent", crash: "Crash-consistent" };
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -170,9 +182,9 @@ function codes(list) {
 // ---------------------------------------------------------------- frame
 const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["settings", "Settings", "admin"]];
 function frame() {
-  $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, "VMware Backup"),
-    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => go(id) }, label)),
-    h("div.who", null, me.name, h("br"), h("span.small", null, me.role), h("br"), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link"))), h("main", { id: "main", tabindex: "-1" })));
+  $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, h("img", { src: "/static/icon.svg", alt: "", width: 30, height: 30 }), h("span", null, "VMware Backup")),
+    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => go(id) }, icon(id), label)),
+    h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link"))), h("main", { id: "main", tabindex: "-1" })));
   $(".who .link").style.color = "inherit";
   go(location.hash.slice(1) || "vms");
 }
@@ -197,26 +209,48 @@ function strip(points) {
     h(`i${s ? "." + s : ""}${i === 29 ? ".now" : ""}`, { title: `${new Date(today - (29 - i) * day).toLocaleDateString([], { month: "short", day: "numeric" })}: ${n[i] ? plural(n[i], "restore point") : "none"}` })));
 }
 const VIEWS = {};
+const dayIndex = (t) => 29 - Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 86400e3);
+const dayName = (i) => new Date(new Date().setHours(12, 0, 0, 0) - (29 - i) * 86400e3).toLocaleDateString([], { month: "short", day: "numeric" });
+const axis = () => h("div.axis", { "aria-hidden": "true" }, [0, 8, 16, 29].map((i) => { const e = h("span", null, i === 29 ? "Today" : dayName(i)); e.style.gridColumn = i === 29 ? "25 / 31" : `${i + 1} / span 6`; return e; }));
+// New data stored each day, on the same 30-day axis as every row below it.
+function volume(points) {
+  const n = Array(30).fill(0);
+  for (const p of points) { const i = dayIndex(p.created); if (i >= 0 && i < 30) n[i] += p.stored || 0; }
+  const max = Math.max(...n, 1), total = n.reduce((a, b) => a + b, 0);
+  return { total, max, el: h("div.volume", { role: "img", "aria-label": `${fmt(total)} of new data stored in 30 days, at most ${fmt(max)} in one day` }, n.map((v, i) => { const e = h("i", { title: `${dayName(i)}: ${fmt(v)} stored` }); e.style.height = `${v ? Math.max(4, 100 * v / max) : 0}%`; return e; })) };
+}
+const fact = (label, value, sub) => h("div", null, h("dt", null, label), h("dd", null, value, sub && h("div.small.quiet", null, sub)));
 VIEWS.vms = async () => {
-  const [vms, points, vcs] = await Promise.all([get("/api/vms"), get("/api/points"), get("/api/vcenters")]);
-  if (!vcs.length) return [top("Connect your vCenter", "Backups start with a connection to vCenter and a place to store them."),
-    h("div.sheet.pad", null, h("p", null, "Add vCenter in Settings, add a repository, then create a job."), can("admin") && btn("Open settings", () => go("settings"), "main"))];
-  const by = Map.groupBy(points, (p) => p.vm_key);
-  const inScope = vms.filter((v) => !v.excluded), late = (v) => !v.last || Date.now() / 1000 - v.last > 2 * 86400;
+  const [vms, points, vcs, jobs, repos, runs] = await Promise.all([get("/api/vms"), get("/api/points"), get("/api/vcenters"), get("/api/jobs"), get("/api/repos"), get("/api/runs?limit=60")]);
+  if (!vcs.length) return [top("Three steps to your first backup"),
+    h("ol.steps", null, [["Connect vCenter", "Use the limited account that the setup script creates.", vcs.length], ["Add a repository", "A folder on storage that does not also hold your VMs.", repos.length], ["Create a job", "Choose the VMs, a time, and how long to keep them.", jobs.length]].map(([t, x, ok]) => h("li", null, h("b", null, t), ok ? mark("good", "Done") : "", h("p.quiet", null, x)))), can("admin") && btn("Connect vCenter", () => { tab = "vcenter"; go("settings"); }, "main")];
+  const by = Map.groupBy(points, (p) => p.vm_key), now = Date.now() / 1000;
+  const inScope = vms.filter((v) => !v.excluded), late = (v) => !v.last || now - v.last > 2 * 86400;
   const open = inScope.filter((v) => !v.covered), stale = inScope.filter((v) => v.covered && late(v));
   const rank = (v) => v.excluded ? 3 : !v.covered ? 0 : late(v) ? 1 : 2;
   vms.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  const good = inScope.length - open.length - stale.length;
+  const good = inScope.length - open.length - stale.length, vol = volume(points);
   const gone = [...by.keys()].filter((k) => !vms.some((v) => v.key === k) && !k.startsWith("agent-"));
-  const body = h("tbody", null, vms.map((v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
-    td(h("b", null, v.name), h("div.small.quiet", null, v.guest || "Unknown guest")), td(strip(by.get(v.key) || [])),
-    td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])),
-    td(v.excluded ? h("span.quiet", null, v.why) : !v.covered ? h("span.state.bad", null, "No job") : late(v) ? h("span.state.warn", null, "Overdue") : h("span.state.good", null, "Protected")))));
+  const next = jobs.filter((j) => j.next_run).sort((a, b) => a.next_run - b.next_run)[0], last = runs.find((r) => r.kind === "backup" && r.ended);
+  const failed = runs.filter((r) => r.status === "failed" && now - r.started < 86400).length;
+  const room = repos.filter((r) => r.total).sort((a, b) => a.free / a.total - b.free / b.total)[0];
+  const live = runs.find((r) => r.status === "running"); if (live) again(8000);
+  const row = (v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
+    td(h("b", null, v.name), h("div.small.quiet", null, [v.guest || "Unknown guest", v.size && fmt(v.size)].filter(Boolean).join(", "))), td(strip(by.get(v.key) || [])),
+    td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(plural((by.get(v.key) || []).length, "point").replace("0 points", "None")),
+    td(v.excluded ? h("span.quiet", null, v.why) : !v.covered ? mark("bad", "No job") : late(v) ? mark("warn", "Overdue") : mark("good", "Protected")));
+  const body = h("tbody", null, vms.map(row));
   return [
     top(open.length || stale.length ? `${good} of ${inScope.length} virtual machines are protected` : `All ${inScope.length} virtual machines are protected`,
-      [open.length && `${open.length} not in any job`, stale.length && `${stale.length} without a backup in the last two days`].filter(Boolean).join(", ") || null,
+      [open.length && `${open.length} not in any job`, stale.length && `${stale.length} without a backup in the last two days`].filter(Boolean).join(", ") || "Every VM in scope has a backup from the last two days.",
       h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
-    h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, ["Virtual machine", "Last 30 days", "Newest backup", "Status"].map((x) => h("th", { scope: "col" }, x)))), body)),
+    h("dl.facts", null,
+      live ? fact("Running now", btn(live.title, async () => watchRun(live.id), "link"), live.stats.total ? `${Math.round(100 * live.stats.done / live.stats.total)}% done` : "Starting") : fact("Last run", last ? state(last.status) : "Not yet", last && `${last.title}, ${ago(last.ended)}`),
+      fact("Next run", next ? when(next.next_run) : "Nothing scheduled", next?.name),
+      fact("Failures in 24 hours", failed ? mark("bad", String(failed)) : mark("good", "None"), failed ? "Open Activity for the reasons" : null),
+      fact("Tightest repository", room ? `${fmt(room.free)} free` : "None", room && `${room.name}, ${Math.round(100 * room.free / room.total)}% of ${fmt(room.total)}`)),
+    h("div.sheet", null, h("table.timeline", null, h("thead", null, h("tr", null, ["Virtual machine", "Last 30 days", "Newest backup", "Kept", "Status"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody.sum", null, h("tr", null, td(h("b", null, "New data stored"), h("div.small.quiet", null, `${fmt(vol.total)} in 30 days`)), td(vol.el, axis()), h("td", { colspan: 3 }, h("div.small.quiet", null, `Busiest day: ${fmt(vol.max)}`)))), body)),
     h("div.legend", null, h("span", null, h("i.k1"), "Application- or filesystem-consistent"), h("span", null, h("i.k2"), "Crash-consistent"), h("span", null, h("i.k3"), "No restore point")),
     gone.length > 0 && [h("h2", null, "Deleted or missing VMs with backups"), h("p.quiet", null, "These are no longer in vCenter, but you can still restore them."),
       table(["Virtual machine", "Last 30 days", "Newest backup"], gone.map((k) => { const p = by.get(k)[0]; return h("tr.pick", { tabindex: "0", onclick: () => go("point", k, null), onkeydown: (e) => e.key === "Enter" && go("point", k, null) }, td(h("b", null, p.vm_name)), td(strip(by.get(k))), td(ago(p.created))); }), "")],
@@ -225,35 +259,39 @@ VIEWS.vms = async () => {
 
 // ---------------------------------------------------------------- one VM and its restore points
 VIEWS.point = async (key, vm) => {
-  const pts = (await get("/api/points")).filter((p) => p.vm_key === key);
+  const [all, jobs] = await Promise.all([get("/api/points"), get("/api/jobs")]), pts = all.filter((p) => p.vm_key === key);
+  const mine = jobs.filter((j) => j.enabled && (j.select === "all" ? !j.vms.includes(key) : j.vms.includes(key))), next = mine.map((j) => j.next_run).filter(Boolean).sort()[0];
+  const stored = pts.reduce((a, p) => a + (p.stored || 0), 0), locked = pts.filter((p) => p.immutable_until > Date.now() / 1000).length;
   const name = vm?.name || pts[0]?.vm_name || "Virtual machine";
   const ref = (p) => ({ repo: p.repo, vm_key: p.vm_key, point: p.id });
   return [h("p", null, btn("All virtual machines", () => go("vms"), "link")),
-    top(name, pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet"),
-    pts.length > 0 && h("div.sheet.pad", null, strip(pts)),
+    top(name, [vm && [vm.guest, vm.disks && plural(vm.disks, "disk"), vm.vcenter_name].filter(Boolean).join(", "), pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet"].filter(Boolean).join(". ")),
+    h("dl.facts", null, fact("Newest backup", pts.length ? ago(pts[0].created) : "Never", pts.length && CONSISTENT[pts[0].consistency]), fact("Next backup", next ? when(next) : "None scheduled", mine.map((j) => j.name).join(", ") || "Not in any job"),
+      fact("Space added", fmt(stored), "New data across all restore points"), fact("Locked against deletion", locked ? `${locked} of ${pts.length}` : "None", locked ? "Nobody can delete these yet" : "Set a lock period in the job")),
+    pts.length > 0 && h("div.sheet.pad", null, h("h2", null, "Last 30 days"), h("div.big", null, volume(pts).el, strip(pts), axis())),
     table(["Taken", "Kind", "Contents", "New data", "Stored in", ""], pts.map((p) => h("tr", null,
-      td(h("b", null, p.kind === "damaged" ? p.id : when(p.created)), p.immutable_until > Date.now() / 1000 && h("div.small.quiet", null, `Locked until ${new Date(p.immutable_until * 1000).toLocaleDateString()}`)),
+      td(h("b", null, p.kind === "damaged" ? p.id : when(p.created)), p.immutable_until > Date.now() / 1000 && h("div.small.quiet", null, icon("lock"), `Locked until ${new Date(p.immutable_until * 1000).toLocaleDateString()}`)),
       td(p.kind === "damaged" ? h("span.bad", null, p.error) : [CONSISTENT[p.consistency], h("div.small.quiet", null, p.incremental ? "Changed blocks only" : "Everything read")]),
       td(p.kind === "files" ? `${plural(p.files, "file")}, ${fmt(p.size)}` : `${plural(p.disks.length, p.kind === "volumes" ? "volume" : "disk")}, ${fmt(p.disks.reduce((a, d) => a + d.capacity, 0))}`),
       td(fmt(p.stored)), td(p.repo_name),
       h("td.act", null, can("restore") && p.kind !== "damaged" && btn("Restore", () => restoreMenu(p, ref(p), vm), "main"), " ", can("run") && btn("More", () => moreMenu(p, ref(p)))))),
     "Run a job that includes this VM to create its first restore point.")];
 };
-const choice = (label, text, fn) => h("div.chk", null, h("div", null, btn(label, async () => { $("dialog")?.close(); await fn(); }), h("p.quiet.small", null, text)));
+const choice = (label, text, fn, ic = "check") => h("button.choice", { type: "button", onclick: async () => { $("dialog")?.close(); try { await fn(); } catch (e) { toast(e.message); } } }, icon(ic), h("span", null, h("b", null, label), h("span.quiet.small", null, text)));
 function restoreMenu(p, ref, vm) {
   const image = p.kind === "image";
   show(`Restore ${p.vm_name} from ${when(p.created)}`,
-    choice("Files and folders", "Open the backup and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref)),
-    image && [choice("Start it now from the backup", "Runs the VM within a minute or so, straight from the repository. Move it to real storage later.", () => instantVM(p, ref, vm)),
-      choice("Restore as a new VM", "Makes a full copy and leaves the original alone.", () => newVM(p, ref, vm)),
-      vm && choice("Roll this VM back", "Replaces the current disks. Everything changed since then is lost.", () => rollBack(p, ref, vm)),
-      choice("One disk", "Adds a disk from the backup to a VM you choose.", () => oneDisk(p, ref, vm))],
+    choice("Files and folders", "Open the backup and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref), "files"),
+    image && [choice("Start it now from the backup", "Runs the VM within a minute or so, straight from the repository. Move it to real storage later.", () => instantVM(p, ref, vm), "play"),
+      choice("Restore as a new VM", "Makes a full copy and leaves the original alone.", () => newVM(p, ref, vm), "copy"),
+      vm && choice("Roll this VM back", "Replaces the current disks. Everything changed since then is lost.", () => rollBack(p, ref, vm), "back"),
+      choice("One disk", "Adds a disk from the backup to a VM you choose.", () => oneDisk(p, ref, vm), "disk")],
     p.kind === "volumes" && h("p", null, "To write a whole volume back, run this on the machine: ", h("code", null, `vmbackup-agent restore -point ${p.id} -volume 0 -target D:`)));
 }
 function moreMenu(p, ref) {
   show(`${p.vm_name}, ${when(p.created)}`, h("p.small.quiet", null, "Restore point ", h("code", null, p.id)),
-    p.kind !== "damaged" && choice("Check every block", "Reads and decrypts the whole restore point to prove it is intact.", async () => { const r = await post("/api/points/verify", ref); watchRun(r.run); }),
-    can("admin") && choice("Delete this restore point", "Other restore points keep working.", async () => { await ask({ title: "Delete this restore point?", intro: `${p.vm_name} from ${when(p.created)} cannot be brought back.`, label: "Delete restore point", danger: true, proof: true, submit: (v) => post("/api/points/delete", { ...ref, ...v }) }); go("vms"); }));
+    p.kind !== "damaged" && choice("Check every block", "Reads and decrypts the whole restore point to prove it is intact.", async () => { const r = await post("/api/points/verify", ref); watchRun(r.run); }, "shield"),
+    can("admin") && choice("Delete this restore point", "Other restore points keep working.", async () => { await ask({ title: "Delete this restore point?", intro: `${p.vm_name} from ${when(p.created)} cannot be brought back.`, label: "Delete restore point", danger: true, proof: true, submit: (v) => post("/api/points/delete", { ...ref, ...v }) }); go("vms"); }, "trash"));
 }
 async function places(vm) {
   const vcs = await get("/api/vcenters"); if (!vcs.length) throw new Error("Connect a vCenter first");
@@ -390,7 +428,7 @@ async function editJob(j) {
     { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_days", label: "Days", type: "many", options: DAYS.map((d, i) => [i, d]), value: s.days, hint: "Leave all unticked for every day.", show: (v) => v.s_type === "daily" },
     { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" },
     { k: "g4", group: "Where, and for how long" },
-    { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, { k: "copy_repo", label: "Second copy", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "A different device protects you when the first one fails." },
+    { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." },
     { k: "r_last", label: "Newest restore points to keep", type: "number", min: 1, value: r.last }, { k: "r_daily", label: "Daily, for this many days", type: "number", min: 0, value: r.daily }, { k: "r_weekly", label: "Weekly, for this many weeks", type: "number", min: 0, value: r.weekly }, { k: "r_monthly", label: "Monthly, for this many months", type: "number", min: 0, value: r.monthly }, { k: "r_yearly", label: "Yearly, for this many years", type: "number", min: 0, value: r.yearly },
     { k: "immutable_days", label: "Lock each restore point for this many days", type: "number", min: 0, value: 7, hint: "Nobody can delete it through this server while it is locked." },
     { k: "full_every_days", label: "Read everything again every this many days", type: "number", min: 0, value: 7, hint: "Catches changes vSphere missed. It uses almost no extra space." },
@@ -461,8 +499,8 @@ async function editAgent(a, repos) {
 VIEWS.repos = async () => {
   const repos = await get("/api/repos");
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
-    repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), can("admin") && btn("Offsite copy", () => offsite(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
-      r.error ? h("p.bad", null, r.error) : [h("p", null, `${plural(r.points, "restore point")} in ${fmt(r.used)}. ${fmt(r.free)} free of ${fmt(r.total)}.`), h("div.meter", null, bar), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`), h("p.small.quiet", null, r.offsite.enabled ? `Copied offsite to ${r.offsite.bucket}${r.offsite.lock_days ? `, locked for ${plural(r.offsite.lock_days, "day")}` : ""}` : "No offsite copy")]); }), !repos.length && h("div.sheet.pad", null, h("p", null, "Mount a share from your NAS on this server, then add that folder here."))];
+    repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.offsite.enabled && can("run") && btn("Copy offsite now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), r.offsite.enabled && can("run") && btn("Check offsite copy", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run)), can("admin") && btn(r.offsite.enabled ? "Offsite settings" : "Set up offsite copy", () => offsite(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
+      r.error ? h("p.bad", null, r.error) : [h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "Mount a share from your NAS on this server, then add that folder here."))];
 };
 async function addRepo() {
   const r = await ask({ title: "Add a repository", label: "Add repository", fields: [{ k: "create", label: "This folder is", type: "select", options: [[true, "Empty: start a new repository"], [false, "Already a repository: open it"]] }, { k: "name", label: "Name" }, { k: "path", label: "Folder on this server", ph: "/mnt/backup-store/repo" },
@@ -471,9 +509,24 @@ async function addRepo() {
   if (r) { toast("Repository added"); go("repos"); }
 }
 async function offsite(r) {
-  const x = await ask({ title: `Offsite copy of ${r.name}`, intro: "Sends the encrypted files to S3-compatible storage once a day. The provider cannot read them.", label: "Save offsite copy", proof: true, values: r.offsite, fields: [{ k: "enabled", label: "Copy offsite", type: "check", value: true }, { k: "endpoint", label: "Endpoint", ph: "https://s3.us-east-1.wasabisys.com", hint: "Leave empty for AWS." }, { k: "region", label: "Region", ph: "us-east-1" }, { k: "bucket", label: "Bucket" }, { k: "prefix", label: "Folder in the bucket" }, { k: "key", label: "Access key" }, { k: "secret", label: "Secret key", type: "password", hint: r.offsite.key ? "Leave empty to keep the current one." : null },
-    { k: "lock_days", label: "Object Lock, in days", type: "number", min: 0, value: 30, hint: "Needs a bucket created with Object Lock. Even your own account cannot delete locked files." }, { k: "lock_mode", label: "Lock mode", type: "select", options: [["COMPLIANCE", "Compliance: nobody can shorten it"], ["GOVERNANCE", "Governance: a privileged account can"]], show: (v) => v.lock_days > 0 }], submit: (v) => api("PUT", `/api/repos/${r.id}/offsite`, v) });
-  if (x) { toast("Saved"); go("repos"); }
+  const o = r.offsite, { public_key } = await get("/api/offsite/key");
+  const box = (k) => $(`dialog [id^=f-${k}-]`), ssh = (v) => v.kind === "ssh";
+  const seen = h("p.small", { role: "status" }, o.host_key ? "The NAS's key is confirmed. Read it again only if you replaced the NAS." : "");
+  const x = await ask({ title: `Offsite copy of ${r.name}`, intro: "Keeps another NAS up to date by itself. Files are already encrypted, and an interrupted copy carries on where it stopped.", label: "Test and save", proof: true, values: o, fields: [
+    { k: "enabled", label: "Copy offsite automatically", type: "check", value: true },
+    { k: "g1", group: "Where" },
+    { k: "kind", label: "Reach the other NAS by", type: "select", options: [["ssh", "SSH: best over a VPN or a slow link"], ["folder", "A share already mounted on this server"]] },
+    { k: "host", label: "NAS address", ph: "10.20.0.10", show: ssh }, { k: "port", label: "SSH port", type: "number", value: 22, show: ssh }, { k: "user", label: "SSH user on the NAS", ph: "backup-store", show: ssh },
+    { k: "path", label: "Folder", ph: "/mnt/tank/backup-store-offsite", hint: "The full path on the NAS, or where the share is mounted on this server." },
+    { k: "host_key", label: "NAS SSH key", show: ssh, hint: "Filled in by the button below." },
+    { k: "g2", group: "When" },
+    { k: "when", label: "Copy", type: "select", options: [["after", "As soon as each backup job finishes"], ["daily", "At a set time"]] }, { k: "time", label: "Start time", type: "time", value: "03:00", show: (v) => v.when === "daily" },
+    { k: "mbit", label: "Speed limit in Mbit/s", type: "number", min: 0, value: 0, hint: "0 means no limit." },
+    { k: "keep_deleted_days", label: "Keep deleted files on the other NAS for this many days", type: "number", min: 1, value: 30, hint: "Your way back if someone deletes the backups here." }],
+  extra: h("div.note", null, h("p", null, h("b", null, "For SSH: "), "add this key to the NAS user's authorised keys. On TrueNAS it goes in the user's SSH public key box."), h("p.code.small", null, public_key),
+    btn("Read the NAS's SSH key", async () => { const k = await post("/api/offsite/host-key", { host: box("host").value.trim(), port: Number(box("port").value) }); box("host_key").value = k.host_key; seen.textContent = `Fingerprint ${k.fingerprint}. Compare it with the NAS before you save: run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub there.`; }), seen),
+  submit: (v) => api("PUT", `/api/repos/${r.id}/offsite`, { ...v, time: v.time || "03:00" }) });
+  if (x) { toast(x.waiting ? x.message : "Offsite copy saved"); go("repos"); }
 }
 
 // ---------------------------------------------------------------- settings
@@ -481,7 +534,7 @@ let tab = "checkup";
 const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["general", "General"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
 const SET = {
-  async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(h(`span.state.${x.ok ? "good" : "warn"}`, null, x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
+  async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
   async vcenter() { const v = await get("/api/vcenters"); return [h("p", null, btn("Add vCenter", () => editVC(), "main")), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const u = await get("/api/users"), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 14 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main")),

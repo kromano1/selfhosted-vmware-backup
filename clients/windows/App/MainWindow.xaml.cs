@@ -26,6 +26,18 @@ public partial class MainWindow : Window
         tray.DoubleClick += (_, _) => { Show(); WindowState = WindowState.Normal; Activate(); };
     }
 
+    internal MainWindow WithSample()
+    {
+        (vms, points) = (Sample.Vms, Sample.Points);
+        Headline.Text = "2 of 4 virtual machines are protected";
+        Who.Text = "Signed in as alex (admin)";
+        ShowVms();
+        Vms.SelectedItem = vms[3];
+        Points.SelectedIndex = 0;
+        RestoreButton.IsEnabled = true;
+        return this;
+    }
+
     public void SignIn()
     {
         timer.Stop();
@@ -73,7 +85,7 @@ public partial class MainWindow : Window
         {
             client.Dispose();
             client = null;
-            Dispatcher.BeginInvoke(SignIn);
+            _ = Dispatcher.BeginInvoke(SignIn);
         }
         catch (BackupException e) { Headline.Text = e.Message; }
         finally { busy = false; }

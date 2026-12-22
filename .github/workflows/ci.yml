@@ -25,14 +25,14 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends python3-guestfs libguestfs-tools qemu-system-x86 qemu-utils linux-image-virtual libnfs-utils nfs-common
+          sudo apt-get install -yq --no-install-recommends python3-guestfs libguestfs-tools qemu-system-x86 qemu-utils linux-image-virtual libnfs-utils nfs-common rsync openssh-server
           sudo chmod 0644 /boot/vmlinuz*
           sudo chmod 0666 /dev/kvm || true
       - name: Install, checking every hash
         run: |
           pip install --require-hashes --only-binary :all: -r requirements.lock
           pip install --no-deps -e .
-          pip install pytest httpx ruff bandit pip-audit 'moto[server]'
+          pip install pytest httpx ruff bandit pip-audit
       - run: ruff check src tests
       - run: bandit -q -r src -ll
       - run: pip-audit -r requirements.lock --disable-pip
@@ -106,10 +106,12 @@ jobs:
       - name: Open every window
         shell: pwsh
         run: |
-          $p = Start-Process out/VMwareBackup.exe '--self-test' -PassThru -Wait -RedirectStandardError err.txt
+          $p = Start-Process out/VMwareBackup.exe '--self-test','pictures' -PassThru -Wait -RedirectStandardError err.txt
           Get-Content err.txt
           if ($p.ExitCode) { throw "Self-test ended with $($p.ExitCode)" }
           Get-FileHash out/VMwareBackup.exe
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with: {name: windows-app-pictures, path: pictures, if-no-files-found: error}
       - name: Check the PowerShell scripts
         shell: pwsh
         run: |

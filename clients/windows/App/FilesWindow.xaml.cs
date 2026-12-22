@@ -14,6 +14,16 @@ public partial class FilesWindow : Window
 
     public FilesWindow() => InitializeComponent();
 
+    internal FilesWindow WithSample()
+    {
+        Title = "Files in sql-01";
+        Volumes.ItemsSource = new List<Volume> { new("v", "ntfs", "D:", "SQL", 107_374_182_400) };
+        Grid.ItemsSource = Sample.Files;
+        Where.Text = "/MSSQL";
+        Note.Text = "Double-click a folder to open it";
+        return this;
+    }
+
     public async void Open(BackupClient c, Point p)
     {
         ArgumentNullException.ThrowIfNull(c);
@@ -56,7 +66,7 @@ public partial class FilesWindow : Window
 
     private async void OnVolume(object sender, SelectionChangedEventArgs e)
     {
-        if (Volumes.SelectedItem is not Volume v) return;
+        if (client is null || Volumes.SelectedItem is not Volume v) return;
         volume = v.Id;
         await ListAsync("/");
     }

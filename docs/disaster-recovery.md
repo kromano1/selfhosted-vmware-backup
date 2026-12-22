@@ -11,7 +11,7 @@ sudo -u vmbackup /opt/vmbackup/venv/bin/vmbackup admin restore-settings --file /
 sudo systemctl start vmbackup
 ```
 
-Jobs, users and stored passwords come back. The offsite copy starts turned off, and the mail password must be entered again. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
+Jobs, users and stored passwords come back. The offsite copy starts turned off, because the new server has a new SSH key: add it on the NAS and turn the copy on again. The mail password must also be entered again. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
 
 ## Read a backup with no server and no vCenter
 
@@ -24,7 +24,7 @@ vmbackup recover /mnt/backup-store/repo --point ID --out /data/out   # write the
 qemu-img convert -O vmdk -o subformat=streamOptimized disk0.raw disk0.vmdk
 ```
 
-For an offsite copy, download the bucket's folder first, then use it the same way.
+An [offsite copy](offsite.md) works the same way: point the command at its folder.
 
 ## Practise
 

@@ -136,7 +136,8 @@ def load_settings(path, passphrase: str, db) -> None:
         cfg.pop("smtp_password", None)
         db.set_setting(k, cfg)
     for r in db.q("SELECT k FROM settings WHERE k LIKE 'offsite:%'"):
-        db.set_setting(r["k"], {**db.setting(r["k"]), "enabled": False, "secret": ""})
+        db.set_setting(r["k"], {**db.setting(r["k"]), "enabled": False})
+    db.x("DELETE FROM settings WHERE k LIKE 'offsite_state:%'")
     # The audit chain is keyed to the old server, so start a new one.
     db.x("DELETE FROM audit")
     db.set_setting("audit_head", 0)
@@ -216,7 +217,7 @@ def self_check(engine) -> list[dict]:
          "Set an immutability period on each job, and take storage snapshots of the repository share.")  # fmt: skip
     off = any((db.setting(f"offsite:{r['id']}") or {}).get("enabled") for r in db.q("SELECT id FROM repos"))
     rule("A second copy exists elsewhere", off or (jobs and all(j.get("copy_repo") for j in jobs)),
-         "Add a second repository to each job, or turn on the offsite copy.")  # fmt: skip
+         "Turn on the offsite NAS copy for each repository.")  # fmt: skip
     rule("Restores have been tested in the last 90 days",
          db.one("SELECT 1 FROM runs WHERE kind IN ('restore','files','boot test') AND status='success' AND started>?",
                 time.time() - 90 * 86400) or any(j.get("boot_test") for j in jobs),

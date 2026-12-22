@@ -59,6 +59,7 @@ class Run:
     def __init__(self, db: Database, rid: int):
         self.db, self.id = db, rid
         self.cancel = threading.Event()
+        self.repo: int | None = None  # the repository a backup wrote to
         self.stats: dict = {"read": 0, "stored": 0, "total": 0, "done": 0, "items": []}
         self._m = threading.Lock()
         self._saved = 0.0
@@ -275,8 +276,10 @@ class Engine:
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
             self.active.pop(rid, None)
             watch.syslog(self.db, f"run={rid} kind={kind} title={title!r} status={status}", 6 if status == "success" else 4)
-            if kind in ("backup", "verify", "maintenance"):
+            if kind in ("backup", "verify", "maintenance", "offsite"):
                 self.notify(title, status, error, run)
+            if kind == "backup" and run.repo:
+                offsite.after_job(self, run.repo)
 
         self.pool.submit(body)
         return rid
@@ -413,6 +416,7 @@ class Engine:
 
     def _job(self, run: Run, jid: int, name: str, spec: dict) -> None:
         repo = self.repo(spec["repo"])
+        run.repo = spec["repo"]
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
         vms = self.select_vms(spec)
@@ -1003,9 +1007,6 @@ class Engine:
             except RepositoryBusy as e:
                 run.log(str(e), "warning")
                 r = {"freed": 0, "packs_removed": 0, "packs_rewritten": 0}
-            cfg = self.db.setting(f"offsite:{rid}")
-            if cfg and cfg.get("enabled"):
-                offsite.mirror(self, run, repo, cfg)
             run.log(f"Freed {r['freed'] / 1e6:.1f} MB: {r['packs_removed']} packs removed, {r['packs_rewritten']} compacted")
 
         return self.start("maintenance", f"Clean up {nm}", user, work)
@@ -1022,6 +1023,7 @@ class Engine:
     def _tick(self, now: float) -> None:
         self._reap_browsers()
         self.agents.reap()
+        offsite.tick(self, now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)

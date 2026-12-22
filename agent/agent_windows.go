@@ -19,6 +19,7 @@ const (
 	ioctlDiskGetLengthInfo = 0x7405C
 	fsctlLockVolume        = 0x90018
 	fsctlDismountVolume    = 0x90020
+	fsctlExtendedIO        = 0x90083 // allows access past the file system's own end, up to the volume's
 	sectorSize             = 4096
 )
 
@@ -257,7 +258,7 @@ func openTarget(path string) (io.WriterAt, int64, io.Closer, error) {
 		return nil, 0, nil, err
 	}
 	var got uint32
-	for _, code := range []uint32{fsctlLockVolume, fsctlDismountVolume} {
+	for _, code := range []uint32{fsctlExtendedIO, fsctlLockVolume, fsctlDismountVolume} {
 		if err := syscall.DeviceIoControl(h, code, nil, 0, nil, 0, &got, nil); err != nil {
 			_ = syscall.CloseHandle(h)
 			return nil, 0, nil, fmt.Errorf("%s is in use: %w", path, err)

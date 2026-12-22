@@ -312,51 +312,139 @@ def test_agent_binary_enrols_and_checks_the_certificate(world, https, tmp_path):
     assert db.one("SELECT seen FROM agents")["seen"]
 
 
-def test_offsite_copy_is_a_working_repository(world):
-    boto3 = pytest.importorskip("boto3")
-    moto = pytest.importorskip("moto.server")
-    from vmbackup import offsite
-    from vmbackup.engine import Run
-    from vmbackup.repository import BLOCK_SIZE, BlockMap, DiskReader, Repository, Session
+def seeded(world):
+    from vmbackup.repository import BLOCK_SIZE, BlockMap, Session
 
     _, db, engine, a, tmp = world
     a.enrol()
-    phrase = "a very secret passphrase"
-    rid = a("POST", "/api/repos", {"name": "r", "path": str(tmp / "r"), "passphrase": phrase})["id"]
+    rid = a("POST", "/api/repos", {"name": "r", "path": str(tmp / "r"), "passphrase": "a very secret passphrase"})["id"]
     repo = engine.repo(rid)
-    data = secrets.token_bytes(BLOCK_SIZE)
-    with Session(repo) as s:
-        m = BlockMap(BLOCK_SIZE)
-        m[0] = s.add(data)
-        d = {"label": "Hard disk 1", "capacity": BLOCK_SIZE, "segments": m.save(s)}
-        s.flush()
-        repo.save_point({"id": "p", "vm_key": "v", "vm_name": "v", "created": time.time(), "disks": [d], "kind": "image"})
-    srv = moto.ThreadedMotoServer(ip_address="127.0.0.1", port=0)
-    srv.start()
+
+    def add(pid):
+        data = secrets.token_bytes(BLOCK_SIZE)
+        with Session(repo) as s:
+            m = BlockMap(BLOCK_SIZE)
+            m[0] = s.add(data)
+            d = {"label": "Hard disk 1", "capacity": BLOCK_SIZE, "segments": m.save(s)}
+            s.flush()
+            repo.save_point({"id": pid, "vm_key": "v", "vm_name": "v", "created": time.time(), "disks": [d], "kind": "image"})
+        return data
+
+    return db, engine, a, tmp, rid, repo, add
+
+
+def finish(db, engine, rid, ok="success"):
+    for _ in range(600):
+        r = db.one("SELECT * FROM runs WHERE id=?", rid)
+        if r["ended"] and rid not in engine.active:
+            assert r["status"] == ok, r
+            return r
+        time.sleep(0.05)
+    raise AssertionError("still running")
+
+
+def read_copy(folder, tmp, pid):
+    from vmbackup.repository import DiskReader, Repository
+
+    back = Repository.open(folder, "a very secret passphrase", tmp / ("c" + secrets.token_hex(3)), read_only=True)
+    r = DiskReader(back, back.load_point("v", pid)["disks"][0])
+    return r.pread(r.size, 0)
+
+
+def test_offsite_folder_copy(world, monkeypatch):
+    import os
+
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one, two = add("p1"), add("p2")
+    far = tmp / "far"
+    body = {"kind": "folder", "path": str(far), "keep_deleted_days": 5}
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)}, 409)  # not mounted
+    far.mkdir()
+    r = a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)}, 409)
+    assert "own disk" in r["error"]
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)})
+    copy = far / repo.id
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert read_copy(copy, tmp, "p1") == one and read_copy(copy, tmp, "p2") == two
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/check")["run"])
+
+    # Deletions here are held back there.
+    repo.delete_point("v", "p1")
+    repo.collect_garbage()
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert not (copy / "points" / "v" / "p1.vmbp").exists() and read_copy(copy, tmp, "p2") == two
+    today = next((copy / ".deleted").iterdir())
+    assert (today / "points" / "v" / "p1.vmbp").exists() and list((today / "packs").rglob("*"))
+    today.rename(today.with_name("2020-01-01"))
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert list((copy / ".deleted").iterdir()) == []
+
+    # Damage on the far side is found, and then repaired by a deep check followed by a copy.
+    pack = next(p for p in (copy / "packs").rglob("*") if p.is_file())
+    raw = bytearray(pack.read_bytes())
+    raw[100] ^= 1
+    st = pack.stat()
+    pack.write_bytes(raw)
+    os.utime(pack, ns=(st.st_atime_ns, st.st_mtime_ns))  # bit rot does not touch the date
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/check")["run"], "failed")
+    assert "missing or different" in r["error"]
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert read_copy(copy, tmp, "p2") == two
+
+    # An unmounted share must stop the copy, never fill the local disk.
+    (copy / ".vmbackup-offsite").unlink()
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"], "failed")
+    assert "not ready" in r["error"]
+
+
+def test_offsite_copy_over_ssh(world):
+    import getpass
+    import os
+    import shutil
+    import socket
+
+    sshd = shutil.which("sshd", path="/usr/sbin")
+    if not sshd or os.geteuid() != 0:
+        pytest.skip("needs root and an SSH server")
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data = add("p1")
+    os.makedirs("/run/sshd", exist_ok=True)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp / "hk")], check=True)
+    (tmp / "auth").write_text(a("GET", "/api/offsite/key")["public_key"] + "\n")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    (tmp / "sshd.conf").write_text(
+        f"Port {port}\nListenAddress 127.0.0.1\nHostKey {tmp}/hk\nAuthorizedKeysFile {tmp}/auth\nStrictModes no\n"
+        "PasswordAuthentication no\nUsePAM no\nPermitRootLogin prohibit-password\nPidFile none\n"
+    )
+    srv = subprocess.Popen([sshd, "-D", "-e", "-f", str(tmp / "sshd.conf")], stderr=subprocess.DEVNULL)
     try:
-        url = f"http://127.0.0.1:{srv.get_host_and_port()[1]}"
-        s3 = boto3.client("s3", endpoint_url=url, aws_access_key_id="k", aws_secret_access_key="s", region_name="us-east-1")
-        s3.create_bucket(Bucket="backups", ObjectLockEnabledForBucket=True)
-        body = {"endpoint": url, "bucket": "backups", "key": "k", "secret": "s", "lock_days": 7}
-        a("PUT", f"/api/repos/{rid}/offsite", {**body, "allow_http": True, "proof": a.proof(db)})
-        assert "secret" not in a("GET", "/api/repos")[0]["offsite"]
-        run = Run(db, 1)
-        offsite.mirror(engine, run, repo, db.setting(f"offsite:{rid}"))
-        keys = [o["Key"] for o in s3.list_objects_v2(Bucket="backups")["Contents"]]
-        assert s3.head_object(Bucket="backups", Key=keys[0])["ObjectLockMode"] == "COMPLIANCE"
-        for k in keys:
-            f = tmp / "back" / k.split("/", 1)[1]
-            f.parent.mkdir(parents=True, exist_ok=True)
-            s3.download_file("backups", k, str(f))
-        back = Repository.open(tmp / "back", phrase, tmp / "bc", read_only=True)
-        assert DiskReader(back, back.load_point("v", "p")["disks"][0]).pread(BLOCK_SIZE, 0) == data
-        repo.delete_point("v", "p")
-        repo.collect_garbage()
-        offsite.mirror(engine, run, repo, db.setting(f"offsite:{rid}"))
-        left = [o["Key"] for o in s3.list_objects_v2(Bucket="backups").get("Contents", [])]
-        assert not any("/packs/" in k or "/points/" in k for k in left)
-        assert s3.list_object_versions(Bucket="backups")["Versions"], "locked copies outlive the delete"
-        with pytest.raises(offsite.OffsiteError):
-            offsite.client(engine, {**db.setting(f"offsite:{rid}"), "allow_http": False})
+        time.sleep(1)
+        k = a("POST", "/api/offsite/host-key", {"host": "127.0.0.1", "port": port})
+        assert k["fingerprint"].startswith("SHA256:")
+        (tmp / "far").mkdir()
+        body = {"kind": "ssh", "host": "127.0.0.1", "port": port, "user": getpass.getuser(), "path": str(tmp / "far"), "mbit": 800}
+        a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": k["host_key"], "proof": a.proof(db)})
+        finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+        assert read_copy(tmp / "far" / repo.id, tmp, "p1") == data
+        # Another machine answering at that address is refused.
+        other = "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAIJ1lb2x0aGVydGhhbnRoZXJlYWxrZXlmb3J0aGlzdGVzdHgx"
+        r = a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": other, "proof": a.proof(db)}, 409)
+        assert "key has changed" in r["error"]
     finally:
-        srv.stop()
+        srv.terminate()
+
+
+@pytest.mark.parametrize("change", [{"path": "/x/../etc"}, {"path": "/a b/c"}, {"path": "relative/x"}, {"user": "-oProxyCommand=x"},
+                                    {"host": "-oProxyCommand=x"}, {"host_key": "ssh-ed25519 AAAA\nevil * x"}])  # fmt: skip
+def test_offsite_settings_cannot_inject_options(change):
+    from vmbackup.offsite import OffsiteError, check_config
+
+    good = {"kind": "ssh", "host": "nas.example.lan", "user": "backup", "path": "/mnt/tank/x", "host_key": "ssh-ed25519 AAAA"}
+    check_config(good)
+    with pytest.raises(OffsiteError):
+        check_config({**good, **change})

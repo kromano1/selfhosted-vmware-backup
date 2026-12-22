@@ -265,15 +265,17 @@ class SettingsIn(M):
 
 class OffsiteIn(M):
     enabled: bool = True
-    endpoint: Annotated[str, Field(max_length=300)] = ""
-    allow_http: bool = False
-    region: Annotated[str, Field(max_length=60)] = ""
-    bucket: Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{3,63}$")]
-    prefix: Annotated[str, Field(max_length=200, pattern=r"^[A-Za-z0-9._/-]*$")] = ""
-    key: Annotated[str, Field(max_length=200)]
-    secret: Secret = ""
-    lock_days: Annotated[int, Field(ge=0, le=3650)] = 0
-    lock_mode: Literal["COMPLIANCE", "GOVERNANCE"] = "COMPLIANCE"
+    kind: Literal["ssh", "folder"] = "ssh"
+    host: Annotated[str, Field(max_length=253)] = ""
+    port: Annotated[int, Field(ge=1, le=65535)] = 22
+    user: Annotated[str, Field(max_length=32)] = ""
+    host_key: Annotated[str, Field(max_length=2000)] = ""
+    path: Annotated[str, Field(max_length=300)]
+    when: Literal["after", "daily"] = "after"
+    time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "03:00"
+    days: list[Annotated[int, Field(ge=0, le=6)]] = []
+    mbit: Annotated[int, Field(ge=0, le=100000)] = 0
+    keep_deleted_days: Annotated[int, Field(ge=1, le=3650)] = 30
     proof: Proof
 
 
@@ -390,7 +392,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def _delete_repo(a: dict) -> None:
         engine.close_repo(a["id"])
         db.x("DELETE FROM repos WHERE id=?", a["id"])
-        db.x("DELETE FROM settings WHERE k=?", f"offsite:{a['id']}")
+        for k in ("offsite", "offsite_next", "offsite_state"):
+            db.x("DELETE FROM settings WHERE k=?", f"{k}:{a['id']}")
 
     def _delete_job(a: dict) -> None:
         db.x("DELETE FROM jobs WHERE id=?", a["id"])
@@ -641,8 +644,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def repos(u=View):
         out = []
         for r in db.q("SELECT id,name,path FROM repos ORDER BY name"):
-            off = db.setting(f"offsite:{r['id']}") or {}
-            r["offsite"] = {k: v for k, v in off.items() if k != "secret"}
+            r["offsite"] = offsite.status(engine, r["id"])
             try:
                 out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"]))})
             except (EngineError, RepositoryError, OSError) as e:
@@ -683,19 +685,32 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         log(req, u, "verification started", str(rid))
         return {"run": engine.verify(rid, None, None, u["name"])}
 
+    @app.get("/api/offsite/key")
+    def offsite_key(u=Admin):
+        return {"public_key": offsite.public_key(engine)}
+
+    @app.post("/api/offsite/host-key")
+    def offsite_host_key(u=Admin, host: str = Body(max_length=253), port: int = Body(22, ge=1, le=65535)):
+        return offsite.scan_host_key(host, port)
+
     @app.put("/api/repos/{rid}/offsite")
     def set_offsite(rid: int, b: OffsiteIn, req: Request, u=Admin):
         prove(req, u, b.proof, "offsite copy")
         old = db.setting(f"offsite:{rid}") or {}
-        cfg = b.model_dump(exclude={"proof", "secret"})
-        cfg["secret"] = db.seal(b.secret, "offsite").hex() if b.secret else old.get("secret", "")
-        if not cfg["secret"]:
-            raise HTTPException(400, "Enter the secret key")
-        if old.get("enabled") and not b.enabled:
-            return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid})
+        if not b.enabled:
+            return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid}) if old.get("enabled") else {"ok": True}
+        cfg = b.model_dump(exclude={"proof"})
+        offsite.prepare(engine, engine.repo(rid), cfg)
         db.set_setting(f"offsite:{rid}", cfg)
-        log(req, u, "offsite copy changed", f"{b.endpoint or 'AWS'} {b.bucket}")
+        db.set_setting(f"offsite_next:{rid}", offsite.first(cfg, time.time()))
+        log(req, u, "offsite copy changed", f"{b.user + '@' + b.host + ':' if b.kind == 'ssh' else ''}{b.path}")
         return {"ok": True}
+
+    @app.post("/api/repos/{rid}/offsite/{what}")
+    def run_offsite(rid: int, what: Literal["copy", "check"], req: Request, u=Run):
+        run = offsite.start(engine, rid, u["name"], what == "check")
+        log(req, u, f"offsite {what} started", str(rid))
+        return {"run": run}
 
     # ------------------------------------------------------------------ guest credentials
 

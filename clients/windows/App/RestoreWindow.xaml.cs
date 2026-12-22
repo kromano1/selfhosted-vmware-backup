@@ -12,6 +12,18 @@ public partial class RestoreWindow : Window
 
     public RestoreWindow() => InitializeComponent();
 
+    internal RestoreWindow WithSample()
+    {
+        point = Sample.Points[0];
+        Heading.Text = $"Restore {point.VmName} from {point.Taken}";
+        Host.ItemsSource = new List<Named> { new("h", "esxi-01", null) };
+        Store.ItemsSource = new List<Named> { new("d", "vsanDatastore", 2_400_000_000_000) };
+        Net.ItemsSource = new List<Named> { new("", "No network adapters", null) };
+        Host.SelectedIndex = Store.SelectedIndex = Net.SelectedIndex = 0;
+        AsNew.IsChecked = true;
+        return this;
+    }
+
     public async Task LoadAsync(BackupClient c, Point p)
     {
         ArgumentNullException.ThrowIfNull(c);

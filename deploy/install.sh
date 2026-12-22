@@ -7,6 +7,7 @@ say() { printf '\n== %s\n' "$*"; }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] || die "run this with sudo"
+# shellcheck disable=SC1091
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || echo "Warning: only Ubuntu 24.04 is tested. This is $PRETTY_NAME."
 [[ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" == VMware* ]] || die "this must be a VM in the vCenter it protects"
@@ -21,7 +22,8 @@ say "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -yq --no-install-recommends open-vm-tools python3-venv python3-guestfs libguestfs-tools \
-  qemu-system-x86 qemu-utils linux-image-virtual ntfs-3g xfsprogs btrfs-progs nfs-common
+  qemu-system-x86 qemu-utils linux-image-virtual ntfs-3g xfsprogs btrfs-progs nfs-common \
+  rsync openssh-client
 
 say "Keeping this server from touching attached disks"
 # Without these, Linux may start LVM, RAID or multipath on another VM's disk the moment it appears.
