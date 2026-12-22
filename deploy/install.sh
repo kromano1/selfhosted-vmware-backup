@@ -33,6 +33,29 @@ activate() {
   systemctl daemon-reload
 }
 
+# The setting lives in vCenter, not in this VM. Offer to change it there, and always end here: it needs a restart.
+turn_on_disk_ids() {
+  [[ -t 0 && -z "${VMBACKUP_UPDATE:-}" ]] ||
+    die "set disk.EnableUUID to TRUE in this VM's advanced settings, then power it off and on. Run this in a terminal to have it done for you"
+  echo "One setting is missing. Getting ready to turn it on."
+  local tools answer=0
+  tools=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$tools'" EXIT
+  export DEBIAN_FRONTEND=noninteractive
+  { apt-get update -q && apt-get install -yq --no-install-recommends open-vm-tools python3-venv; } >"$tools/log" 2>&1 ||
+    { tail -5 "$tools/log"; die "could not install the packages this needs"; }
+  /usr/bin/python3 -m venv "$tools/venv"
+  "$tools/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
+  PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 "$tools/venv/bin/python" deploy/prepare-vm.py || answer=$?
+  case $answer in
+    0) echo "Restarting. Afterwards, run this again: sudo $PWD/deploy/install.sh"; systemctl reboot ;;
+    3) echo "Restart when it suits you (sudo reboot), then run this again: sudo $PWD/deploy/install.sh" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+}
+
 [[ $EUID -eq 0 ]] || die "run this with sudo"
 root=/opt/vmbackup
 state=/var/lib/vmbackup
@@ -46,8 +69,7 @@ if [[ -z "${VMBACKUP_TEST_INSTALL:-}" ]]; then # The build tests this script on 
   say "Checking the VM's settings"
   grep -qs '^vmw_pvscsi' /proc/modules || [[ -d /sys/bus/pci/drivers/vmw_pvscsi ]] || die "add a VMware Paravirtual SCSI controller to this VM"
   root_disk=$(lsblk -nso NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2=="disk"{gsub(/[^a-z0-9]/,"",$1); print $1; exit}')
-  grep -qsi '^naa\.6000c29' "/sys/block/$root_disk/device/wwid" ||
-    die "set disk.EnableUUID to TRUE in this VM's advanced settings (deploy/create-vcenter-role.ps1 can do it), then power-cycle it"
+  grep -qsi '^naa\.6000c29' "/sys/block/$root_disk/device/wwid" || turn_on_disk_ids
 fi
 
 say "Installing packages"
