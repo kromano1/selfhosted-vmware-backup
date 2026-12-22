@@ -73,7 +73,7 @@ jobs:
           truncate -s 600M /tmp/lvm.img
           dev=$(sudo losetup -f --show /tmp/lvm.img)
           sudo pvcreate -q "$dev" && sudo vgcreate -q testvg "$dev" && sudo lvcreate -q -L 200M -n data testvg
-          sudo mkfs.ext4 -q /dev/testvg/data && sudo mkdir -p /mnt/data && sudo mount /dev/testvg/data /mnt/data
+          sudo mkfs.ext4 -q /dev/testvg/data && sudo udevadm settle && sudo mkdir -p /mnt/data && sudo mount /dev/testvg/data /mnt/data
       - name: Test on a real LVM snapshot
         if: runner.os == 'Linux'
         run: sudo env "PATH=$PATH" VMBACKUP_TEST_MOUNT=/mnt/data go test -v ./...
