@@ -1,29 +1,61 @@
 #!/usr/bin/env bash
-# Installs or upgrades Selfhosted VMware Backup on an Ubuntu 24.04 VM. Safe to run again.
-set -euo pipefail
+# Installs or upgrades Selfhosted VMware Backup on an Ubuntu 24.04 or 26.04 VM. Safe to run again.
+# If a new version does not start, the old one is put back.
+set -Eeuo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
+# Undo a half-done switch, whatever went wrong after the old version was stopped.
+switched=0
+go_back() {
+  trap - ERR
+  set +e
+  if [[ -n "$previous" ]]; then
+    echo "Going back to the version that worked."
+    systemctl stop vmbackup
+    if [[ -f $state/before-update.db ]]; then
+      runuser -u vmbackup -- sh -c "cd $state && rm -f vmbackup.db-wal vmbackup.db-shm && cp before-update.db vmbackup.db"
+    fi
+    activate "$previous"
+    rm -rf "$new"
+    systemctl start vmbackup && die "the new version did not start, so the old one is running again. Nothing was lost."
+    die "neither version starts. See: journalctl -u vmbackup"
+  fi
+  die "the server did not start. See: journalctl -u vmbackup"
+}
+activate() {
+  ln -sfn "$1" "$root/current.new"
+  mv -T "$root/current.new" "$root/current"
+  install -m 644 "$1"/units/* /etc/systemd/system/
+  install -m 755 "$1/updater.py" "$root/updater.py"
+  systemctl daemon-reload
+}
+
 [[ $EUID -eq 0 ]] || die "run this with sudo"
+root=/opt/vmbackup
+state=/var/lib/vmbackup
 # shellcheck disable=SC1091
 . /etc/os-release
-[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || echo "Warning: only Ubuntu 24.04 is tested. This is $PRETTY_NAME."
-[[ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" == VMware* ]] || die "this must be a VM in the vCenter it protects"
+[[ "$ID" == ubuntu && ( "$VERSION_ID" == 24.04 || "$VERSION_ID" == 26.04 ) ]] ||
+  echo "Warning: only Ubuntu 24.04 and 26.04 are tested. This is $PRETTY_NAME."
+if [[ -z "${VMBACKUP_TEST_INSTALL:-}" ]]; then # The build tests this script on machines that are not VMware VMs.
+  [[ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" == VMware* ]] || die "this must be a VM in the vCenter it protects"
 
-say "Checking the VM's settings"
-grep -qs '^vmw_pvscsi' /proc/modules || [[ -d /sys/bus/pci/drivers/vmw_pvscsi ]] || die "add a VMware Paravirtual SCSI controller to this VM"
-root_disk=$(lsblk -nso NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2=="disk"{gsub(/[^a-z0-9]/,"",$1); print $1; exit}')
-grep -qsi '^naa\.6000c29' "/sys/block/$root_disk/device/wwid" ||
-  die "set disk.EnableUUID to TRUE in this VM's advanced settings (deploy/create-vcenter-role.ps1 can do it), then power-cycle it"
+  say "Checking the VM's settings"
+  grep -qs '^vmw_pvscsi' /proc/modules || [[ -d /sys/bus/pci/drivers/vmw_pvscsi ]] || die "add a VMware Paravirtual SCSI controller to this VM"
+  root_disk=$(lsblk -nso NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2=="disk"{gsub(/[^a-z0-9]/,"",$1); print $1; exit}')
+  grep -qsi '^naa\.6000c29' "/sys/block/$root_disk/device/wwid" ||
+    die "set disk.EnableUUID to TRUE in this VM's advanced settings (deploy/create-vcenter-role.ps1 can do it), then power-cycle it"
+fi
 
 say "Installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -yq --no-install-recommends open-vm-tools python3-venv python3-guestfs libguestfs-tools \
   qemu-system-x86 qemu-utils linux-image-virtual ntfs-3g xfsprogs btrfs-progs nfs-common \
-  rsync openssh-client
+  rsync openssh-client git
 
 say "Keeping this server from touching attached disks"
 # Without these, Linux may start LVM, RAID or multipath on another VM's disk the moment it appears.
@@ -44,30 +76,100 @@ if [[ -f /etc/mdadm/mdadm.conf ]] && ! grep -q '^md' /proc/mdstat 2>/dev/null; t
   grep -q '^AUTO -all' /etc/mdadm/mdadm.conf || echo 'AUTO -all' >>/etc/mdadm/mdadm.conf
 fi
 
-say "Installing the server"
-id vmbackup &>/dev/null || useradd --system --home-dir /var/lib/vmbackup --shell /usr/sbin/nologin vmbackup
+say "Installing the new version beside the old one"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+[[ "$version" =~ ^[0-9.]+$ ]] || die "pyproject.toml has no version"
+id vmbackup &>/dev/null || useradd --system --home-dir $state --shell /usr/sbin/nologin vmbackup
 getent group kvm >/dev/null || groupadd --system kvm
-install -d -m 755 /opt/vmbackup
+previous=$(readlink -f $root/current 2>/dev/null || true)
+[[ -d "$previous/venv" ]] || previous=
+new=$root/releases/$version.$(date +%Y%m%d%H%M%S)
+install -d -m 755 $root $root/releases "$new" "$new/build" "$new/units"
+cleanup() { [[ "$switched" == 1 ]] || rm -rf "$new"; }
+trap cleanup EXIT
+cp -R src pyproject.toml README.md LICENSE "$new/build/"
+/usr/bin/python3 -m venv "$new/venv"
+"$new/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
+"$new/venv/bin/pip" install -q --no-deps "$new/build"
+rm -rf "$new/build"
+install -m 644 deploy/vmbackup.service deploy/vmbackup-update* "$new/units/"
+install -m 755 deploy/updater.py "$new/updater.py"
+echo "$version" >"$new/VERSION"
+
+# Rebuilt only when the packages it is made from have changed.
+made_from=$(dpkg-query -W 'libguestfs*' 'linux-image*' 2>/dev/null | sha256sum)
+if [[ "$(cat $root/appliance.from 2>/dev/null)" != "$made_from" || ! -d $root/appliance ]]; then
+  say "Building the isolated file browser (a few minutes)"
+  rm -rf $root/appliance.new
+  install -d -m 755 $root/appliance.new
+  libguestfs-make-fixed-appliance $root/appliance.new
+  chmod -R a+rX $root/appliance.new
+fi
+
+say "Setting up updates"
+install -d -m 755 /etc/vmbackup /var/lib/vmbackup-update
+install -m 644 deploy/known-hosts /etc/vmbackup/known-hosts
+if [[ -z "${VMBACKUP_UPDATE:-}" ]]; then
+  # Look at the checkout as the person who made it, not as root.
+  as_owner=(runuser -u "${SUDO_USER:-root}" --)
+  origin=$("${as_owner[@]}" git -C "$PWD" remote get-url origin 2>/dev/null || true)
+  [[ -f /etc/vmbackup/update.json ]] || python3 -I - "${origin:-https://github.com/kromano1/selfhosted-vmware-backup}" <<'PY'
+import json, sys
+open("/etc/vmbackup/update.json", "w").write(json.dumps({"repo": sys.argv[1], "require_signature": True}, indent=2) + "\n")
+PY
+  if [[ "$origin" == *git@github.com* && ! -f /etc/vmbackup/update-key ]]; then
+    while read -r _ key; do
+      key=${key/#\~/$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)}
+      # Only a key that works without a passphrase can be used while nobody is watching.
+      if [[ -f "$key" ]] && "${as_owner[@]}" env GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -i '$key'" \
+        git ls-remote -q "$origin" HEAD &>/dev/null; then
+        install -m 600 "$key" /etc/vmbackup/update-key
+        echo "Copied the key you cloned with ($key) to /etc/vmbackup/update-key, so updates can use it. Only root can read it."
+        break
+      fi
+    done < <("${as_owner[@]}" ssh -G git@github.com 2>/dev/null | grep '^identityfile ')
+  fi
+fi
+# A signed update may replace the key it was signed with. A first install takes the key that came with it.
+if grep -qs '^[^#]' deploy/release-signers && [[ -n "${VMBACKUP_UPDATE:-}" || ! -s /etc/vmbackup/release-signers ]]; then
+  install -m 644 deploy/release-signers /etc/vmbackup/release-signers
+fi
+ln -sfn $root/updater.py /usr/local/sbin/vmbackup-update
+
+say "Switching to version $version"
 systemctl stop vmbackup 2>/dev/null || true
-/usr/bin/python3 -m venv --clear /opt/vmbackup/venv
-/opt/vmbackup/venv/bin/pip install -q --require-hashes --only-binary :all: -r requirements.lock
-/opt/vmbackup/venv/bin/pip install -q --no-deps .
-
-say "Building the isolated file browser (a few minutes)"
-rm -rf /opt/vmbackup/appliance.new
-install -d -m 755 /opt/vmbackup/appliance.new
-libguestfs-make-fixed-appliance /opt/vmbackup/appliance.new
-chmod -R a+rX /opt/vmbackup/appliance.new
-rm -rf /opt/vmbackup/appliance
-mv /opt/vmbackup/appliance.new /opt/vmbackup/appliance
-
-install -d -m 755 /etc/vmbackup
+switched=1
+trap go_back ERR
+if [[ -f $state/vmbackup.db ]]; then
+  # shellcheck disable=SC2016
+  runuser -u vmbackup -- /usr/bin/python3 -I -c '
+import os, sqlite3, sys
+os.umask(0o077)
+os.chdir(sys.argv[1])
+if os.path.exists("before-update.db"): os.unlink("before-update.db")
+a, b = sqlite3.connect("vmbackup.db"), sqlite3.connect("before-update.db")
+a.backup(b)' $state
+fi
+if [[ -d $root/appliance.new ]]; then
+  rm -rf $root/appliance
+  mv $root/appliance.new $root/appliance
+  echo "$made_from" >$root/appliance.from
+fi
+[[ -L $root/venv ]] || rm -rf $root/venv
+ln -sfn current/venv $root/venv
 install -m 644 /sys/class/dmi/id/product_uuid /etc/vmbackup/proxy-uuid
-install -m 644 deploy/vmbackup.service /etc/systemd/system/vmbackup.service
-systemctl daemon-reload
-systemctl enable --now vmbackup
+activate "$new"
+systemctl enable -q vmbackup vmbackup-update.socket vmbackup-update-check.timer
+# This returns only once the console answers, or fails.
+systemctl start vmbackup
+sleep 5
+systemctl is-active -q vmbackup
+trap - ERR
+systemctl start vmbackup-update.socket vmbackup-update-check.timer
+for old in "$root"/releases/*; do
+  [[ "$old" == "$new" || "$old" == "$previous" ]] || rm -rf "$old"
+done
 
-for _ in $(seq 60); do [[ -f /var/lib/vmbackup/tls.crt ]] && break; sleep 0.5; done
 say "Installed"
 echo "Console:      https://$(hostname -I | awk '{print $1}'):8443"
 echo "Fingerprint:  $(openssl x509 -in /var/lib/vmbackup/tls.crt -noout -fingerprint -sha256 | cut -d= -f2)"

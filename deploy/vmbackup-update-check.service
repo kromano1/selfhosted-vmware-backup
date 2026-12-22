@@ -1,0 +1,8 @@
+[Unit]
+Description=Look for a new version of Selfhosted VMware Backup
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/vmbackup/updater.py check

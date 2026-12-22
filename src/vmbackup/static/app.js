@@ -183,7 +183,7 @@ function codes(list) {
 const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["settings", "Settings", "admin"]];
 function frame() {
   $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, h("img", { src: "/static/icon.svg", alt: "", width: 30, height: 30 }), h("span", null, "VMware Backup")),
-    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => go(id) }, icon(id), label)),
+    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => { if (id === "settings" && me.update) tab = "updates"; go(id); } }, icon(id), label, id === "settings" && me.update && h("span.new", { title: `Version ${me.update} is available` }, "Update"))),
     h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link"))), h("main", { id: "main", tabindex: "-1" })));
   $(".who .link").style.color = "inherit";
   go(location.hash.slice(1) || "vms");
@@ -531,7 +531,7 @@ async function offsite(r) {
 
 // ---------------------------------------------------------------- settings
 let tab = "checkup";
-const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["general", "General"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
+const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
 const SET = {
   async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
@@ -543,10 +543,46 @@ const SET = {
       { k: "n", group: "Tell me when something fails" }, { k: "webhook", label: "Webhook", ph: "https://" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from" }, { k: "smtp_host", label: "Mail server" }, { k: "smtp_port", label: "Port", type: "number" }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", hint: "Leave empty to keep the current one." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
       { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }], submit: (v) => api("PUT", "/api/settings", v) })) { toast("Settings saved"); go("settings"); } }, "main")),
     table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Failure notices", [s.mail_to, s.webhook && "webhook"].filter(Boolean).join(", ") || "Off"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
+  async updates() {
+    const u = await get("/api/update"), a = u.available;
+    if (u.state === "installing") { updating(u.version); return []; }
+    const lines = (x) => x.map((n) => [x.length > 1 && h("h3", null, `Version ${n.version}`), h("ul", null, n.changes.map((c) => h("li", null, c)))]);
+    const install = async () => { if (await ask({ title: `Update to version ${a.version}?`, intro: "The console goes away for about a minute. Your settings are saved first, and the old version comes back by itself if the new one does not start.", label: "Update now", proof: true, submit: (v) => post("/api/update/install", { ...v, version: a.version }) })) updating(a.version); };
+    const app = await get("/api/app/windows");
+    return [
+      u.state === "failed" && u.error && h("div.note.bad", { role: "alert" }, h("b", null, `The update to ${u.version} did not work. `), u.error, " ", u.log?.length > 0 && btn("Show details", () => show("What the installer said", h("pre.log", null, u.log.join("\n"))), "link")),
+      u.state === "done" && u.finished > Date.now() / 1000 - 86400 && h("div.note.good", null, `Updated from ${u.previous} to ${u.current} ${ago(u.finished)}.`),
+      !u.installed && h("div.note", null, "The updater is not installed on this server. Run deploy/install.sh once more to add it."),
+      u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "This server does not know whose releases to trust yet. On the server, run ", h("code", null, "sudo vmbackup-update trust 'YOUR PUBLIC KEY'"), ". docs/updates.md explains how to make the key."),
+      u.problem && h("div.note", null, u.problem), (u.refused || []).map((r) => h("div.note.bad", null, `Not offered: ${r}.`)),
+      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "This release is not signed, because signatures are turned off on this server."), lines(a.notes),
+        u.busy.length > 0 && h("p.warn", null, `Wait for this first: ${u.busy.join(", ")}`), btn(`Update to ${a.version}`, install, "main"))
+        : h("div.sheet.pad", null, h("h2", null, `Version ${u.current}`), h("p", null, u.checked && !u.problem && u.ready ? "This is the newest version." : "No newer version is known.")),
+      h("p.row", null, btn("Check now", async () => { try { await post("/api/update/check"); } finally { me = await get("/api/me"); frame(); } }), h("span.quiet.small", null, u.checked ? `Last checked ${ago(u.checked)}. It also checks by itself every day.` : "It checks by itself every day.")),
+      table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Signatures", u.signed ? "Required" : h("span.warn", null, "Off")], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server. Get it from the project's Releases page."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
+    ];
+  },
   async approvals() { const a = await get("/api/approvals"), act = (x, d) => btn(d === "approve" ? "Approve" : "Reject", async () => { if (await ask({ title: `${d === "approve" ? "Approve" : "Reject"} this request?`, intro: `${x.user} asked to ${x.action}: ${x.title}`, label: d === "approve" ? "Approve" : "Reject", danger: d === "approve", proof: true, submit: (v) => post(`/api/approvals/${x.id}/${d}`, v) })) go("settings"); }); return table(["Request", "Asked by", "When", "Status", ""], a.map((x) => h("tr", null, td(h("b", null, x.action), h("div.small.quiet", null, x.title)), td(x.user), td(when(x.ts)), td(x.status === "waiting" ? "Waiting" : `${x.status} by ${x.decided_by}`), h("td.act", null, x.status === "waiting" && [x.user !== me.name && act(x, "approve"), " ", act(x, "reject")]))), "No requests. When a second administrator is required, deletions wait here."); },
   async snapshots() { return [h("p", null, "Snapshots older than three days. They slow VMs down and can fill a datastore."), table(["Virtual machine", "Snapshot", "Age", "vCenter"], (await get("/api/snapshots")).map((s) => h("tr", null, td(h("b", null, s.vm)), td(s.name), td(plural(Math.round(s.days), "day")), td(s.vcenter))), "No old snapshots.")]; },
   async audit() { const a = await get("/api/audit"); return [h(`div.note.${a.check.ok ? "good" : "bad"}`, null, a.check.ok ? `The log is intact. ${plural(a.check.entries, "entry").replace("entrys", "entries")} checked.` : "Entries were changed or removed. Compare with your syslog server."), table(["When", "Who", "From", "What", "Details"], a.entries.map((e) => h("tr", null, td(when(e.ts)), td(e.user), td(e.ip), td(e.action), td(e.detail))), "")]; },
 };
+// The server restarts in the middle of this, so a request that fails here is expected.
+function updating(version) {
+  clearTimeout(timer); turn++;
+  const step = h("p", { role: "status" }, "Starting"), since = Date.now();
+  gate(h("div.box", null, h("h1", null, `Updating to ${version}`), h("p.quiet", null, "You can close this page. The update carries on without it."), h("div.bar.busy", null, h("i")), step));
+  const look = async () => {
+    try {
+      const r = await fetch("/api/update", { credentials: "same-origin", headers: { "X-Requested-With": "vmbackup" } });
+      if (r.status === 401) return location.reload();
+      const u = await r.json();
+      if (u.state === "installing") step.textContent = u.step || "Starting";
+      else if (Date.now() - since > 25000 || u.finished > since / 1000 - 5) { location.hash = "settings"; return location.reload(); }
+    } catch { step.textContent = "The server is restarting"; }
+    setTimeout(look, 2000);
+  };
+  setTimeout(look, 1500);
+}
 async function editVC(x) {
   const own = x ? "" : (await get("/api/self")).uuid;
   const host = () => $("dialog input[id^=f-host]").value.trim(), port = () => Number($("dialog input[id^=f-port]").value);

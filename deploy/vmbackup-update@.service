@@ -1,0 +1,10 @@
+[Unit]
+Description=Update Selfhosted VMware Backup
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/vmbackup/updater.py socket
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+TimeoutStopSec=15min

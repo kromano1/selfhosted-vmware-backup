@@ -13,7 +13,7 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import __version__, instant
+from . import __version__, instant, update
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -225,5 +225,9 @@ def self_check(engine) -> list[dict]:
     rule("Failures are reported", (db.setting("notify") or {}).get("webhook") or (db.setting("notify") or {}).get("mail_to"),
          "Set up email or a webhook in Settings.")  # fmt: skip
     rule("Audit entries leave this server", (db.setting("syslog") or {}).get("host"), "Forward to a syslog server.")
+    up = update.state()
+    rule("This server runs the newest version", not up["available"], "Install the new version under Settings, Updates.")
+    rule("New versions are looked for every day", up["ready"] and not up["problem"] and time.time() - (up["checked"] or 0) < 3 * 86400,
+         "Finish setting up updates under Settings, Updates.")  # fmt: skip
     rule("The audit log is intact", db.verify_audit()["ok"], "Entries were changed or removed. Investigate.")
     return out

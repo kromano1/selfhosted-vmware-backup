@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, watch
+from . import __version__, apps, instant, offsite, update, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -292,6 +292,11 @@ class Only(M):
     proof: Proof
 
 
+class UpdateIn(M):
+    version: Annotated[str, Field(pattern=r"^\d{1,6}\.\d{1,6}\.\d{1,6}$")]
+    proof: Proof
+
+
 def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str = "") -> FastAPI:  # noqa: C901
     app = FastAPI(title="Selfhosted VMware Backup", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     auth = Auth(db)
@@ -322,7 +327,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return r
 
     for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
-                        (instant.InstantError, 409), (offsite.OffsiteError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
+                        (instant.InstantError, 409), (offsite.OffsiteError, 409),
+                        (update.UpdateError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
 
         def handler(_req, e, status=status):
             return JSONResponse({"error": str(e)}, status)
@@ -485,7 +491,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def me(u: dict = Depends(partial)):
         return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "must_change": bool(u["must_change"]),
                 "need_mfa": not u["mfa"] and db.setting("require_mfa", True), "can": sorted(ROLES[u["role"]]),
-                "version": __version__, "fingerprint": fingerprint}  # fmt: skip
+                "version": __version__, "fingerprint": fingerprint,
+                "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
 
     @app.post("/api/me/password")
     def change_password(b: PasswordChange, req: Request, u: dict = Depends(partial)):
@@ -1014,6 +1021,45 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.get("/api/checkup")
     def checkup(u=Admin):
         return watch.self_check(engine)
+
+    # ------------------------------------------------------------------ updates
+
+    @app.get("/api/update")
+    def update_state(u=Admin):
+        return {**update.state(), "busy": engine.busy()}
+
+    @app.post("/api/update/check")
+    def update_check(req: Request, u=Admin):
+        log(req, u, "update check")
+        update.ask("check")
+        return {"ok": True}
+
+    @app.post("/api/update/install")
+    def update_install(b: UpdateIn, req: Request, u=Admin):
+        prove(req, u, b.proof, f"update to {b.version}")
+        if update.running():
+            raise EngineError("An update is already running")
+        if b.version != update.available():
+            raise EngineError("That version is no longer the newest. Check again.")
+        with engine._m:
+            if busy := engine.busy():
+                raise EngineError(f"Wait until this finishes, then update: {', '.join(busy[:3])}")
+            update.hold()
+        log(req, u, "update started", f"{__version__} to {b.version}")
+        update.ask("install", b.version)
+        return {"ok": True}
+
+    @app.get("/api/app/windows")
+    def windows_app(u=View):
+        if not update.APP.exists():
+            return {"version": "", "size": 0, "sha256": ""}
+        return {"version": __version__, "size": update.APP.stat().st_size, "sha256": update.app_hash()}
+
+    @app.get("/api/app/windows/file")
+    def windows_app_file(u=View):
+        if not update.APP.exists():
+            raise HTTPException(404, "This server has no copy of the Windows app")
+        return FileResponse(update.APP, filename="VMwareBackup.exe", media_type="application/octet-stream")
 
     # ------------------------------------------------------------------ guest agents: administration
 

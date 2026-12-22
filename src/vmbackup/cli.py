@@ -65,6 +65,14 @@ def open_db(state: Path):
     return Database(state / "vmbackup.db", load_master_key(state / "master.key"))
 
 
+def tell_systemd(text: str) -> None:
+    """Tell systemd the console answers now. The installer goes back to the old version if this never comes."""
+    where = os.environ.pop("NOTIFY_SOCKET", "")
+    if where:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(text.encode(), "\0" + where[1:] if where.startswith("@") else where)
+
+
 def serve(a) -> int:
     import uvicorn
 
@@ -105,7 +113,14 @@ def serve(a) -> int:
 
     cfg.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
     cfg.ssl.set_ciphers("ECDHE+AESGCM:ECDHE+CHACHA20")
-    uvicorn.Server(cfg).run()
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)
+            if self.started:
+                tell_systemd("READY=1")
+
+    Server(cfg).run()
     engine.stop.set()
     return 0
 

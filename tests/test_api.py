@@ -1,5 +1,6 @@
 import json
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -8,9 +9,10 @@ import pyotp
 import pytest
 from fastapi.testclient import TestClient
 
+from vmbackup import update
 from vmbackup.api import create_app
 from vmbackup.db import Database
-from vmbackup.engine import Engine
+from vmbackup.engine import Engine, EngineError
 
 PW = "Tr0ub4dor&3-long-enough"
 
@@ -177,6 +179,72 @@ def test_two_person_approval(world):
     b("POST", f"/api/approvals/{w}/approve", {"proof": b.proof(db)}, 404)
     a("PUT", "/api/settings", {"four_eyes": False, "proof": a.proof(db)})
     assert a("GET", "/api/settings")["four_eyes"], "turning approvals off needs approval too"
+
+
+class Asked(list):
+    offer = None
+
+
+@pytest.fixture
+def updater(tmp_path, monkeypatch):
+    """Stands in for the root updater: records what the console asks for."""
+    monkeypatch.setattr(update, "SOCKET", tmp_path / "up.sock")
+    monkeypatch.setattr(update, "STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(update, "APP", tmp_path / "app.exe")
+    monkeypatch.setattr(update, "_asked", 0.0)
+    asked = Asked()
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(str(update.SOCKET))
+    srv.listen()
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            with c:
+                asked.append(json.loads(c.recv(1024)))
+                c.sendall(b'{"error": "Nope"}\n' if asked[-1]["version"] == "6.6.6" else b'{"ok": true}\n')
+
+    threading.Thread(target=loop, daemon=True).start()
+    asked.offer = lambda v: update.STATUS.write_text(json.dumps({"available": {"version": v}, "ready": True})) if v else None
+    yield asked
+    srv.close()
+
+
+def test_update_from_the_console(world, updater):
+    _, db, engine, a, _ = world
+    a.enrol()
+    go = "/api/update/install"
+    a("POST", go, {"version": "9.0.0", "proof": a.proof(db)}, 409)  # nothing is on offer
+    updater.offer("9.0.0")
+    assert a("GET", "/api/me")["update"] == "9.0.0"
+    a("POST", go, {"version": "9.0.0", "proof": {"password": a.pw}}, 403)
+    a("POST", go, {"version": "9.0.0", "proof": {"password": "wrong", "code": a.code(db)}}, 403)
+    a("POST", go, {"version": "9.0.0; id", "proof": a.proof(db)}, 422)
+    run = engine.external_run("backup", "Nightly", "alex")
+    assert "Nightly" in a("POST", go, {"version": "9.0.0", "proof": a.proof(db)}, 409)["error"]
+    engine.active.pop(run.id)
+    assert not updater, "nothing reached the updater yet"
+    a("POST", go, {"version": "9.0.0", "proof": a.proof(db)})
+    assert list(updater) == [{"op": "install", "version": "9.0.0"}]
+    with pytest.raises(EngineError, match="being updated"):
+        engine.start("backup", "x", "x", lambda r: None)
+    update._asked = 0.0
+    updater.offer("6.6.6")
+    assert a("POST", go, {"version": "6.6.6", "proof": a.proof(db)}, 409)["error"] == "Nope"
+    assert not update.running(), "a refused update must not block new jobs"
+    for role in ("viewer", "operator", "restorer"):
+        c = add_user(world, role, role)
+        c("GET", "/api/update", status=403)
+        c("POST", "/api/update/check", {}, 403)
+        assert c("GET", "/api/me")["update"] == ""
+        assert c("GET", "/api/app/windows")["version"] == ""
+        c("GET", "/api/app/windows/file", status=404)
+        update.APP.write_bytes(b"MZ")
+        assert c("GET", "/api/app/windows/file").content == b"MZ" and len(c("GET", "/api/app/windows")["sha256"]) == 64
+        update.APP.unlink()
 
 
 def test_audit_log_detects_tampering(world):

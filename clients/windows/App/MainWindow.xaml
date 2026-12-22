@@ -23,6 +23,10 @@
       <StackPanel>
         <TextBlock x:Name="Headline" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" Foreground="{StaticResource Ink}"/>
         <TextBlock x:Name="Who" Foreground="{StaticResource Quiet}" Margin="0,2,0,0"/>
+        <StackPanel x:Name="News" Orientation="Horizontal" Margin="0,10,0,0" Visibility="Collapsed">
+          <TextBlock x:Name="NewsText" VerticalAlignment="Center" Margin="0,0,14,0" TextWrapping="Wrap" Foreground="{StaticResource Ink}"/>
+          <Button x:Name="NewsButton" Style="{StaticResource Main}" Click="OnNews"/>
+        </StackPanel>
       </StackPanel>
     </DockPanel>
     <TabControl x:Name="Tabs" Grid.Row="1" Grid.ColumnSpan="2" SelectionChanged="OnTab" ItemContainerStyle="{StaticResource RailItem}">
