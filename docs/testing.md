@@ -4,7 +4,7 @@
 - Repository: encryption, deduplication, corruption, tampering, clean-up, interrupted writes, index rebuild, copies
 - Engine against a simulated vCenter with the real VMware client library: full and incremental backups, retention, failures, crash clean-up, new-VM restore, roll-back, single disk, replicas, and starting a VM from a backup
 - File browsing and file-level backup on a real ext4 filesystem
-- The NFS server, with an independent NFS client
+- The NFS server, with an independent NFS client library and mounted by the Linux kernel
 - Sign-in, roles, approvals and the audit log, plus a check that every API route needs a session
 - Offsite copies to a folder and over a real SSH connection: resuming order, held-back deletions, damage repair, a changed host key
 - The guest agent on real Windows shadow copies and real Linux LVM snapshots
