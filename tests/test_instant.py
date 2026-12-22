@@ -26,7 +26,10 @@ def nfs(env, monkeypatch):
     real = VCenter.mount_nfs
 
     def mount(self, host, address, path, name):
-        return real(self, host, address, path, str(env.engine.state / "instant" / name))
+        try:
+            return real(self, host, address, path, str(env.engine.state / "instant" / name))
+        except KeyError:  # some simulator versions leave the type out of the reply
+            return vim.Datastore(next(d["id"] for d in self.list_targets()["datastores"] if d["name"] == name), self.si._stub)
 
     monkeypatch.setattr(VCenter, "mount_nfs", mount)
 

@@ -59,6 +59,24 @@ class FakeStorage:
         return str(self.ensure(att.file, att.capacity))
 
 
+def allocated(path: Path) -> list[tuple[int, int]]:
+    """The 1 MB blocks that hold data, found without reading the holes of a large sparse file."""
+    out, pos, size = [], 0, path.stat().st_size
+    with open(path, "rb") as f:
+        while pos < size:
+            try:
+                start = os.lseek(f.fileno(), pos, os.SEEK_DATA)
+            except OSError:
+                break
+            end = os.lseek(f.fileno(), start, os.SEEK_HOLE)
+            for i in range(start // MB, (end + MB - 1) // MB):
+                f.seek(i * MB)
+                if f.read(MB).strip(b"\0"):
+                    out.append((i * MB, MB))
+            pos = max(end, (end + MB - 1) // MB * MB)
+    return sorted(set(out))
+
+
 def sim_vcenter(storage: FakeStorage):
     class SimVCenter(VCenter):
         quiesce_works = True
@@ -104,8 +122,7 @@ def sim_vcenter(storage: FakeStorage):
         def changed_areas(self, vm, snap, disk, change_id):
             storage.log.append(f"cbt {change_id}")
             if change_id == "*":
-                data = storage.path(disk.file).read_bytes()
-                return [(i, MB) for i in range(0, len(data), MB) if data[i : i + MB].strip(b"\0")]
+                return allocated(storage.path(disk.file))
             since = int(change_id.split("/")[1])
             return [(o, n) for e, o, n in storage.writes.get(disk.file, []) if e >= since]
 

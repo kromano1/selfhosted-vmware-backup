@@ -41,6 +41,8 @@ jobs:
       - name: Simulated vCenter and the agent
         run: |
           git clone -q --depth 1 -b v0.52.0 https://github.com/vmware/govmomi "$RUNNER_TEMP/govmomi"
+          # vcsim answers a request for an unset property with the wrong message type
+          python tests/fix_vcsim.py "$RUNNER_TEMP/govmomi"
           (cd "$RUNNER_TEMP/govmomi/vcsim" && go build -o "$RUNNER_TEMP/vcsim" .)
           cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vmbackup-agent" .
       - name: Tests
