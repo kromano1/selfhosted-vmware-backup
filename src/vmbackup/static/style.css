@@ -73,7 +73,7 @@ code,.code{font-family:ui-monospace,Consolas,monospace;font-size:.92em;overflow-
 .codes{columns:2;font-family:ui-monospace,Consolas,monospace;margin:.5rem 0 1rem;padding:.75rem 1rem;background:var(--sunk)}
 .log{font-size:.92rem;max-height:22rem;overflow:auto;background:var(--sunk);padding:.7rem .9rem}.log div{display:grid;grid-template-columns:5.5rem 1fr;gap:.5rem}
 .rail .new{margin-left:auto;background:#fff;color:#12494a;border-radius:3px;padding:.05rem .4rem;font-size:.85rem;font-weight:650}
-.release{border-left:4px solid var(--act)}.release ul{margin:.5rem 0 1rem;padding-left:1.2rem;max-width:70ch}.release li{margin:.25rem 0}
+.release p,.sheet td{overflow-wrap:anywhere}.release{border-left:4px solid var(--act)}.release ul{margin:.5rem 0 1rem;padding-left:1.2rem;max-width:70ch}.release li{margin:.25rem 0}
 .bar.busy{height:.6rem;background:var(--soft);overflow:hidden;margin:1rem 0}.bar.busy i{display:block;height:100%;width:35%;background:var(--act)}
 @media(prefers-reduced-motion:no-preference){.bar.busy i{animation:slide 1.6s ease-in-out infinite alternate}@keyframes slide{to{transform:translateX(186%)}}}
 pre.log{white-space:pre-wrap;overflow-wrap:anywhere}

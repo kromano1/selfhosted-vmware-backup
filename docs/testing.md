@@ -8,9 +8,11 @@
 - Sign-in, roles, approvals and the audit log, plus a check that every API route needs a session
 - Offsite copies to a folder and over a real SSH connection: resuming order, held-back deletions, damage repair, a changed host key
 - The guest agent on real Windows shadow copies and real Linux LVM snapshots
-- That every window of the Windows app opens
+- That every window of the Windows app opens, and that the running program can replace itself
+- On real Ubuntu 24.04 and 26.04 machines: the installer, an update started from the console's API, a broken version being undone with its settings, and the updater refusing unsigned, forged, renamed and older releases
 
 **Not tested anywhere yet**
+- The first release published to GitHub, and the Windows app fetching itself from one
 - Real vCenter and ESXi 7 or 8. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
 - Hot-adding a disk, and Linux finding it
 - Real VSS quiescing through VMware Tools

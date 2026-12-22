@@ -77,7 +77,7 @@ public partial class MainWindow : Window
     private async void OnNews(object sender, RoutedEventArgs e)
     {
         if (client is null) return;
-        if (release is null) { OnConsole(sender, e); return; }
+        if (release is null) { OpenConsole("/#updates"); return; }
         if (Environment.ProcessPath is not { } program) return;
         NewsButton.IsEnabled = false;
         NewsText.Text = $"Downloading version {release.Version}\u2026";
@@ -209,11 +209,13 @@ public partial class MainWindow : Window
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync(true);
 
-    private void OnConsole(object sender, RoutedEventArgs e)
+    private void OnConsole(object sender, RoutedEventArgs e) => OpenConsole("/");
+
+    private static void OpenConsole(string page)
     {
         // Only an https address that already passed validation reaches the shell.
         if (Uri.TryCreate(Settings.Load().Server, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps)
-            Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(new Uri(u, page).AbsoluteUri) { UseShellExecute = true })?.Dispose();
     }
 
     private async void OnSignOut(object sender, RoutedEventArgs e)

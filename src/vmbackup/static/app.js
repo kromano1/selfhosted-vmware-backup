@@ -189,6 +189,7 @@ function frame() {
   go(location.hash.slice(1) || "vms");
 }
 async function go(id, ...args) {
+  if (id === "updates") { tab = id; id = "settings"; }
   if (!VIEWS[id]) id = "vms";
   page = id; clearTimeout(timer); const mine = ++turn;
   if (id !== "point") location.hash = id;
@@ -550,7 +551,7 @@ const SET = {
     const install = async () => { if (await ask({ title: `Update to version ${a.version}?`, intro: "The console goes away for about a minute. Your settings are saved first, and the old version comes back by itself if the new one does not start.", label: "Update now", proof: true, submit: (v) => post("/api/update/install", { ...v, version: a.version }) })) updating(a.version); };
     const app = await get("/api/app/windows");
     return [
-      u.state === "failed" && u.error && h("div.note.bad", { role: "alert" }, h("b", null, `The update to ${u.version} did not work. `), u.error, " ", u.log?.length > 0 && btn("Show details", () => show("What the installer said", h("pre.log", null, u.log.join("\n"))), "link")),
+      u.state === "failed" && u.error && h("div.note.bad", { role: "alert" }, h("b", null, `The update to ${u.version} did not work. `), u.error[0].toUpperCase() + u.error.slice(1), " ", u.log?.length > 0 && btn("Show details", () => show("What the installer said", h("pre.log", null, u.log.join("\n"))), "link")),
       u.state === "done" && u.finished > Date.now() / 1000 - 86400 && h("div.note.good", null, `Updated from ${u.previous} to ${u.current} ${ago(u.finished)}.`),
       !u.installed && h("div.note", null, "The updater is not installed on this server. Run deploy/install.sh once more to add it."),
       u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "This server does not know whose releases to trust yet. On the server, run ", h("code", null, "sudo vmbackup-update trust 'YOUR PUBLIC KEY'"), ". docs/updates.md explains how to make the key."),
@@ -577,7 +578,7 @@ function updating(version) {
       if (r.status === 401) return location.reload();
       const u = await r.json();
       if (u.state === "installing") step.textContent = u.step || "Starting";
-      else if (Date.now() - since > 25000 || u.finished > since / 1000 - 5) { location.hash = "settings"; return location.reload(); }
+      else if (Date.now() - since > 25000 || u.finished > since / 1000 - 5) { location.hash = "updates"; return location.reload(); }
     } catch { step.textContent = "The server is restarting"; }
     setTimeout(look, 2000);
   };

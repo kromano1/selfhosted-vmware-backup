@@ -16,6 +16,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 | A bug that writes to a source disk | Disks are attached for backup in *independent non-persistent* mode. ESXi discards every write. |
 | A restore to the wrong disk | A device must match by unique ID, size and slot, and must have appeared after the attach, before one byte is written. |
 | Covering tracks | The audit log is chained with a keyed hash and can be forwarded to syslog. |
+| A malicious update | The console cannot install anything. A separate root service does, only from the repository root chose, only newer versions, and only if the release tag carries an SSH signature you trust. The version inside the signed text must match its name. The Windows app checks its new copy against a hash the server holds. |
 | Supply chain | Dependencies are locked by hash. The console has no third-party JavaScript. The agent uses only the Go standard library. |
 
 ## What is not protected
@@ -24,6 +25,8 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 - **Immutability against root or the NAS.** The local lock is enforced by this server. Someone with access to the storage itself can delete files. Take ZFS snapshots of the share on both NASes, which this server cannot delete.
 - **NFSv3 while a VM runs from a backup.** NFSv3 has no real authentication. The server answers only the ESXi hosts involved and stops when you finish, but use a private storage network.
 - **A lost passphrase.** Nobody can recover it. Keep it outside this server.
+
+- **A stolen release signing key.** Whoever has it, and can also push to the repository, can offer an update that runs as root. Keep it on your own computer with a passphrase, not on the backup server and not in GitHub.
 
 ## Hardening checklist
 

@@ -11,13 +11,13 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 ![vSphere 7 and 8](https://img.shields.io/badge/vSphere-7%20%7C%208-12494a)
 ![Licence](https://img.shields.io/badge/licence-Apache%202.0-12494a)
 
-[Install](docs/install.md) &nbsp;&bull;&nbsp; [How it works](docs/how-it-works.md) &nbsp;&bull;&nbsp; [Offsite NAS copy](docs/offsite.md) &nbsp;&bull;&nbsp; [Disaster recovery](docs/disaster-recovery.md) &nbsp;&bull;&nbsp; [Security](SECURITY.md) &nbsp;&bull;&nbsp; [Limits](docs/limits.md)
+[Install](docs/install.md) &nbsp;&bull;&nbsp; [How it works](docs/how-it-works.md) &nbsp;&bull;&nbsp; [Offsite NAS copy](docs/offsite.md) &nbsp;&bull;&nbsp; [Disaster recovery](docs/disaster-recovery.md) &nbsp;&bull;&nbsp; [Updates](docs/updates.md) &nbsp;&bull;&nbsp; [Security](SECURITY.md) &nbsp;&bull;&nbsp; [Limits](docs/limits.md)
 
 </div>
 
 ![The console: every VM's restore points over the last 30 days](docs/images/console.png)
 
-> **Status: 0.1, not yet proven on real ESXi hosts.** The engine is tested end to end against a simulated vCenter. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
+> **Status: early, not yet proven on real ESXi hosts.** The engine is tested end to end against a simulated vCenter. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
 
 ## What it does
 
@@ -44,6 +44,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 
 **Control**
 - Web console, native Windows app and an HTTPS API
+- [Updates from the console](docs/updates.md), from signed releases only, undone automatically if the new version does not start
 - Two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
 
 | Restore points for one VM | Choosing how to restore |
@@ -76,7 +77,7 @@ It needs no VMware VDDK, which Broadcom has withdrawn from public download. Disk
 
 ## Get started
 
-You need vCenter 7 or 8, and an Ubuntu 24.04 VM inside it (4 vCPU, 8 GB of memory, 40 GB of disk).
+You need vCenter 7 or 8, and an Ubuntu 24.04 or 26.04 VM inside it (4 vCPU, 8 GB of memory, 40 GB of disk).
 
 1. From PowerCLI, create a limited vCenter account and prepare the VM:
    ```powershell
@@ -98,7 +99,7 @@ Then read [the installation guide](docs/install.md) for storage, firewall rules 
 | `src/vmbackup` | The server: engine, API and web console (Python) |
 | `clients/windows` | The Windows app (.NET 10, WPF) |
 | `agent` | The guest agent for Windows and Linux (Go, standard library only) |
-| `deploy` | Installer, systemd unit, vCenter role script, agent installers |
+| `deploy` | Installer, updater, release signing, systemd units, vCenter role script, agent installers |
 | `docs` | Guides |
 | `tests` | End-to-end tests against a simulated vCenter |
 
