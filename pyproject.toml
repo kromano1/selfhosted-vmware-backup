@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "selfhosted-vmware-backup"
+version = "0.1.0"
+description = "Self-hosted, encrypted, incremental backup and restore for VMware vSphere 7 and 8"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+  "pyvmomi>=8.0.3", "fastapi>=0.115", "uvicorn>=0.32", "cryptography>=44", "zstandard>=0.23",
+  "argon2-cffi>=23.1", "pyotp>=2.9", "segno>=1.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx", "ruff", "bandit", "pip-audit"]
+
+[project.scripts]
+vmbackup = "vmbackup.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vmbackup = ["static/*"]
+
+[tool.ruff]
+line-length = 125
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "S", "UP", "BLE"]
+ignore = ["S101", "S603", "S607", "S110"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "BLE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

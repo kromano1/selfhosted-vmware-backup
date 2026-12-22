@@ -1,0 +1,660 @@
+"""Everything that talks to vCenter. Uses only the public vSphere API through pyVmomi."""
+
+from __future__ import annotations
+
+import hashlib
+import http.client
+import re
+import socket
+import ssl
+import threading
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pyVim.connect import Disconnect, SmartConnect
+from pyVmomi import vim, vmodl
+
+SNAPSHOT_PREFIX = "vmbackup-"
+
+
+class VSphereError(Exception):
+    pass
+
+
+def fetch_fingerprint(host: str, port: int = 443) -> str:
+    """SHA-256 of the certificate a server presents. For an administrator to compare, not to trust."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # nothing is sent; the certificate is only read
+    with socket.create_connection((host, port), timeout=10) as s, ctx.wrap_socket(s, server_hostname=host) as t:
+        return hashlib.sha256(t.getpeercert(binary_form=True)).hexdigest()
+
+
+class PinnedContext(ssl.SSLContext):
+    """A client context that accepts only certificates with a known SHA-256 fingerprint.
+
+    The check runs inside the handshake call, so no request, cookie or password can be sent first.
+    pyVmomi's own ``thumbprint`` option is not used: it is consulted only after ordinary validation
+    fails, so together with a non-verifying context it accepts any certificate at all.
+    """
+
+    def __new__(cls, pins: set[str]):
+        self = super().__new__(cls, ssl.PROTOCOL_TLS_CLIENT)
+        self.pins = {p for p in pins if len(p) == 64}
+        self.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.check_hostname = False
+        self.verify_mode = ssl.CERT_NONE  # replaced by the pin check below
+        return self
+
+    def __init__(self, pins: set[str]):
+        pass
+
+    def wrap_socket(self, *a, **kw):
+        s = super().wrap_socket(*a, **kw)
+        seen = hashlib.sha256(s.getpeercert(binary_form=True) or b"").hexdigest()
+        if seen not in self.pins:
+            s.close()
+            raise PinMismatch(f"The server's certificate changed. Expected a pinned one, got SHA-256 {seen}")
+        return s
+
+
+class PinMismatch(ssl.SSLError):
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.msg = text
+
+    def __str__(self) -> str:
+        return self.msg
+
+
+def msg(e: Exception) -> str:
+    return getattr(e, "msg", None) or getattr(e, "localizedMessage", None) or str(e) or type(e).__name__
+
+
+@dataclass
+class Disk:
+    key: int
+    label: str
+    capacity: int
+    uuid: str
+    file: str
+    controller_key: int
+    unit: int
+    thin: bool
+    change_id: str = ""
+
+
+@dataclass
+class Attached:
+    key: int
+    unit: int
+    uuid: str
+    capacity: int
+    file: str
+
+
+@dataclass
+class VMInfo:
+    moref: str
+    name: str
+    uuid: str
+    instance_uuid: str
+    power: str
+    guest: str
+    tools: str
+    template: bool
+    path: str
+    disks: int = 0
+    size: int = 0
+    tags: list[str] = field(default_factory=list)
+
+
+class VCenter:
+    def __init__(self, host: str, user: str, password: str, fingerprint: str = "", port: int = 443):
+        self.host, self.user, self._password, self.port = host, user, password, port
+        self.fingerprint = re.sub(r"[^0-9a-f]", "", fingerprint.lower())
+        self._si = None
+        self._lock = threading.RLock()
+        self._attach_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ connection
+
+    @property
+    def si(self):
+        with self._lock:
+            if self._si is not None:
+                try:
+                    if self._si.content.sessionManager.currentSession is not None:
+                        return self._si
+                except (vmodl.MethodFault, OSError, http.client.HTTPException):
+                    pass
+                self._si = None
+            if self.fingerprint:
+                if len(self.fingerprint) != 64:
+                    raise VSphereError("The vCenter fingerprint must be SHA-256")
+                ctx = PinnedContext({self.fingerprint})
+            else:
+                ctx = ssl.create_default_context()
+            try:
+                self._si = SmartConnect(
+                    host=self.host, port=self.port, user=self.user, pwd=self._password, httpConnectionTimeout=60, sslContext=ctx
+                )
+            except vim.fault.InvalidLogin as e:
+                raise VSphereError("vCenter rejected the user name or password") from e
+            except PinMismatch as e:
+                raise VSphereError(str(e)) from e
+            except ssl.SSLError as e:
+                raise VSphereError(f"vCenter certificate is not trusted: {e}. Pin its fingerprint instead.") from e
+            except (OSError, vmodl.MethodFault, http.client.HTTPException) as e:
+                raise VSphereError(f"Cannot connect to {self.host}: {msg(e)}") from e
+            return self._si
+
+    def close(self) -> None:
+        with self._lock:
+            if self._si:
+                try:
+                    Disconnect(self._si)
+                except Exception:  # noqa: BLE001,S110 - best effort logout
+                    pass
+                self._si = None
+
+    def about(self) -> dict:
+        a = self.si.content.about
+        return {"name": a.fullName, "version": a.version, "build": a.build, "api": a.apiType}
+
+    def wait(self, task, timeout: float = 3600, progress: Callable[[int], None] | None = None):
+        end = time.monotonic() + timeout
+        while True:
+            info = task.info
+            if info.state == "success":
+                return info.result
+            if info.state == "error":
+                raise info.error
+            if progress and info.progress:
+                progress(info.progress)
+            if time.monotonic() > end:
+                raise VSphereError(f"vCenter task {info.descriptionId} timed out")
+            time.sleep(0.5)
+
+    # ------------------------------------------------------------------ inventory
+
+    def _collect(self, kind, props: list[str]) -> Iterator[tuple]:
+        c = self.si.content
+        view = c.viewManager.CreateContainerView(c.rootFolder, [kind], True)
+        try:
+            pc = vmodl.query.PropertyCollector
+            spec = pc.FilterSpec(
+                objectSet=[
+                    pc.ObjectSpec(
+                        obj=view,
+                        skip=True,
+                        selectSet=[pc.TraversalSpec(name="v", path="view", skip=False, type=vim.view.ContainerView)],
+                    )
+                ],
+                propSet=[pc.PropertySpec(type=kind, pathSet=props)],
+            )
+            res = c.propertyCollector.RetrievePropertiesEx([spec], pc.RetrieveOptions())
+            while res:
+                for o in res.objects:
+                    yield o.obj, {p.name: p.val for p in o.propSet}
+                res = c.propertyCollector.ContinueRetrievePropertiesEx(res.token) if res.token else None
+        finally:
+            view.Destroy()
+
+    def _path(self, obj) -> str:
+        parts = []
+        p = obj.parent
+        while p is not None and not isinstance(p, vim.Datacenter):
+            if p.name != "vm":
+                parts.append(p.name)
+            p = p.parent
+        return "/".join(reversed(parts))
+
+    def list_vms(self) -> list[VMInfo]:
+        out = []
+        props = [
+            "name", "config.uuid", "config.instanceUuid", "config.template", "config.guestFullName", "runtime.powerState",
+            "guest.toolsRunningStatus", "parent", "summary.config.numVirtualDisks", "summary.storage.committed",
+        ]  # fmt: skip
+        paths: dict[str, str] = {}
+        for vm, p in self._collect(vim.VirtualMachine, props):
+            parent = p.get("parent")
+            if parent is not None and parent._moId not in paths:
+                paths[parent._moId] = self._path(vm)
+            out.append(
+                VMInfo(
+                    moref=vm._moId,
+                    name=p.get("name", "?"),
+                    uuid=p.get("config.uuid", ""),
+                    instance_uuid=p.get("config.instanceUuid", "") or "",
+                    power=str(p.get("runtime.powerState", "")),
+                    guest=p.get("config.guestFullName", "") or "",
+                    tools="running" if p.get("guest.toolsRunningStatus") == "guestToolsRunning" else "not running",
+                    template=bool(p.get("config.template")),
+                    path=paths.get(parent._moId, "") if parent is not None else "",
+                    disks=p.get("summary.config.numVirtualDisks", 0) or 0,
+                    size=p.get("summary.storage.committed", 0) or 0,
+                )
+            )
+        return sorted(out, key=lambda v: v.name.lower())
+
+    def list_targets(self) -> dict:
+        def named(kind, extra=()):
+            return [(o, p) for o, p in self._collect(kind, ["name", *extra])]
+
+        return {
+            "hosts": [
+                {"id": o._moId, "name": p["name"]}
+                for o, p in named(vim.HostSystem, ["runtime.connectionState", "runtime.inMaintenanceMode"])
+                if p.get("runtime.connectionState") == "connected" and not p.get("runtime.inMaintenanceMode")
+            ],
+            "datastores": [
+                {"id": o._moId, "name": p["name"], "free": p.get("summary.freeSpace", 0)}
+                for o, p in named(vim.Datastore, ["summary.freeSpace", "summary.accessible"])
+                if p.get("summary.accessible", True)
+            ],
+            "networks": [{"id": o._moId, "name": p["name"]} for o, p in named(vim.Network)],
+            "folders": [
+                {"id": o._moId, "name": p["name"]}
+                for o, p in named(vim.Folder, ["childType"])
+                if "VirtualMachine" in (p.get("childType") or [])
+            ],
+        }
+
+    def obj(self, kind, moref: str):
+        o = kind(moref, self.si._stub)
+        try:
+            _ = o.name
+        except vmodl.fault.ManagedObjectNotFound as e:
+            raise VSphereError(f"{moref} no longer exists in vCenter") from e
+        return o
+
+    def vm(self, moref: str):
+        return self.obj(vim.VirtualMachine, moref)
+
+    def find_vm_by_uuid(self, uuid: str):
+        """Find a VM by SMBIOS UUID. Linux may show the first three groups byte-swapped."""
+        h = uuid.replace("-", "").lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", h):
+            raise VSphereError("Invalid proxy VM UUID")
+        swapped = h[6:8] + h[4:6] + h[2:4] + h[:2] + h[10:12] + h[8:10] + h[14:16] + h[12:14] + h[16:]
+        for c in (h, swapped):
+            u = f"{c[:8]}-{c[8:12]}-{c[12:16]}-{c[16:20]}-{c[20:]}"
+            vm = self.si.content.searchIndex.FindByUuid(None, u, True, False)
+            if vm:
+                return vm
+        return None
+
+    # ------------------------------------------------------------------ disks and CBT
+
+    @staticmethod
+    def disks(config) -> tuple[list[Disk], list[str]]:
+        """Disks that a snapshot can capture, plus reasons for each one that it cannot."""
+        good, skipped = [], []
+        ctrls = {d.key: d for d in config.hardware.device if isinstance(d, vim.vm.device.VirtualController)}
+        for d in config.hardware.device:
+            if not isinstance(d, vim.vm.device.VirtualDisk):
+                continue
+            label, b = d.deviceInfo.label if d.deviceInfo else f"disk {d.key}", d.backing
+            VD = vim.vm.device.VirtualDisk
+            if not isinstance(b, (VD.FlatVer2BackingInfo, VD.SeSparseBackingInfo, VD.SparseVer2BackingInfo)):
+                skipped.append(f"{label}: raw device mappings cannot be backed up")
+                continue
+            if "independent" in (b.diskMode or ""):
+                skipped.append(f"{label}: independent disks are excluded from snapshots")
+                continue
+            if getattr(b, "sharing", None) == "sharingMultiWriter":
+                skipped.append(f"{label}: multi-writer disks are not supported")
+                continue
+            bus = getattr(ctrls.get(d.controllerKey), "sharedBus", "noSharing")
+            if bus and bus != "noSharing":
+                skipped.append(f"{label}: disks on a shared SCSI bus are not supported")
+                continue
+            good.append(
+                Disk(
+                    key=d.key,
+                    label=label,
+                    capacity=getattr(d, "capacityInBytes", None) or d.capacityInKB * 1024,
+                    uuid=(b.uuid or "").lower(),
+                    file=b.fileName,
+                    controller_key=d.controllerKey,
+                    unit=d.unitNumber,
+                    thin=bool(getattr(b, "thinProvisioned", False)),
+                    change_id=getattr(b, "changeId", None) or "",
+                )
+            )
+        return good, skipped
+
+    def enable_cbt(self, vm) -> bool:
+        """Turn changed block tracking on. Returns True when it was off before."""
+        if vm.config.changeTrackingEnabled:
+            return False
+        if not vm.capability.changeTrackingSupported:
+            raise VSphereError("this VM's hardware version does not support changed block tracking")
+        if vm.snapshot:
+            raise VSphereError("changed block tracking can only be enabled while the VM has no snapshots")
+        self.wait(vm.ReconfigVM_Task(vim.vm.ConfigSpec(changeTrackingEnabled=True)))
+        # Tracking starts at the next stun, so cycle one snapshot before relying on it.
+        self.remove_snapshot(self.snapshot(vm, SNAPSHOT_PREFIX + "enable-cbt", quiesce=None))
+        return True
+
+    def changed_areas(self, vm, snap, disk: Disk, change_id: str) -> list[tuple[int, int]]:
+        out: list[tuple[int, int]] = []
+        pos = 0
+        while pos < disk.capacity:
+            r = vm.QueryChangedDiskAreas(snap, disk.key, pos, change_id)
+            out += [(a.start, a.length) for a in r.changedArea or []]
+            nxt = r.startOffset + r.length
+            if nxt <= pos:
+                raise VSphereError("vCenter returned an invalid changed-block range")
+            pos = nxt
+        return out
+
+    # ------------------------------------------------------------------ snapshots
+
+    def snapshot(self, vm, name: str, quiesce: dict | None, description: str = "", timeout: float = 1200):
+        """Create a snapshot. ``quiesce`` is None for crash-consistent, or options for VMware Tools.
+
+        On Windows, Tools runs a VSS snapshot, so SQL Server, Exchange, Active Directory and other
+        VSS writers flush to disk. On Linux it freezes filesystems around the pre-freeze and
+        post-thaw scripts.
+        """
+        if quiesce is None:
+            t = vm.CreateSnapshot_Task(name, description, False, False)
+        else:
+            minutes = int(quiesce.get("timeout_min", 15))
+            if "windows" in (vm.config.guestId or "").lower() or (vm.config.guestId or "").startswith("win"):
+                spec = vim.vm.WindowsQuiesceSpec(
+                    timeout=minutes,
+                    vssBackupType={"full": 1, "copy": 5}[quiesce.get("vss", "copy")],
+                    vssBackupContext="ctx_auto",
+                    vssBootableSystemState=True,
+                    vssPartialFileSupport=False,
+                )
+            else:
+                spec = vim.vm.GuestQuiesceSpec(timeout=minutes)
+            t = vm.CreateSnapshotEx_Task(name, description, False, spec)
+        return self.wait(t, timeout)
+
+    def remove_snapshot(self, snap, timeout: float = 14400) -> None:
+        try:
+            self.wait(snap.RemoveSnapshot_Task(removeChildren=False, consolidate=True), timeout)
+        except vmodl.fault.ManagedObjectNotFound:
+            pass
+
+    @staticmethod
+    def own_snapshots(vm) -> list:
+        out = []
+
+        def walk(nodes):
+            for n in nodes:
+                if n.name.startswith(SNAPSHOT_PREFIX):
+                    out.append(n.snapshot)
+                walk(n.childSnapshotList)
+
+        if vm.snapshot:
+            walk(vm.snapshot.rootSnapshotList)
+        return out
+
+    # ------------------------------------------------------------------ HotAdd
+
+    def attach(self, proxy, file: str, writable: bool) -> Attached:
+        """Hot-add a disk to the backup server.
+
+        Read attachments are independent non-persistent: ESXi sends any write to a throwaway redo
+        log, so the source disk cannot be altered even by a bug on this side.
+        """
+        with self._attach_lock:
+            dev = proxy.config.hardware.device
+            slot = None
+            for c in dev:
+                if isinstance(c, vim.vm.device.ParaVirtualSCSIController):
+                    used = {d.unitNumber for d in dev if d.controllerKey == c.key} | {7}
+                    free = [u for u in range(16) if u not in used]
+                    if free:
+                        slot = (c.key, free[-1])  # high units first, away from the system disk
+            if slot is None:
+                raise VSphereError("The backup server VM has no free slot on a VMware Paravirtual SCSI controller")
+            disk = vim.vm.device.VirtualDisk(
+                key=-101,
+                controllerKey=slot[0],
+                unitNumber=slot[1],
+                backing=vim.vm.device.VirtualDisk.FlatVer2BackingInfo(
+                    fileName=file, diskMode="independent_persistent" if writable else "independent_nonpersistent"
+                ),
+            )
+            spec = vim.vm.device.VirtualDeviceSpec(operation="add", device=disk)
+            self.wait(proxy.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=[spec])), 600)
+            for d in proxy.config.hardware.device:
+                if isinstance(d, vim.vm.device.VirtualDisk) and (d.controllerKey, d.unitNumber) == slot:
+                    cap = getattr(d, "capacityInBytes", None) or d.capacityInKB * 1024
+                    return Attached(d.key, slot[1], (d.backing.uuid or "").lower(), cap, file)
+            raise VSphereError("The attached disk did not appear on the backup server")
+
+    def detach(self, proxy, att: Attached) -> None:
+        """Remove a hot-added disk. Never sets fileOperation, so the VMDK itself is kept."""
+        with self._attach_lock:
+            for d in proxy.config.hardware.device:
+                if isinstance(d, vim.vm.device.VirtualDisk) and d.key == att.key:
+                    if att.uuid and (d.backing.uuid or "").lower() != att.uuid:
+                        raise VSphereError("Refusing to detach: the disk in that slot is not the one attached")
+                    spec = vim.vm.device.VirtualDeviceSpec(operation="remove", device=d)
+                    self.wait(proxy.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=[spec])), 600)
+                    return
+
+    # ------------------------------------------------------------------ VM configuration
+
+    @staticmethod
+    def describe(config, networks=()) -> dict:
+        """The hardware settings needed to rebuild a VM, as plain JSON."""
+        D = vim.vm.device
+        ctrls, nics = [], []
+        groups = {n.key: n.name for n in networks if isinstance(n, vim.dvs.DistributedVirtualPortgroup)}
+        for d in config.hardware.device:
+            if isinstance(d, (D.VirtualSCSIController, D.VirtualSATAController, D.VirtualNVMEController)):
+                ctrls.append({"type": type(d).__name__.rsplit(".", 1)[-1], "key": d.key, "bus": d.busNumber})
+            elif isinstance(d, D.VirtualEthernetCard):
+                b = d.backing
+                nics.append(
+                    {
+                        "type": type(d).__name__.rsplit(".", 1)[-1],
+                        "mac": d.macAddress,
+                        "network": getattr(b, "deviceName", None)
+                        or groups.get(getattr(getattr(b, "port", None), "portgroupKey", None))
+                        or (d.deviceInfo.summary if d.deviceInfo else ""),
+                    }
+                )
+        bo = config.bootOptions
+        return {
+            "name": config.name,
+            "guest_id": config.guestId,
+            "guest": config.guestFullName,
+            "version": config.version,
+            "uuid": config.uuid,
+            "instance_uuid": config.instanceUuid,
+            "cpus": config.hardware.numCPU,
+            "cores_per_socket": config.hardware.numCoresPerSocket or 1,
+            "memory_mb": config.hardware.memoryMB,
+            "firmware": config.firmware or "bios",
+            "secure_boot": bool(bo and getattr(bo, "efiSecureBootEnabled", False)),
+            "cpu_hot_add": bool(config.cpuHotAddEnabled),
+            "mem_hot_add": bool(config.memoryHotAddEnabled),
+            "nested_hv": bool(getattr(config, "nestedHVEnabled", False)),
+            "annotation": config.annotation or "",
+            "controllers": ctrls,
+            "nics": nics,
+        }
+
+    def create_vm(self, cfg: dict, disks: list[dict], t: dict):
+        """Create a powered-off VM with empty disks, ready to be filled."""
+        D = vim.vm.device
+        host = self.obj(vim.HostSystem, t["host"])
+        ds = self.obj(vim.Datastore, t["datastore"])
+        if t.get("folder"):
+            folder = self.obj(vim.Folder, t["folder"])
+        else:
+            p = host.parent
+            while not isinstance(p, vim.Datacenter):
+                p = p.parent
+            folder = p.vmFolder
+        allowed = {
+            c.__name__.rsplit(".", 1)[-1]: c
+            for c in (
+                D.ParaVirtualSCSIController, D.VirtualLsiLogicController, D.VirtualLsiLogicSASController,
+                D.VirtualBusLogicController, D.VirtualAHCIController, D.VirtualNVMEController,
+                D.VirtualVmxnet3, D.VirtualVmxnet2, D.VirtualE1000, D.VirtualE1000e, D.VirtualSriovEthernetCard,
+            )
+        }  # fmt: skip
+        changes = []
+
+        def add(dev, create=False):
+            s = D.VirtualDeviceSpec(operation="add", device=dev)
+            if create:
+                s.fileOperation = "create"
+            changes.append(s)
+
+        need = {d["controller_key"] for d in disks}
+        keys = {}
+        for n, c in enumerate(x for x in cfg["controllers"] if x["key"] in need):
+            cls = allowed.get(c["type"], D.ParaVirtualSCSIController)
+            keys[c["key"]] = -200 - n
+            dev = cls(key=-200 - n, busNumber=c["bus"])
+            if issubclass(cls, D.VirtualSCSIController):
+                dev.sharedBus = "noSharing"
+            add(dev)
+        for k in need - keys.keys():
+            if k in (200, 201):
+                keys[k] = k  # built-in IDE controllers always exist
+            else:
+                raise VSphereError(f"Backup has a disk on an unknown controller ({k})")
+        for n, d in enumerate(disks):
+            add(
+                D.VirtualDisk(
+                    key=-300 - n,
+                    controllerKey=keys[d["controller_key"]],
+                    unitNumber=d["unit"],
+                    capacityInKB=d["capacity"] // 1024,
+                    capacityInBytes=d["capacity"],
+                    backing=D.VirtualDisk.FlatVer2BackingInfo(
+                        fileName=f"[{ds.name}]", diskMode="persistent", thinProvisioned=t.get("thin", True)
+                    ),
+                ),
+                create=True,
+            )
+        for n, nic in enumerate(cfg["nics"]):
+            net_id = (t.get("networks") or {}).get(str(n)) or t.get("network")
+            if not net_id:
+                continue
+            net = self.obj(vim.Network, net_id)
+            if isinstance(net, vim.dvs.DistributedVirtualPortgroup):
+                backing = D.VirtualEthernetCard.DistributedVirtualPortBackingInfo(
+                    port=vim.dvs.PortConnection(
+                        portgroupKey=net.key, switchUuid=net.config.distributedVirtualSwitch.uuid
+                    )
+                )
+            else:
+                backing = D.VirtualEthernetCard.NetworkBackingInfo(deviceName=net.name, network=net)
+            dev = allowed.get(nic["type"], D.VirtualVmxnet3)(key=-400 - n, backing=backing)
+            on = bool(t.get("connect_nics"))
+            dev.connectable = D.VirtualDevice.ConnectInfo(startConnected=on, allowGuestControl=True, connected=False)
+            if t.get("keep_mac") and nic.get("mac"):
+                dev.addressType, dev.macAddress = "manual", nic["mac"]
+            add(dev)
+        spec = vim.vm.ConfigSpec(
+            name=t["name"],
+            guestId=cfg["guest_id"],
+            version=cfg["version"],
+            numCPUs=cfg["cpus"],
+            numCoresPerSocket=cfg["cores_per_socket"],
+            memoryMB=cfg["memory_mb"],
+            firmware=cfg["firmware"],
+            cpuHotAddEnabled=cfg["cpu_hot_add"],
+            memoryHotAddEnabled=cfg["mem_hot_add"],
+            nestedHVEnabled=cfg["nested_hv"],
+            annotation=cfg["annotation"],
+            files=vim.vm.FileInfo(vmPathName=f"[{ds.name}]"),
+            deviceChange=changes,
+        )
+        if cfg["firmware"] == "efi":
+            spec.bootOptions = vim.vm.BootOptions(efiSecureBootEnabled=cfg["secure_boot"])
+        if t.get("keep_uuid"):
+            spec.uuid, spec.instanceUuid = cfg["uuid"], cfg["instance_uuid"]
+        return self.wait(folder.CreateVM_Task(config=spec, pool=host.parent.resourcePool, host=host))
+
+    def power_on(self, vm) -> None:
+        self.wait(vm.PowerOnVM_Task(), 600)
+
+    def power_off(self, vm, graceful: float = 180) -> None:
+        if vm.runtime.powerState == "poweredOff":
+            return
+        try:
+            vm.ShutdownGuest()
+            end = time.monotonic() + graceful
+            while time.monotonic() < end:
+                if vm.runtime.powerState == "poweredOff":
+                    return
+                time.sleep(2)
+        except vmodl.MethodFault:
+            pass
+        if vm.runtime.powerState != "poweredOff":
+            self.wait(vm.PowerOffVM_Task(), 600)
+
+    # ------------------------------------------------------------------ guest operations
+
+    def guest_run(self, vm, creds: tuple[str, str], program: str, args: str, timeout: float = 300) -> int:
+        """Run a program inside the guest through VMware Tools and return its exit code."""
+        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
+        pm = self.si.content.guestOperationsManager.processManager
+        pid = pm.StartProgramInGuest(
+            vm, auth, vim.vm.guest.ProcessManager.ProgramSpec(programPath=program, arguments=args)
+        )
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            info = pm.ListProcessesInGuest(vm, auth, [pid])
+            if info and info[0].endTime is not None:
+                return info[0].exitCode
+            time.sleep(1)
+        pm.TerminateProcessInGuest(vm, auth, pid)
+        raise VSphereError(f"{program} did not finish within {int(timeout)} seconds")
+
+    def guest_script(self, vm, creds: tuple[str, str], script: str, timeout: float) -> int:
+        """Run a script that already exists in the guest. The path is never passed to a shell."""
+        if any(c in script for c in "\"'`$;&|<>\r\n%"):
+            raise VSphereError("Script path contains characters that are not allowed")
+        if (vm.config.guestId or "").lower().startswith("win"):
+            ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            return self.guest_run(vm, creds, ps, f'-NoProfile -NonInteractive -File "{script}"', timeout)
+        return self.guest_run(vm, creds, script, "", timeout)
+
+    def guest_upload(self, vm, creds: tuple[str, str], local: Path, remote: str, overwrite: bool) -> None:
+        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
+        fm = self.si.content.guestOperationsManager.fileManager
+        size = local.stat().st_size
+        url = fm.InitiateFileTransferToGuest(vm, auth, remote, vim.vm.guest.FileManager.FileAttributes(), size, overwrite)
+        u = urlsplit(url.replace("https://*", f"https://{self.host}"))
+        host = vm.runtime.host
+        pins = {self.fingerprint}
+        cert = host.config.certificate if host.config else None
+        if cert:
+            pem = bytes(b & 0xFF for b in cert).decode()
+            pins.add(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 443, context=PinnedContext(pins), timeout=300)
+        try:
+            with open(local, "rb") as f:
+                conn.request("PUT", f"{u.path}?{u.query}", body=f, headers={"Content-Length": str(size)})
+            r = conn.getresponse()
+            r.read()
+            if r.status not in (200, 201):
+                raise VSphereError(f"Upload into the guest failed with HTTP {r.status}")
+        finally:
+            conn.close()
+
+    def guest_mkdir(self, vm, creds: tuple[str, str], path: str) -> None:
+        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
+        try:
+            self.si.content.guestOperationsManager.fileManager.MakeDirectoryInGuest(vm, auth, path, True)
+        except vim.fault.FileAlreadyExists:
+            pass
