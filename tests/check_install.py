@@ -155,6 +155,7 @@ assert len(kept) == 2, kept
 run("systemctl", "is-active", "vmbackup", "vmbackup-update.socket", "vmbackup-update-check.timer")
 
 print("== files can be browsed with the installed file browser", flush=True)
-run("runuser", "-u", "vmbackup", "--", "env", "LIBGUESTFS_PATH=/opt/vmbackup/appliance", "LIBGUESTFS_BACKEND=direct", "HOME=/tmp",
-    "guestfish", "-N", "/tmp/browse.img=fs:ext4:64M", "-m", "/dev/sda1", "write", "/hello", "yes", ":", "cat", "/hello")  # fmt: skip
+run("setpriv", "--reuid=vmbackup", "--regid=vmbackup", "--init-groups", "env", "-u", "XDG_RUNTIME_DIR", "HOME=/tmp",
+    "LIBGUESTFS_PATH=/opt/vmbackup/appliance", "LIBGUESTFS_BACKEND=direct", "guestfish", "-N", "/tmp/browse.img=fs:ext4:64M",
+    "-m", "/dev/sda1", "write", "/hello", "yes", ":", "cat", "/hello")  # fmt: skip
 print("ALL GOOD")
