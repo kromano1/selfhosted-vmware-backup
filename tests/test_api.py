@@ -432,7 +432,8 @@ def test_offsite_copy_over_ssh(world, locked):
         assert k["fingerprint"].startswith("SHA256:")
         home = tmp / "far" / "mnt" / "repo" if locked else tmp / "far"
         home.mkdir(parents=True)
-        body = {"kind": "ssh", "host": "127.0.0.1", "port": port, "user": getpass.getuser(), "path": "/mnt/repo" if locked else str(tmp / "far"), "mbit": 800}
+        path = "/mnt/repo" if locked else str(tmp / "far")
+        body = {"kind": "ssh", "host": "127.0.0.1", "port": port, "user": getpass.getuser(), "path": path, "mbit": 800}
         a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": k["host_key"], "proof": a.proof(db)})
         finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
         assert read_copy(home / repo.id, tmp, "p1") == data
