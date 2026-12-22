@@ -74,9 +74,10 @@ def test_run_from_backup_and_discard(nfs):
         e.engine.repo(1).collect_garbage(wait=0.1)
     e.wait(e.engine.run_job(job(e), "t"))
     assert time.monotonic() - began < 20
+    store = s["ds"]
     instant.end(e.engine, out[0])
     assert not any(v.name == name for v in e.vc.list_vms())
-    assert any(out[0] in m for m in e.unmounted)
+    assert store in e.unmounted
     assert instant._server is None and not (e.engine.state / "instant" / out[0]).exists()
 
 
