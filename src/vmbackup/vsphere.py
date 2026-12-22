@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import hashlib
 import http.client
+import json
 import re
 import socket
 import ssl
@@ -12,7 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pyVim.connect import Disconnect, SmartConnect
 from pyVmomi import vim, vmodl
@@ -85,6 +88,7 @@ class Disk:
     unit: int
     thin: bool
     change_id: str = ""
+    encrypted: bool = False
 
 
 @dataclass
@@ -140,8 +144,9 @@ class VCenter:
                 ctx = ssl.create_default_context()
             try:
                 self._si = SmartConnect(
-                    host=self.host, port=self.port, user=self.user, pwd=self._password, httpConnectionTimeout=60, sslContext=ctx
-                )
+                    host=self.host, port=self.port, user=self.user, pwd=self._password,
+                    httpConnectionTimeout=60, sslContext=ctx,
+                )  # fmt: skip
             except vim.fault.InvalidLogin as e:
                 raise VSphereError("vCenter rejected the user name or password") from e
             except PinMismatch as e:
@@ -324,6 +329,7 @@ class VCenter:
                     unit=d.unitNumber,
                     thin=bool(getattr(b, "thinProvisioned", False)),
                     change_id=getattr(b, "changeId", None) or "",
+                    encrypted=getattr(b, "keyId", None) is not None,
                 )
             )
         return good, skipped
@@ -484,12 +490,14 @@ class VCenter:
             "mem_hot_add": bool(config.memoryHotAddEnabled),
             "nested_hv": bool(getattr(config, "nestedHVEnabled", False)),
             "annotation": config.annotation or "",
+            "tpm": any(isinstance(d, D.VirtualTPM) for d in config.hardware.device),
+            "encrypted": getattr(config, "keyId", None) is not None,
             "controllers": ctrls,
             "nics": nics,
         }
 
-    def create_vm(self, cfg: dict, disks: list[dict], t: dict):
-        """Create a powered-off VM with empty disks, ready to be filled."""
+    def create_vm(self, cfg: dict, disks: list[dict], t: dict, existing: list[str] | None = None):
+        """Create a powered-off VM with empty disks to fill, or around VMDKs that already exist."""
         D = vim.vm.device
         host = self.obj(vim.HostSystem, t["host"])
         ds = self.obj(vim.Datastore, t["datastore"])
@@ -531,6 +539,16 @@ class VCenter:
             else:
                 raise VSphereError(f"Backup has a disk on an unknown controller ({k})")
         for n, d in enumerate(disks):
+            if existing:
+                add(
+                    D.VirtualDisk(
+                        key=-300 - n,
+                        controllerKey=keys[d["controller_key"]],
+                        unitNumber=d["unit"],
+                        backing=D.VirtualDisk.FlatVer2BackingInfo(fileName=existing[n], diskMode="persistent"),
+                    )
+                )
+                continue
             add(
                 D.VirtualDisk(
                     key=-300 - n,
@@ -584,6 +602,118 @@ class VCenter:
             spec.uuid, spec.instanceUuid = cfg["uuid"], cfg["instance_uuid"]
         return self.wait(folder.CreateVM_Task(config=spec, pool=host.parent.resourcePool, host=host))
 
+    def add_tpm(self, vm) -> None:
+        """Give a restored VM a fresh virtual TPM. Needs a key provider configured in vCenter."""
+        dev = vim.vm.device.VirtualDeviceSpec(operation="add", device=vim.vm.device.VirtualTPM(key=-500))
+        self.wait(vm.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=[dev])), 600)
+
+    def add_disk(self, vm, capacity: int, thin: bool = True) -> Disk:
+        """Add one empty disk to an existing VM and return it."""
+        D = vim.vm.device
+        dev = vm.config.hardware.device
+        before = {d.key for d in dev if isinstance(d, D.VirtualDisk)}
+        for c in dev:
+            if isinstance(c, D.VirtualSCSIController):
+                free = [u for u in range(16) if u != 7 and u not in {d.unitNumber for d in dev if d.controllerKey == c.key}]
+                if free:
+                    break
+        else:
+            raise VSphereError("That VM has no free SCSI slot")
+        disk = D.VirtualDisk(
+            key=-1, controllerKey=c.key, unitNumber=free[0], capacityInKB=capacity // 1024, capacityInBytes=capacity,
+            backing=D.VirtualDisk.FlatVer2BackingInfo(fileName="", diskMode="persistent", thinProvisioned=thin),
+        )  # fmt: skip
+        spec = D.VirtualDeviceSpec(operation="add", fileOperation="create", device=disk)
+        self.wait(vm.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=[spec])), 600)
+        return next(d for d in self.disks(vm.config)[0] if d.key not in before)
+
+    # ------------------------------------------------------------------ NFS datastores and migration
+
+    @staticmethod
+    def host_addresses(host) -> set[str]:
+        """The addresses an ESXi host could use to reach an NFS server."""
+        out = set()
+        net = host.config.network if host.config else None
+        for v in (net.vnic or []) if net else []:
+            if v.spec and v.spec.ip and v.spec.ip.ipAddress:
+                out.add(v.spec.ip.ipAddress)
+        with contextlib.suppress(OSError):
+            out.add(socket.gethostbyname(host.name))
+        return out
+
+    def mount_nfs(self, host, address: str, path: str, name: str):
+        spec = vim.host.NasVolume.Specification(
+            remoteHost=address, remotePath=path, localPath=name, accessMode="readWrite", type="NFS"
+        )
+        return host.configManager.datastoreSystem.CreateNasDatastore(spec)
+
+    def unmount(self, host, datastore) -> None:
+        host.configManager.datastoreSystem.RemoveDatastore(datastore)
+
+    def migrate(self, vm, datastore: str, progress=None) -> None:
+        spec = vim.vm.RelocateSpec(datastore=self.obj(vim.Datastore, datastore))
+        self.wait(vm.RelocateVM_Task(spec, "defaultPriority"), 7 * 86400, progress)
+
+    def destroy(self, vm) -> None:
+        if vm.runtime.powerState != "poweredOff":
+            self.wait(vm.PowerOffVM_Task(), 600)
+        self.wait(vm.Destroy_Task(), 600)
+
+    # ------------------------------------------------------------------ reports
+
+    def old_snapshots(self, days: float = 3) -> list[dict]:
+        """Forgotten snapshots grow until they fill a datastore."""
+        out, now = [], time.time()
+
+        def walk(vm_name, nodes):
+            for n in nodes:
+                age = (now - n.createTime.timestamp()) / 86400
+                if age >= days:
+                    out.append({"vm": vm_name, "name": n.name, "days": round(age, 1)})
+                walk(vm_name, n.childSnapshotList)
+
+        for _, p in self._collect(vim.VirtualMachine, ["name", "snapshot"]):
+            if p.get("snapshot"):
+                walk(p["name"], p["snapshot"].rootSnapshotList)
+        return sorted(out, key=lambda s: -s["days"])
+
+    def tagged(self) -> dict[str, list[str]]:
+        """vSphere tags as {"category/tag": [vm moref, ...]}, through the vCenter REST API."""
+        ctx = PinnedContext({self.fingerprint}) if self.fingerprint else ssl.create_default_context()
+        c = http.client.HTTPSConnection(self.host, self.port, context=ctx, timeout=60)
+
+        def call(method, path, body=None, headers=None):
+            c.request(method, path, json.dumps(body) if body is not None else None,
+                      {"Content-Type": "application/json", **(headers or {})})  # fmt: skip
+            r = c.getresponse()
+            data = r.read()
+            if r.status >= 400:
+                raise VSphereError(f"vCenter tag service answered HTTP {r.status}")
+            return json.loads(data) if data else None
+
+        token = None
+        try:
+            basic = base64.b64encode(f"{self.user}:{self._password}".encode()).decode()
+            token = {"vmware-api-session-id": call("POST", "/api/session", None, {"Authorization": f"Basic {basic}"})}
+            cats: dict[str, str] = {}
+            out: dict[str, list[str]] = {}
+            for tid in call("GET", "/api/cis/tagging/tag", None, token):
+                t = call("GET", f"/api/cis/tagging/tag/{quote(tid)}", None, token)
+                cid = t["category_id"]
+                if cid not in cats:
+                    cats[cid] = call("GET", f"/api/cis/tagging/category/{quote(cid)}", None, token)["name"]
+                objs = call("POST", f"/api/cis/tagging/tag-association/{quote(tid)}?action=list-attached-objects",
+                            {}, token)  # fmt: skip
+                out[f"{cats[cid]}/{t['name']}"] = [o["id"] for o in objs if o["type"] == "VirtualMachine"]
+            return out
+        except (OSError, http.client.HTTPException, ValueError, KeyError) as e:
+            raise VSphereError(f"Could not read vSphere tags: {msg(e)}") from e
+        finally:
+            if token:
+                with contextlib.suppress(Exception):
+                    call("DELETE", "/api/session", None, token)
+            c.close()
+
     def power_on(self, vm) -> None:
         self.wait(vm.PowerOnVM_Task(), 600)
 
@@ -606,7 +736,7 @@ class VCenter:
 
     def guest_run(self, vm, creds: tuple[str, str], program: str, args: str, timeout: float = 300) -> int:
         """Run a program inside the guest through VMware Tools and return its exit code."""
-        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
+        auth = self._auth(creds)
         pm = self.si.content.guestOperationsManager.processManager
         pid = pm.StartProgramInGuest(
             vm, auth, vim.vm.guest.ProcessManager.ProgramSpec(programPath=program, arguments=args)
@@ -629,11 +759,8 @@ class VCenter:
             return self.guest_run(vm, creds, ps, f'-NoProfile -NonInteractive -File "{script}"', timeout)
         return self.guest_run(vm, creds, script, "", timeout)
 
-    def guest_upload(self, vm, creds: tuple[str, str], local: Path, remote: str, overwrite: bool) -> None:
-        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
-        fm = self.si.content.guestOperationsManager.fileManager
-        size = local.stat().st_size
-        url = fm.InitiateFileTransferToGuest(vm, auth, remote, vim.vm.guest.FileManager.FileAttributes(), size, overwrite)
+    def _transfer(self, vm, url: str, method: str, body=None, size: int = 0, limit: int = 0) -> bytes:
+        """Exchange a file with the ESXi host. The host's certificate must be the one vCenter knows."""
         u = urlsplit(url.replace("https://*", f"https://{self.host}"))
         host = vm.runtime.host
         pins = {self.fingerprint}
@@ -643,18 +770,36 @@ class VCenter:
             pins.add(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
         conn = http.client.HTTPSConnection(u.hostname, u.port or 443, context=PinnedContext(pins), timeout=300)
         try:
-            with open(local, "rb") as f:
-                conn.request("PUT", f"{u.path}?{u.query}", body=f, headers={"Content-Length": str(size)})
+            conn.request(method, f"{u.path}?{u.query}", body=body, headers={"Content-Length": str(size)} if body else {})
             r = conn.getresponse()
-            r.read()
+            data = r.read(limit + 1) if limit else r.read()
             if r.status not in (200, 201):
-                raise VSphereError(f"Upload into the guest failed with HTTP {r.status}")
+                raise VSphereError(f"File transfer with the guest failed with HTTP {r.status}")
+            return data[:limit] if limit else data
         finally:
             conn.close()
 
+    @staticmethod
+    def _auth(creds: tuple[str, str]):
+        return vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
+
+    def guest_upload(self, vm, creds: tuple[str, str], local: Path, remote: str, overwrite: bool) -> None:
+        fm = self.si.content.guestOperationsManager.fileManager
+        size = local.stat().st_size
+        attrs = vim.vm.guest.FileManager.FileAttributes()
+        url = fm.InitiateFileTransferToGuest(vm, self._auth(creds), remote, attrs, size, overwrite)
+        with open(local, "rb") as f:
+            self._transfer(vm, url, "PUT", f, size)
+
+    def guest_download(self, vm, creds: tuple[str, str], remote: str, limit: int) -> bytes:
+        fm = self.si.content.guestOperationsManager.fileManager
+        return self._transfer(vm, fm.InitiateFileTransferFromGuest(vm, self._auth(creds), remote).url, "GET", limit=limit)
+
+    def guest_rmdir(self, vm, creds: tuple[str, str], path: str) -> None:
+        self.si.content.guestOperationsManager.fileManager.DeleteDirectoryInGuest(vm, self._auth(creds), path, True)
+
     def guest_mkdir(self, vm, creds: tuple[str, str], path: str) -> None:
-        auth = vim.vm.guest.NamePasswordAuthentication(username=creds[0], password=creds[1], interactiveSession=False)
         try:
-            self.si.content.guestOperationsManager.fileManager.MakeDirectoryInGuest(vm, auth, path, True)
+            self.si.content.guestOperationsManager.fileManager.MakeDirectoryInGuest(vm, self._auth(creds), path, True)
         except vim.fault.FileAlreadyExists:
             pass

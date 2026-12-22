@@ -21,6 +21,8 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
+from . import instant, offsite, watch
+from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
 from .guestfs import GuestFS, GuestFSError, clean_path
@@ -33,6 +35,7 @@ from .repository import (
     FileIndexWriter,
     IntegrityError,
     Repository,
+    RepositoryBusy,
     RepositoryError,
     Session,
     copy_point,
@@ -163,6 +166,7 @@ class Engine:
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="run")
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
+        self.agents = AgentHub(self)
 
     # ------------------------------------------------------------------ lookups
 
@@ -270,6 +274,7 @@ class Engine:
             run.save()
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
             self.active.pop(rid, None)
+            watch.syslog(self.db, f"run={rid} kind={kind} title={title!r} status={status}", 6 if status == "success" else 4)
             if kind in ("backup", "verify", "maintenance"):
                 self.notify(title, status, error, run)
 
@@ -305,6 +310,20 @@ class Engine:
                     s.send_message(m)
         except Exception as e:  # noqa: BLE001 - a broken mail server must not fail a backup
             run.log(f"Notification failed: {e}", "warning")
+
+    def external_run(self, kind: str, title: str, user: str) -> Run:
+        """A run whose work happens elsewhere, such as in the guest agent."""
+        rid = self.db.x("INSERT INTO runs(kind,title,status,started,user) VALUES(?,?,'running',?,?)",
+                        kind, title, time.time(), user)  # fmt: skip
+        run = self.active[rid] = Run(self.db, rid)
+        return run
+
+    def finish_run(self, run: Run, kind: str, title: str, error: str = "") -> None:
+        run.save()
+        status = "failed" if error else "success"
+        self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], run.id)
+        self.active.pop(run.id, None)
+        self.notify(title, status, error, run)
 
     # ------------------------------------------------------------------ attach helpers
 
@@ -380,8 +399,14 @@ class Engine:
         vms = self.vcenter(spec["vcenter"]).list_vms()
         proxy = self.proxy(spec["vcenter"])
         chosen = set(spec.get("vms", []))
+        never = set(self.db.setting("exclusions", [])) | {r.get("uuid") for r in instant.replicas(self)}
+        never |= {v.instance_uuid for v in vms if v.moref in {s["vm"] for s in instant.live.values()}}
+        vms = [v for v in vms if v.instance_uuid not in never]
         if spec.get("select") == "all":
             out = [v for v in vms if v.instance_uuid not in chosen and not v.template]
+        elif spec.get("select") == "tag":
+            ids = set(self.vcenter(spec["vcenter"]).tagged().get(spec.get("tag", ""), []))
+            out = [v for v in vms if v.moref in ids and not v.template]
         else:
             out = [v for v in vms if v.instance_uuid in chosen]
         return [v for v in out if v.moref != proxy._moId]
@@ -391,7 +416,7 @@ class Engine:
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
         vms = self.select_vms(spec)
-        if spec.get("select") != "all":
+        if spec.get("select", "list") == "list":
             for u in set(spec["vms"]) - {v.instance_uuid for v in vms}:
                 nm = spec.get("names", {}).get(u, u)
                 run.stats["items"].append({"name": nm, "status": "failed", "error": "VM not found in vCenter"})
@@ -408,7 +433,15 @@ class Engine:
                 with self._vm_lock(info.instance_uuid):
                     warn, point = self._backup_vm(run, jid, name, spec, info, repo)
                     item.update(status="warning" if warn else "success", error="; ".join(warn), point=point["id"])
-                    self._apply_retention(run, spec["repo"], point["vm_key"], jid, spec.get("retention", {}))
+                    alert = watch.inspect(self, spec["repo"], point)
+                    if alert:
+                        item.update(status="warning", error="; ".join([*warn, alert]))
+                        run.log(f"{info.name}: {alert}", "warning")
+                    else:
+                        # Keep every older point while something looks wrong.
+                        self._apply_retention(run, spec["repo"], point["vm_key"], jid, spec.get("retention", {}))
+                    if spec.get("replica") and point["kind"] == "image":
+                        instant.sync_replica(self, run, spec["vcenter"], repo, point, spec["replica"])
                     if spec.get("copy_repo"):
                         dst = self.repo(spec["copy_repo"])
                         copy_point(repo, dst, point, self._immutable(spec))
@@ -426,6 +459,12 @@ class Engine:
         with ThreadPoolExecutor(max_workers=max(1, min(4, int(spec.get("parallel", 1))))) as ex:
             list(ex.map(one, vms))
         run.check()
+        if spec.get("boot_test") and spec.get("type", "image") == "image":
+            for i in [i for i in run.stats["items"] if i.get("point")]:
+                key = next(v.instance_uuid for v in vms if v.name == i["name"])
+                err = instant.boot_test(self, run, spec["repo"], key, i["point"], spec["vcenter"], spec["boot_test"])
+                if err:
+                    i.update(status="failed", error=f"boot test failed: {err}")
 
     @staticmethod
     def _immutable(spec: dict) -> float:
@@ -487,8 +526,7 @@ class Engine:
         proxy = self.proxy(vid)
         vm_key = info.instance_uuid or info.uuid
         warn: list[str] = []
-        if getattr(vm.config, "keyId", None):
-            raise EngineError("Encrypted VMs and VMs with a virtual TPM are not supported")
+        proxy_encrypted = getattr(proxy.config, "keyId", None) is not None
         for s in vc.own_snapshots(vm):
             run.log(f"{vm.name}: removing a snapshot left by an earlier run", "warning")
             vc.remove_snapshot(s)
@@ -513,6 +551,11 @@ class Engine:
             warn += skipped
             if not disks:
                 raise EngineError("This VM has no disks that can be backed up")
+            if any(d.encrypted for d in disks) and not proxy_encrypted:
+                raise EngineError(
+                    "This VM's disks are encrypted. VMware only lets an encrypted VM attach them, so encrypt the "
+                    "backup server VM's home files first (see docs/encrypted-vms.md)."
+                )
             point = {
                 "id": pid, "vm_key": vm_key, "vm_name": vm.name, "moref": vm._moId, "vcenter": vc.host,
                 "kind": spec.get("type", "image"), "created": started, "consistency": consistency, "job": jid,
@@ -705,6 +748,11 @@ class Engine:
                     with contextlib.suppress(Exception):
                         vc.wait(vm.Rename_Task(f"{name} (incomplete restore)"[:80]))
                     raise
+            if point["config"].get("tpm") and target.get("new_tpm"):
+                vc.add_tpm(vm)
+                run.log("Added a new virtual TPM. BitLocker will ask for its recovery key at first boot.", "warning")
+            if point["config"].get("encrypted"):
+                run.log("The restored VM is not encrypted. Apply an encryption storage policy in vCenter.", "warning")
             if target.get("power_on"):
                 vc.power_on(vm)
             run.log(f"{name} is restored")
@@ -755,6 +803,36 @@ class Engine:
                 run.log(f"{vm.name} is rolled back")
 
         return self.start("restore", f"Roll back {point['vm_name']}", user, work)
+
+    def restore_disk(self, rid: int, vm_key: str, pid: str, index: int, vid: int, moref: str, user: str) -> int:
+        """Restore one disk as an additional disk on any VM."""
+        repo = self.repo(rid)
+        point = repo.load_point(vm_key, pid)
+        try:
+            src = point["disks"][index]
+        except (KeyError, IndexError) as e:
+            raise EngineError("That disk is not in this restore point") from e
+
+        def work(run: Run) -> None:
+            vc = self.vcenter(vid)
+            vm = vc.vm(moref)
+            with repo.lock.shared():
+                if vm.snapshot:
+                    raise EngineError("Remove that VM's snapshots first")
+                if vm.runtime.powerState != "poweredOff":
+                    raise EngineError("Power that VM off first, so the new disk is not in use while it is filled")
+                size = (src["capacity"] + 1023) // 1024 * 1024
+                if size != src["capacity"]:
+                    raise EngineError("Volumes from the guest agent are restored with the agent")
+                dst = vc.add_disk(vm, size)
+                r = DiskReader(repo, src)
+                todo = [i for i in range(r.map.blocks) if r.map[i] != HOLE]
+                run.bump(total=len(todo) * BLOCK_SIZE)
+                with self.attached(vid, self.proxy(vid), dst.file, dst.uuid, dst.capacity, True) as dev:
+                    write_blocks(run, r, dev, todo, compare=False)
+            run.log(f"{src['label']} was added to {vm.name}")
+
+        return self.start("restore", f"Restore {src['label']} from {point['vm_name']}", user, work)
 
     # ------------------------------------------------------------------ restore files
 
@@ -920,7 +998,14 @@ class Engine:
         nm = self.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
 
         def work(run: Run) -> None:
-            r = repo.collect_garbage()
+            try:
+                r = repo.collect_garbage()
+            except RepositoryBusy as e:
+                run.log(str(e), "warning")
+                r = {"freed": 0, "packs_removed": 0, "packs_rewritten": 0}
+            cfg = self.db.setting(f"offsite:{rid}")
+            if cfg and cfg.get("enabled"):
+                offsite.mirror(self, run, repo, cfg)
             run.log(f"Freed {r['freed'] / 1e6:.1f} MB: {r['packs_removed']} packs removed, {r['packs_rewritten']} compacted")
 
         return self.start("maintenance", f"Clean up {nm}", user, work)
@@ -936,6 +1021,7 @@ class Engine:
 
     def _tick(self, now: float) -> None:
         self._reap_browsers()
+        self.agents.reap()
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)
@@ -954,6 +1040,7 @@ class Engine:
             self.db.x("DELETE FROM runs WHERE started<? AND id NOT IN (SELECT run FROM runlog)", now - 180 * 86400)
             for r in self.db.q("SELECT id FROM repos"):
                 try:
+                    watch.save_settings(self, r["id"])
                     self.maintain(r["id"], "scheduler")
                     if today.weekday() == 6:
                         self.verify(r["id"], None, None, "scheduler")
@@ -1007,13 +1094,23 @@ def copy_blocks(run: Run, dev: BlockDevice, m: BlockMap, todo: Iterable[int], se
 
 
 def write_blocks(run: Run, r: DiskReader, dev: BlockDevice, todo: Iterable[int], compare: bool, workers: int = 4) -> None:
+    """Write a backed-up disk to a device.
+
+    With ``compare``, each block already on the device is hashed and matched against the block map,
+    so unchanged data is never fetched, decrypted or written.
+    """
+
     def one(i: int) -> None:
-        n = r.map.size_of(i)
-        data = r.block(i) or bytes(n)
-        if not compare or dev.pread(n, i * BLOCK_SIZE) != data:
-            dev.pwrite(data, i * BLOCK_SIZE)
-            run.bump(written=n)
-        run.bump(done=n)
+        n, off = r.map.size_of(i), i * BLOCK_SIZE
+        want = r.map[i]
+        if compare:
+            now = dev.pread(n, off)
+            same = now == (ZERO if n == BLOCK_SIZE else bytes(n)) if want == HOLE else r.repo.chunk_id(now) == want
+            if same:
+                run.bump(done=n)
+                return
+        dev.pwrite(r.block(i) or bytes(n), off)
+        run.bump(written=n, done=n)
 
     _parallel(todo, one, workers, run)
 

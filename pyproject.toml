@@ -11,11 +11,11 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
   "pyvmomi>=8.0.3", "fastapi>=0.115", "uvicorn>=0.32", "cryptography>=44", "zstandard>=0.23",
-  "argon2-cffi>=23.1", "pyotp>=2.9", "segno>=1.6",
+  "argon2-cffi>=23.1", "pyotp>=2.9", "segno>=1.6", "boto3>=1.36",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx", "ruff", "bandit", "pip-audit"]
+dev = ["pytest", "moto[server]", "httpx", "ruff", "bandit", "pip-audit"]
 
 [project.scripts]
 vmbackup = "vmbackup.cli:main"
@@ -24,10 +24,10 @@ vmbackup = "vmbackup.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-vmbackup = ["static/*"]
+vmbackup = ["static/*", "guest/*"]
 
 [tool.ruff]
-line-length = 125
+line-length = 140
 target-version = "py312"
 
 [tool.ruff.lint]
@@ -39,3 +39,7 @@ ignore = ["S101", "S603", "S607", "S110"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Body"]

@@ -1,0 +1,1098 @@
+"""HTTPS API and web console."""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Annotated, Literal
+
+import segno
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from starlette.background import BackgroundTask
+
+from . import __version__, apps, instant, offsite, watch
+from .agents import AgentError
+from .auth import ROLES, Auth, AuthError
+from .db import Database
+from .engine import Engine, EngineError
+from .guestfs import GuestFSError
+from .policy import next_run
+from .repository import Repository, RepositoryError
+from .vsphere import VSphereError, fetch_fingerprint
+
+STATIC = Path(__file__).with_name("static")
+COOKIE = "__Host-vmbackup"
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; "
+       "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")  # fmt: skip
+Name = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f<>]+$")]
+Secret = Annotated[str, Field(max_length=1024)]
+
+
+class M(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Proof(M):
+    password: Secret = ""
+    code: Annotated[str, Field(max_length=32)] = ""
+
+
+class Login(M):
+    name: Annotated[str, Field(max_length=64)]
+    password: Secret
+    code: Annotated[str, Field(max_length=32)] = ""
+    client: Literal["web", "desktop"] = "web"
+
+
+class Setup(M):
+    token: Annotated[str, Field(max_length=128)]
+    name: Name
+    password: Secret
+
+
+class UserIn(M):
+    name: Name
+    role: Literal["viewer", "operator", "restorer", "admin"]
+    password: Secret
+    proof: Proof
+
+
+class UserEdit(M):
+    role: Literal["viewer", "operator", "restorer", "admin"] | None = None
+    disabled: bool | None = None
+    password: Secret | None = None
+    reset_mfa: bool = False
+    proof: Proof
+
+
+class PasswordChange(M):
+    old: Secret
+    code: Annotated[str, Field(max_length=32)] = ""
+    new: Secret
+
+
+class VCenterIn(M):
+    name: Name
+    host: Annotated[str, Field(pattern=r"^[A-Za-z0-9.:-]{1,253}$")]
+    port: Annotated[int, Field(ge=1, le=65535)] = 443
+    user: Annotated[str, Field(min_length=1, max_length=200)]
+    password: Secret = ""
+    fingerprint: Annotated[str, Field(pattern=r"^([0-9A-Fa-f:]{64,95})?$")] = ""
+    proxy_uuid: Annotated[str, Field(pattern=r"^[0-9A-Fa-f-]{32,36}$")]
+
+
+class RepoIn(M):
+    name: Name
+    path: Annotated[str, Field(pattern=r"^/[^\x00]{1,400}$")]
+    passphrase: Secret
+    create: bool = True
+
+
+class CredIn(M):
+    name: Name
+    user: Annotated[str, Field(min_length=1, max_length=200)]
+    password: Secret
+
+
+class Guest(M):
+    mode: Literal["require", "prefer", "off"] = "prefer"
+    vss: Literal["copy", "full"] = "copy"
+    creds: int | None = None
+    pre: Annotated[str, Field(max_length=400)] = ""
+    post: Annotated[str, Field(max_length=400)] = ""
+    script_timeout: Annotated[int, Field(ge=10, le=7200)] = 300
+
+
+class Retention(M):
+    last: Annotated[int, Field(ge=1, le=1000)] = 7
+    daily: Annotated[int, Field(ge=0, le=1000)] = 0
+    weekly: Annotated[int, Field(ge=0, le=1000)] = 0
+    monthly: Annotated[int, Field(ge=0, le=1000)] = 0
+    yearly: Annotated[int, Field(ge=0, le=100)] = 0
+
+
+class Schedule(M):
+    type: Literal["manual", "daily", "interval"] = "manual"
+    time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "01:00"
+    days: list[Annotated[int, Field(ge=0, le=6)]] = []
+    hours: Annotated[int, Field(ge=1, le=720)] = 24
+
+
+class BootTest(M):
+    host: Annotated[str, Field(max_length=100)]
+    minutes: Annotated[int, Field(ge=1, le=120)] = 10
+
+
+class Replica(M):
+    host: Annotated[str, Field(max_length=100)]
+    datastore: Annotated[str, Field(max_length=100)]
+    network: str | None = None
+    vcenter: int | None = None
+    suffix: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,20}$")] = "_replica"
+
+
+class JobIn(M):
+    name: Name
+    enabled: bool = True
+    vcenter: int
+    repo: int
+    copy_repo: int | None = None
+    type: Literal["image", "files"] = "image"
+    select: Literal["list", "all", "tag"] = "list"
+    tag: Annotated[str, Field(max_length=300)] = ""
+    vms: list[Annotated[str, Field(max_length=64)]] = []
+    names: dict[str, str] = {}
+    paths: list[Annotated[str, Field(min_length=1, max_length=1000)]] = []
+    guest: Guest = Guest()
+    retention: Retention = Retention()
+    schedule: Schedule = Schedule()
+    full_every_days: Annotated[int, Field(ge=0, le=365)] = 7
+    immutable_days: Annotated[int, Field(ge=0, le=3650)] = 0
+    parallel: Annotated[int, Field(ge=1, le=4)] = 1
+    workers: Annotated[int, Field(ge=1, le=16)] = 4
+    boot_test: BootTest | None = None
+    replica: Replica | None = None
+
+    @field_validator("paths")
+    @classmethod
+    def no_parent(cls, v):
+        if any(".." in re.split(r"[\\/]", p) for p in v):
+            raise ValueError("Paths cannot contain ..")
+        return v
+
+
+class PointRef(M):
+    repo: int
+    vm_key: str
+    point: str
+
+
+class RestoreVM(PointRef):
+    vcenter: int
+    name: Name
+    host: str
+    datastore: str
+    folder: str | None = None
+    network: str | None = None
+    connect_nics: bool = False
+    keep_mac: bool = False
+    keep_uuid: bool = False
+    thin: bool = True
+    power_on: bool = False
+    new_tpm: bool = False
+
+
+class RestoreInPlace(PointRef):
+    vcenter: int
+    power_on: bool = True
+    proof: Proof
+
+
+class RestoreDisk(PointRef):
+    vcenter: int
+    vm: str
+    disk: Annotated[int, Field(ge=0, le=255)]
+
+
+class InstantIn(PointRef):
+    vcenter: int
+    name: Name
+    host: str
+    network: str | None = None
+    connect_nics: bool = False
+    power_on: bool = True
+
+
+class Files(M):
+    volume: str
+    paths: Annotated[list[str], Field(min_length=1, max_length=1000)]
+
+
+class ToGuest(Files):
+    vcenter: int
+    vm: str
+    vm_name: str = ""
+    creds: int
+    dest: Annotated[str, Field(min_length=1, max_length=1000)]
+    overwrite: bool = False
+
+
+class AppIn(Files):
+    vcenter: int
+    vm: str
+    creds: int
+    folder: str
+    instance: str = ""
+    database: str = ""
+    target_database: str = ""
+    tables: list[str] = []
+    drop_after: bool = False
+    mailbox: str = ""
+    target: str = ""
+    mail_folders: list[str] = []
+
+
+class DeletePoint(PointRef):
+    proof: Proof
+
+
+class SettingsIn(M):
+    require_mfa: bool = True
+    four_eyes: bool = False
+    maintenance_hour: Annotated[int, Field(ge=0, le=23)] = 12
+    exclusions: list[str] = []
+    nfs_address: Annotated[str, Field(pattern=r"^[0-9a-fA-F.:]{0,45}$")] = ""
+    webhook: Annotated[str, Field(max_length=1000, pattern=r"^(https?://.+)?$")] = ""
+    smtp_host: Annotated[str, Field(max_length=253)] = ""
+    smtp_port: Annotated[int, Field(ge=1, le=65535)] = 587
+    smtp_tls: bool = True
+    smtp_user: Annotated[str, Field(max_length=200)] = ""
+    smtp_password: Secret = ""
+    mail_from: Annotated[str, Field(max_length=200, pattern=r"^[^\r\n]*$")] = ""
+    mail_to: Annotated[str, Field(max_length=500, pattern=r"^[^\r\n]*$")] = ""
+    on_success: bool = False
+    syslog_host: Annotated[str, Field(max_length=253)] = ""
+    syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
+    syslog_proto: Literal["udp", "tcp"] = "udp"
+    proof: Proof
+
+
+class OffsiteIn(M):
+    enabled: bool = True
+    endpoint: Annotated[str, Field(max_length=300)] = ""
+    allow_http: bool = False
+    region: Annotated[str, Field(max_length=60)] = ""
+    bucket: Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{3,63}$")]
+    prefix: Annotated[str, Field(max_length=200, pattern=r"^[A-Za-z0-9._/-]*$")] = ""
+    key: Annotated[str, Field(max_length=200)]
+    secret: Secret = ""
+    lock_days: Annotated[int, Field(ge=0, le=3650)] = 0
+    lock_mode: Literal["COMPLIANCE", "GOVERNANCE"] = "COMPLIANCE"
+    proof: Proof
+
+
+class AgentIn(M):
+    name: Name
+    repo: int
+    volumes: list[str] = []
+    schedule: Schedule = Schedule()
+    retention: Retention = Retention(last=14)
+    immutable_days: Annotated[int, Field(ge=0, le=3650)] = 0
+
+
+class Only(M):
+    proof: Proof
+
+
+def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str = "") -> FastAPI:  # noqa: C901
+    app = FastAPI(title="Selfhosted VMware Backup", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    auth = Auth(db)
+
+    def ip(req: Request) -> str:
+        return req.client.host if req.client else "?"
+
+    # ------------------------------------------------------------------ guards
+
+    @app.middleware("http")
+    async def headers(req: Request, call_next):
+        limit = 80 << 20 if req.url.path.startswith("/agent/") else 4 << 20
+        try:
+            if int(req.headers.get("content-length", 0)) > limit or "chunked" in req.headers.get("transfer-encoding", ""):
+                return JSONResponse({"error": "Request is too large"}, 413)
+        except ValueError:
+            return JSONResponse({"error": "Bad request"}, 400)
+        r: Response = await call_next(req)
+        r.headers["Content-Security-Policy"] = CSP
+        r.headers["X-Content-Type-Options"] = "nosniff"
+        r.headers["X-Frame-Options"] = "DENY"
+        r.headers["Referrer-Policy"] = "no-referrer"
+        r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        r.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        r.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        r.headers["Strict-Transport-Security"] = "max-age=31536000"
+        r.headers.setdefault("Cache-Control", "no-store" if req.url.path.startswith(("/api", "/agent")) else "no-cache")
+        return r
+
+    for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
+                        (instant.InstantError, 409), (offsite.OffsiteError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
+
+        def handler(_req, e, status=status):
+            return JSONResponse({"error": str(e)}, status)
+
+        app.add_exception_handler(err, handler)
+
+    @app.exception_handler(AuthError)
+    async def auth_error(_req, e: AuthError):
+        return JSONResponse({"error": str(e), "code": e.code}, e.status)
+
+    @app.exception_handler(Exception)
+    async def crash(_req, e: Exception):
+        ref = secrets.token_hex(4)
+        print(f"Unexpected error {ref}: {type(e).__name__}: {e}", flush=True)
+        return JSONResponse({"error": f"Something went wrong. The server log has details under {ref}."}, 500)
+
+    def session(req: Request, partial: bool = False) -> dict:
+        bearer = req.headers.get("authorization", "")
+        if bearer.startswith("Bearer "):
+            token = bearer[7:]
+        else:
+            token = req.cookies.get(COOKIE, "")
+            # Browsers attach cookies by themselves, so changes also need a header no other site can add.
+            if req.method not in ("GET", "HEAD") and req.headers.get("x-requested-with") != "vmbackup":
+                raise AuthError("Request blocked", 403)
+        u = auth.session(token) if token else None
+        if not u:
+            raise AuthError("Sign in to continue")
+        u["token"] = token
+        if not partial:
+            if u["must_change"]:
+                raise AuthError("Choose a new password first", 403, "must_change")
+            if not u["mfa"] and db.setting("require_mfa", True):
+                raise AuthError("Set up two-factor sign-in first", 403, "need_mfa")
+        return u
+
+    def partial(req: Request) -> dict:
+        return session(req, True)
+
+    def need(perm: str):
+        def check(req: Request) -> dict:
+            u = session(req)
+            if perm not in ROLES[u["role"]]:
+                raise AuthError("Your role does not allow this", 403)
+            return u
+
+        return Depends(check)
+
+    View, Run, Restore, Admin = need("view"), need("run"), need("restore"), need("admin")
+
+    def log(req: Request, u: dict, action: str, detail: str = "") -> None:
+        db.audit(u["name"], ip(req), action, detail)
+        watch.syslog(db, f"user={u['name']} ip={ip(req)} action={action} {detail}", 5)
+
+    def prove(req: Request, u: dict, p: Proof, what: str) -> None:
+        try:
+            auth.reauthenticate(u["id"], p.password, p.code)
+        except AuthError:
+            log(req, u, "reauth failed", what)
+            raise
+
+    # ------------------------------------------------------------------ approvals
+
+    def _delete_point(a: dict) -> None:
+        engine.repo(a["repo"]).delete_point(a["vm_key"], a["point"])
+
+    def _delete_repo(a: dict) -> None:
+        engine.close_repo(a["id"])
+        db.x("DELETE FROM repos WHERE id=?", a["id"])
+        db.x("DELETE FROM settings WHERE k=?", f"offsite:{a['id']}")
+
+    def _delete_job(a: dict) -> None:
+        db.x("DELETE FROM jobs WHERE id=?", a["id"])
+
+    def _offsite_off(a: dict) -> None:
+        cfg = db.setting(f"offsite:{a['id']}") or {}
+        db.set_setting(f"offsite:{a['id']}", {**cfg, "enabled": False})
+
+    def _four_eyes_off(_a: dict) -> None:
+        db.set_setting("four_eyes", False)
+
+    ACTIONS = {"delete restore point": _delete_point, "remove repository": _delete_repo, "delete job": _delete_job,
+               "turn off offsite copy": _offsite_off, "turn off approvals": _four_eyes_off}  # fmt: skip
+
+    def guarded(req: Request, u: dict, action: str, title: str, args: dict) -> dict:
+        """Do it now, or park it until a different administrator agrees."""
+        if db.setting("four_eyes", False):
+            aid = db.x("INSERT INTO approvals(ts,user,action,title,args) VALUES(?,?,?,?,?)",
+                       time.time(), u["name"], action, title, json.dumps(args))  # fmt: skip
+            log(req, u, "approval requested", f"{action}: {title}")
+            return {"waiting": aid, "message": "Another administrator must approve this"}
+        ACTIONS[action](args)
+        log(req, u, action, title)
+        return {"ok": True}
+
+    @app.get("/api/approvals")
+    def approvals(u=Admin):
+        return db.q("SELECT id,ts,user,action,title,status,decided_by,decided FROM approvals ORDER BY id DESC LIMIT 100")
+
+    @app.post("/api/approvals/{aid}/{decision}")
+    def decide(aid: int, decision: Literal["approve", "reject"], b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, f"approval {aid}")
+        with db.lock:
+            a = db.one("SELECT * FROM approvals WHERE id=? AND status='waiting' AND ts>?", aid, time.time() - 7 * 86400)
+            if not a:
+                raise HTTPException(404, "That request is no longer waiting")
+            if decision == "approve" and a["user"].lower() == u["name"].lower():
+                raise AuthError("Someone other than the person who asked must approve it", 403)
+            db.x("UPDATE approvals SET status=?, decided_by=?, decided=? WHERE id=?",
+                 "approved" if decision == "approve" else "rejected", u["name"], time.time(), aid)  # fmt: skip
+        if decision == "approve":
+            ACTIONS[a["action"]](json.loads(a["args"]))
+        log(req, u, f"approval {decision}", f"{a['action']}: {a['title']} (asked by {a['user']})")
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ sign-in
+
+    @app.get("/api/status")
+    def status():
+        return {"setup": db.one("SELECT 1 FROM users") is None, "product": "Selfhosted VMware Backup"}
+
+    @app.post("/api/setup")
+    def setup(b: Setup, req: Request):
+        auth._check_throttle("setup")
+        with db.lock:
+            if db.one("SELECT 1 FROM users"):
+                raise AuthError("This server is already set up", 409)
+            want = setup_token.read_text().strip() if setup_token.exists() else ""
+            if not want or not secrets.compare_digest(want.encode(), b.token.strip().encode()):
+                auth._fail("setup")
+                raise AuthError("That setup code is not right", 403)
+            auth.create_user(b.name, b.password, "admin")
+        setup_token.unlink(missing_ok=True)
+        db.audit(b.name, ip(req), "server set up")
+        return {"ok": True}
+
+    @app.post("/api/login")
+    def login(b: Login, req: Request, res: Response):
+        try:
+            token, u = auth.login(b.name, b.password, b.code, ip(req), req.headers.get("user-agent", ""))
+        except AuthError as e:
+            if e.code != "need_code":
+                db.audit(b.name[:64], ip(req), "sign-in failed")
+                watch.syslog(db, f"user={b.name[:64]} ip={ip(req)} action=sign-in failed", 4)
+            raise
+        log(req, u, "signed in", b.client)
+        if b.client == "desktop":
+            return {"token": token}
+        res.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="strict", path="/", max_age=12 * 3600)
+        return {"ok": True}
+
+    @app.post("/api/logout")
+    def logout(req: Request, res: Response, u: dict = Depends(partial)):
+        auth.logout(u["token"])
+        res.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me(u: dict = Depends(partial)):
+        return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "must_change": bool(u["must_change"]),
+                "need_mfa": not u["mfa"] and db.setting("require_mfa", True), "can": sorted(ROLES[u["role"]]),
+                "version": __version__, "fingerprint": fingerprint}  # fmt: skip
+
+    @app.post("/api/me/password")
+    def change_password(b: PasswordChange, req: Request, u: dict = Depends(partial)):
+        auth.reauthenticate(u["id"], b.old, b.code)
+        if b.old == b.new:
+            raise AuthError("Choose a different password", 400)
+        auth.set_password(u["id"], b.new, keep=u["key"])
+        log(req, u, "password changed")
+        return {"ok": True}
+
+    @app.post("/api/me/mfa/begin")
+    def mfa_begin(b: Only, u: dict = Depends(partial)):
+        auth.reauthenticate(u["id"], b.proof.password, "")
+        secret, uri = auth.begin_totp(u["id"])
+        return {"secret": secret, "qr": segno.make(uri).svg_data_uri(scale=5, dark="#111", light="#fff")}
+
+    @app.post("/api/me/mfa/finish")
+    def mfa_finish(req: Request, code: str = Body(embed=True, max_length=8), u: dict = Depends(partial)):
+        codes = auth.finish_totp(u["id"], code)
+        log(req, u, "two-factor turned on")
+        return {"recovery": codes}
+
+    # ------------------------------------------------------------------ users
+
+    @app.get("/api/users")
+    def users(u=Admin):
+        return db.q("SELECT id,name,role,mfa,disabled,created FROM users ORDER BY name")
+
+    @app.post("/api/users")
+    def add_user(b: UserIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "add user")
+        if db.one("SELECT 1 FROM users WHERE name=?", b.name):
+            raise AuthError("That name is taken", 409)
+        uid = auth.create_user(b.name, b.password, b.role, must_change=True)
+        log(req, u, "user added", f"{b.name} as {b.role}")
+        return {"id": uid}
+
+    def _last_admin(uid: int) -> bool:
+        return not db.one("SELECT 1 FROM users WHERE role='admin' AND disabled=0 AND id<>?", uid)
+
+    @app.patch("/api/users/{uid}")
+    def edit_user(uid: int, b: UserEdit, req: Request, u=Admin):
+        prove(req, u, b.proof, "edit user")
+        t = db.one("SELECT * FROM users WHERE id=?", uid)
+        if not t:
+            raise HTTPException(404, "User not found")
+        if t["role"] == "admin" and (b.disabled or (b.role and b.role != "admin")) and _last_admin(uid):
+            raise AuthError("At least one administrator must remain", 409)
+        if b.role:
+            db.x("UPDATE users SET role=? WHERE id=?", b.role, uid)
+        if b.disabled is not None:
+            db.x("UPDATE users SET disabled=? WHERE id=?", int(b.disabled), uid)
+        if b.password:
+            auth.set_password(uid, b.password, must_change=True)
+        if b.reset_mfa:
+            db.x("UPDATE users SET mfa=0, totp=NULL, recovery='[]' WHERE id=?", uid)
+        db.x("DELETE FROM sessions WHERE user=? AND token<>?", uid, u["key"])
+        done = [k for k in ("role", "disabled", "password", "reset_mfa") if getattr(b, k) not in (None, False)]
+        log(req, u, "user changed", f"{t['name']}: {', '.join(done)}")
+        return {"ok": True}
+
+    @app.post("/api/users/{uid}/delete")
+    def delete_user(uid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "delete user")
+        if uid == u["id"] or _last_admin(uid):
+            raise AuthError("You cannot delete this account", 409)
+        t = db.one("SELECT name FROM users WHERE id=?", uid)
+        db.x("DELETE FROM users WHERE id=?", uid)
+        log(req, u, "user deleted", t["name"] if t else str(uid))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ vCenter
+
+    @app.get("/api/vcenters")
+    def vcenters(u=View):
+        return db.q("SELECT id,name,host,port,user,fingerprint,proxy_uuid FROM vcenters ORDER BY name")
+
+    @app.get("/api/self")
+    def own_uuid(u=Admin):
+        for p in ("/etc/vmbackup/proxy-uuid", "/sys/class/dmi/id/product_uuid"):
+            try:
+                return {"uuid": Path(p).read_text().strip()}
+            except OSError:
+                continue
+        return {"uuid": ""}
+
+    @app.post("/api/vcenters/fingerprint")
+    def probe(req: Request, u=Admin, host: str = Body(pattern=r"^[A-Za-z0-9.:-]{1,253}$"), port: int = Body(443)):
+        try:
+            return {"fingerprint": fetch_fingerprint(host, port)}
+        except OSError as e:
+            raise VSphereError(f"Cannot reach {host}: {e}") from e
+
+    def _save_vcenter(b: VCenterIn, vid: int | None) -> int:
+        old = db.one("SELECT * FROM vcenters WHERE id=?", vid) if vid else None
+        pw = b.password
+        if not pw:
+            if not old or old["host"] != b.host or old["user"] != b.user:
+                raise HTTPException(400, "Enter the vCenter password")
+            pw = db.unseal(old["password"], f"vcenter:{old['host']}")
+        fp = re.sub("[^0-9a-f]", "", b.fingerprint.lower())
+        vc = engine.vcenter_factory(b.host, b.user, pw, fp, b.port)
+        vc.about()
+        if not vc.find_vm_by_uuid(b.proxy_uuid):
+            raise EngineError("This vCenter has no VM with that UUID. Enter the UUID of the backup server's own VM.")
+        vc.close()
+        row = (b.name, b.host, b.port, b.user, db.seal(pw, f"vcenter:{b.host}"), fp, b.proxy_uuid)
+        if vid:
+            db.x("UPDATE vcenters SET name=?,host=?,port=?,user=?,password=?,fingerprint=?,proxy_uuid=? WHERE id=?", *row, vid)
+            engine.forget_vcenter(vid)
+            return vid
+        return db.x("INSERT INTO vcenters(name,host,port,user,password,fingerprint,proxy_uuid) VALUES(?,?,?,?,?,?,?)", *row)
+
+    @app.post("/api/vcenters")
+    def add_vcenter(b: VCenterIn, req: Request, u=Admin):
+        vid = _save_vcenter(b, None)
+        log(req, u, "vCenter added", b.host)
+        return {"id": vid}
+
+    @app.put("/api/vcenters/{vid}")
+    def edit_vcenter(vid: int, b: VCenterIn, req: Request, u=Admin):
+        _save_vcenter(b, vid)
+        log(req, u, "vCenter changed", b.host)
+        return {"id": vid}
+
+    @app.post("/api/vcenters/{vid}/delete")
+    def del_vcenter(vid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "remove vCenter")
+        if any(json.loads(j["spec"])["vcenter"] == vid for j in db.q("SELECT spec FROM jobs")):
+            raise EngineError("Delete the jobs that use this vCenter first")
+        db.x("DELETE FROM vcenters WHERE id=?", vid)
+        engine.forget_vcenter(vid)
+        log(req, u, "vCenter removed", str(vid))
+        return {"ok": True}
+
+    @app.get("/api/vcenters/{vid}/targets")
+    def targets(vid: int, u=View):
+        return engine.vcenter(vid).list_targets()
+
+    @app.get("/api/vcenters/{vid}/tags")
+    def tags(vid: int, u=View):
+        return {k: len(v) for k, v in engine.vcenter(vid).tagged().items()}
+
+    @app.get("/api/vms")
+    def vms(u=View):
+        return watch.coverage(engine)
+
+    @app.get("/api/snapshots")
+    def snapshots(u=View, days: float = 3):
+        return [{**s, "vcenter": v["name"]} for v in db.q("SELECT id,name FROM vcenters")
+                for s in engine.vcenter(v["id"]).old_snapshots(days)]  # fmt: skip
+
+    # ------------------------------------------------------------------ repositories
+
+    @app.get("/api/repos")
+    def repos(u=View):
+        out = []
+        for r in db.q("SELECT id,name,path FROM repos ORDER BY name"):
+            off = db.setting(f"offsite:{r['id']}") or {}
+            r["offsite"] = {k: v for k, v in off.items() if k != "secret"}
+            try:
+                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"]))})
+            except (EngineError, RepositoryError, OSError) as e:
+                out.append({**r, "error": str(e)})
+        return out
+
+    @app.post("/api/repos")
+    def add_repo(b: RepoIn, req: Request, u=Admin):
+        path = str(Path(b.path).resolve())
+        if db.one("SELECT 1 FROM repos WHERE path=? OR name=?", path, b.name):
+            raise EngineError("That repository is already added")
+        if path == "/" or path.startswith(("/etc", "/usr", "/proc", "/sys", "/dev", "/boot", "/bin", "/lib", "/var/lib/vmbackup")):
+            raise EngineError("Choose a folder made for backups")
+        try:
+            fn = Repository.create if b.create else Repository.open
+            fn(path, b.passphrase, engine.state / "cache").close()
+        except OSError as e:
+            raise EngineError(f"Cannot use {path}: {e.strerror}") from e
+        rid = db.x("INSERT INTO repos(name,path,passphrase) VALUES(?,?,?)", b.name, path, db.seal(b.passphrase, f"repo:{path}"))
+        log(req, u, "repository added", path)
+        return {"id": rid}
+
+    @app.post("/api/repos/{rid}/delete")
+    def del_repo(rid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "remove repository")
+        if any(rid in (json.loads(j["spec"])["repo"], json.loads(j["spec"]).get("copy_repo")) for j in db.q("SELECT spec FROM jobs")):
+            raise EngineError("Delete the jobs that use this repository first")
+        r = db.one("SELECT name FROM repos WHERE id=?", rid)
+        return guarded(req, u, "remove repository", r["name"] if r else str(rid), {"id": rid})
+
+    @app.post("/api/repos/{rid}/maintain")
+    def maintain(rid: int, req: Request, u=Admin):
+        log(req, u, "cleanup started", str(rid))
+        return {"run": engine.maintain(rid, u["name"])}
+
+    @app.post("/api/repos/{rid}/verify")
+    def verify(rid: int, req: Request, u=Run):
+        log(req, u, "verification started", str(rid))
+        return {"run": engine.verify(rid, None, None, u["name"])}
+
+    @app.put("/api/repos/{rid}/offsite")
+    def set_offsite(rid: int, b: OffsiteIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "offsite copy")
+        old = db.setting(f"offsite:{rid}") or {}
+        cfg = b.model_dump(exclude={"proof", "secret"})
+        cfg["secret"] = db.seal(b.secret, "offsite").hex() if b.secret else old.get("secret", "")
+        if not cfg["secret"]:
+            raise HTTPException(400, "Enter the secret key")
+        if old.get("enabled") and not b.enabled:
+            return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid})
+        db.set_setting(f"offsite:{rid}", cfg)
+        log(req, u, "offsite copy changed", f"{b.endpoint or 'AWS'} {b.bucket}")
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ guest credentials
+
+    @app.get("/api/creds")
+    def creds(u=View):
+        return db.q("SELECT id,name,user FROM creds ORDER BY name")
+
+    @app.post("/api/creds")
+    def add_cred(b: CredIn, req: Request, u=Admin):
+        if db.one("SELECT 1 FROM creds WHERE name=?", b.name):
+            raise EngineError("That name is taken")
+        cid = db.x("INSERT INTO creds(name,user,password) VALUES(?,?,?)", b.name, b.user, b"")
+        db.x("UPDATE creds SET password=? WHERE id=?", db.seal(b.password, f"cred:{cid}"), cid)
+        log(req, u, "guest credential added", b.name)
+        return {"id": cid}
+
+    @app.delete("/api/creds/{cid}")
+    def del_cred(cid: int, req: Request, u=Admin):
+        if any((json.loads(j["spec"]).get("guest") or {}).get("creds") == cid for j in db.q("SELECT spec FROM jobs")):
+            raise EngineError("A job still uses this credential")
+        db.x("DELETE FROM creds WHERE id=?", cid)
+        log(req, u, "guest credential removed", str(cid))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ jobs and runs
+
+    @app.get("/api/jobs")
+    def jobs(u=View):
+        out = []
+        for j in db.q("SELECT * FROM jobs ORDER BY name"):
+            last = db.one("SELECT id,status,started,ended,error FROM runs WHERE job=? ORDER BY id DESC LIMIT 1", j["id"])
+            out.append({"id": j["id"], "name": j["name"], "enabled": bool(j["enabled"]), "next_run": j["next_run"],
+                        "last": last, **json.loads(j["spec"])})  # fmt: skip
+        return out
+
+    def _save_job(b: JobIn, jid: int | None) -> int:
+        if b.select == "list" and not b.vms:
+            raise HTTPException(400, "Choose at least one VM")
+        if b.select == "tag" and not b.tag:
+            raise HTTPException(400, "Choose a tag")
+        if b.type == "files" and not b.paths:
+            raise HTTPException(400, "Enter at least one folder or file to back up")
+        if b.copy_repo == b.repo:
+            raise HTTPException(400, "The second copy needs a different repository")
+        for table, i in (("vcenters", b.vcenter), ("repos", b.repo), ("repos", b.copy_repo), ("creds", b.guest.creds)):
+            if i and not db.one(f"SELECT 1 FROM {table} WHERE id=?", i):  # noqa: S608 # nosec B608 - fixed names
+                raise HTTPException(400, "Something this job refers to no longer exists")
+        spec = b.model_dump(exclude={"name", "enabled"})
+        nxt = next_run(spec["schedule"], time.time()) if b.enabled else None
+        if db.one("SELECT 1 FROM jobs WHERE name=? AND id<>?", b.name, jid or 0):
+            raise HTTPException(409, "Another job has that name")
+        if jid:
+            db.x("UPDATE jobs SET name=?,enabled=?,spec=?,next_run=? WHERE id=?", b.name, int(b.enabled), json.dumps(spec), nxt, jid)
+            return jid
+        return db.x("INSERT INTO jobs(name,enabled,spec,next_run) VALUES(?,?,?,?)", b.name, int(b.enabled), json.dumps(spec), nxt)
+
+    @app.post("/api/jobs")
+    def add_job(b: JobIn, req: Request, u=Admin):
+        jid = _save_job(b, None)
+        log(req, u, "job added", b.name)
+        return {"id": jid}
+
+    @app.put("/api/jobs/{jid}")
+    def edit_job(jid: int, b: JobIn, req: Request, u=Admin):
+        _save_job(b, jid)
+        log(req, u, "job changed", b.name)
+        return {"id": jid}
+
+    @app.post("/api/jobs/{jid}/delete")
+    def del_job(jid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "delete job")
+        j = db.one("SELECT name FROM jobs WHERE id=?", jid)
+        return guarded(req, u, "delete job", j["name"] if j else str(jid), {"id": jid})
+
+    @app.post("/api/jobs/{jid}/run")
+    def run_job(jid: int, req: Request, u=Run):
+        rid = engine.run_job(jid, u["name"])
+        log(req, u, "job started", str(jid))
+        return {"run": rid}
+
+    @app.get("/api/runs")
+    def runs(u=View, limit: int = 100):
+        rows = db.q("SELECT * FROM runs ORDER BY id DESC LIMIT ?", max(1, min(500, limit)))
+        return [{**r, "stats": json.loads(r["stats"])} for r in rows]
+
+    @app.get("/api/runs/{rid}")
+    def run(rid: int, u=View):
+        r = db.one("SELECT * FROM runs WHERE id=?", rid)
+        if not r:
+            raise HTTPException(404, "Run not found")
+        if rid in engine.active:
+            r["stats"] = json.dumps(engine.active[rid].stats)
+        r["stats"] = json.loads(r["stats"])
+        r["log"] = db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid DESC LIMIT 1000", rid)[::-1]
+        r["download"] = r["kind"] == "files" and r["user"] == u["name"] and (engine.spool / f"{rid}.zip").exists()
+        return r
+
+    @app.post("/api/runs/{rid}/cancel")
+    def cancel(rid: int, req: Request, u=Run):
+        if rid in engine.active:
+            engine.active[rid].cancel.set()
+            log(req, u, "run cancelled", str(rid))
+        return {"ok": True}
+
+    @app.get("/api/runs/{rid}/download")
+    def download(rid: int, req: Request, u=Restore):
+        r = db.one("SELECT * FROM runs WHERE id=? AND kind='files' AND user=? AND status='success'", rid, u["name"])
+        f = engine.spool / f"{rid}.zip"
+        if not r or not f.exists():
+            raise HTTPException(404, "That download has expired")
+        log(req, u, "files downloaded", r["title"])
+        return FileResponse(f, filename=f"restored-files-{rid}.zip", media_type="application/zip")
+
+    # ------------------------------------------------------------------ restore points
+
+    @app.get("/api/points")
+    def points(u=View):
+        out = []
+        for r in db.q("SELECT id,name FROM repos"):
+            try:
+                out += [{**p, "repo_name": r["name"]} for p in engine.points(r["id"])]
+            except (EngineError, RepositoryError, OSError):
+                continue
+        return sorted(out, key=lambda p: -p["created"])
+
+    @app.post("/api/points/verify")
+    def verify_point(b: PointRef, req: Request, u=Run):
+        return {"run": engine.verify(b.repo, b.vm_key, b.point, u["name"])}
+
+    @app.post("/api/points/delete")
+    def delete_point(b: DeletePoint, req: Request, u=Admin):
+        prove(req, u, b.proof, f"delete {b.point}")
+        p = engine.repo(b.repo).load_point(b.vm_key, b.point)
+        if p.get("immutable_until", 0) > time.time():
+            raise EngineError("This restore point is locked until its immutability period ends")
+        return guarded(req, u, "delete restore point", f"{p['vm_name']} {b.point}", b.model_dump(exclude={"proof"}))
+
+    @app.post("/api/restore/vm")
+    def restore_vm(b: RestoreVM, req: Request, u=Restore):
+        t = b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"})
+        rid = engine.restore_vm(b.repo, b.vm_key, b.point, b.vcenter, t, u["name"])
+        log(req, u, "VM restore", f"{b.point} as {b.name}")
+        return {"run": rid}
+
+    @app.post("/api/restore/in-place")
+    def in_place(b: RestoreInPlace, req: Request, u=Restore):
+        prove(req, u, b.proof, f"roll back {b.vm_key}")
+        rid = engine.restore_in_place(b.repo, b.vm_key, b.point, b.vcenter, b.power_on, u["name"])
+        log(req, u, "VM roll back", f"{b.vm_key} to {b.point}")
+        return {"run": rid}
+
+    @app.post("/api/restore/disk")
+    def disk(b: RestoreDisk, req: Request, u=Restore):
+        rid = engine.restore_disk(b.repo, b.vm_key, b.point, b.disk, b.vcenter, b.vm, u["name"])
+        log(req, u, "disk restore", f"{b.point} disk {b.disk} to {b.vm}")
+        return {"run": rid}
+
+    # ------------------------------------------------------------------ instant recovery and replicas
+
+    @app.get("/api/instant")
+    def instants(u=View):
+        return [{k: v for k, v in s.items() if k[0] != "_"} for s in instant.live.values()]
+
+    @app.post("/api/instant")
+    def start_instant(b: InstantIn, req: Request, u=Restore):
+        if any(v.name == b.name for v in engine.vcenter(b.vcenter).list_vms()):
+            raise EngineError("A VM with that name already exists")
+        t = b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"})
+        log(req, u, "instant recovery", f"{b.point} as {b.name}")
+        return {"run": engine.start("restore", f"Start {b.name} from backup", u["name"],
+                                    lambda r: instant.begin(engine, r, b.repo, b.vm_key, b.point, b.vcenter, t) and None)}  # fmt: skip
+
+    def _live(name: str) -> dict:
+        if name not in instant.live:
+            raise HTTPException(404, "That VM is no longer running from backup")
+        return instant.live[name]
+
+    @app.post("/api/instant/{name}/finalize")
+    def finalize(name: str, req: Request, u=Restore, datastore: str = Body(embed=True)):
+        s = _live(name)
+        log(req, u, "instant recovery moved to storage", s["vm_name"])
+        return {"run": engine.start("restore", f"Move {s['vm_name']} to permanent storage", u["name"],
+                                    lambda r: instant.finalize(engine, r, name, datastore))}  # fmt: skip
+
+    @app.post("/api/instant/{name}/discard")
+    def discard(name: str, b: Only, req: Request, u=Restore):
+        prove(req, u, b.proof, "discard instant VM")
+        s = _live(name)
+        log(req, u, "instant recovery discarded", s["vm_name"])
+        return {"run": engine.start("restore", f"Discard {s['vm_name']}", u["name"], lambda r: instant.end(engine, name))}
+
+    @app.get("/api/replicas")
+    def replicas(u=View):
+        return instant.replicas(engine)
+
+    @app.post("/api/replicas/failover")
+    def failover(b: Only, req: Request, key: str, u=Restore, connect: bool = False):
+        prove(req, u, b.proof, "replica failover")
+        if not key.startswith("replica:"):
+            raise HTTPException(404, "Replica not found")
+        log(req, u, "replica started", key)
+        return {"run": engine.start("restore", "Start replica", u["name"], lambda r: instant.failover(engine, r, key, connect))}
+
+    # ------------------------------------------------------------------ files
+
+    @app.post("/api/browse")
+    def browse(b: PointRef, req: Request, u=Restore):
+        log(req, u, "restore point opened", b.point)
+        return {"id": engine.browse(b.repo, b.vm_key, b.point, u["name"])}
+
+    @app.get("/api/browse/{sid}")
+    def browse_state(sid: str, u=Restore):
+        b = engine.browser(sid, u["name"])
+        fs = b["fs"]
+        return {"state": b["state"], "error": b["error"], "vm": b["vm"], "point": b["point"],
+                "os": fs.os if fs else "", "volumes": fs.volumes if fs else []}  # fmt: skip
+
+    def _fs(sid: str, u: dict):
+        fs = engine.browser(sid, u["name"])["fs"]
+        if not fs:
+            raise EngineError("The restore point is still opening")
+        return fs
+
+    @app.get("/api/browse/{sid}/ls")
+    def ls(sid: str, volume: str, path: str = "/", u=Restore):
+        return _fs(sid, u).ls(volume, path)[:20000]
+
+    @app.get("/api/browse/{sid}/file")
+    def one_file(sid: str, volume: str, path: str, req: Request, u=Restore):
+        fs = _fs(sid, u)
+        tmp = engine.spool / f"part-{secrets.token_hex(8)}"
+        try:
+            fs.download(volume, path, tmp)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        log(req, u, "file downloaded", path)
+        return FileResponse(tmp, filename=path.rsplit("/", 1)[-1], media_type="application/octet-stream",
+                            background=BackgroundTask(lambda: tmp.unlink(missing_ok=True)))  # fmt: skip
+
+    @app.post("/api/browse/{sid}/archive")
+    def archive(sid: str, b: Files, req: Request, u=Restore):
+        _fs(sid, u)
+        log(req, u, "files prepared for download", ", ".join(b.paths[:20]))
+        return {"run": engine.archive(sid, b.volume, b.paths, u["name"])}
+
+    @app.post("/api/browse/{sid}/to-guest")
+    def to_guest(sid: str, b: ToGuest, req: Request, u=Restore):
+        _fs(sid, u)
+        log(req, u, "files restored into guest", f"{b.vm_name or b.vm} {b.dest}: {', '.join(b.paths[:20])}")
+        return {"run": engine.files_to_guest(sid, b.volume, b.paths, b.model_dump(), u["name"])}
+
+    @app.post("/api/browse/{sid}/app/{kind}")
+    def app_restore(sid: str, kind: Literal["sql", "exchange"], b: AppIn, req: Request, u=Restore):
+        _fs(sid, u)
+        rid = apps.restore(engine, kind, sid, b.volume, b.paths, b.model_dump(), u["name"])
+        log(req, u, f"{kind} restore", b.database or b.mailbox)
+        return {"run": rid}
+
+    @app.delete("/api/browse/{sid}")
+    def close_browse(sid: str, u=Restore):
+        engine.browser(sid, u["name"])
+        engine.close_browser(sid)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ settings, audit, health
+
+    @app.get("/api/settings")
+    def settings(u=Admin):
+        n, s = db.setting("notify", {}), db.setting("syslog", {})
+        n = {k: v for k, v in n.items() if k != "smtp_password"}
+        return {"require_mfa": db.setting("require_mfa", True), "four_eyes": db.setting("four_eyes", False),
+                "maintenance_hour": db.setting("maintenance_hour", 12), "exclusions": db.setting("exclusions", []),
+                "nfs_address": db.setting("nfs_address", ""), "syslog_host": s.get("host", ""),
+                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"), **n}  # fmt: skip
+
+    @app.put("/api/settings")
+    def save_settings(b: SettingsIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "settings")
+        if b.four_eyes and db.one("SELECT COUNT(*) n FROM users WHERE role='admin' AND disabled=0")["n"] < 2:
+            raise EngineError("Approvals need at least two administrators")
+        keep = ("webhook", "smtp_host", "smtp_port", "smtp_tls", "smtp_user", "mail_from", "mail_to", "on_success")
+        n = {k: getattr(b, k) for k in keep}
+        old = db.setting("notify", {})
+        n["smtp_password"] = db.seal(b.smtp_password, "smtp").hex() if b.smtp_password else old.get("smtp_password", "")
+        db.set_setting("notify", n)
+        db.set_setting("syslog", {"host": b.syslog_host, "port": b.syslog_port, "proto": b.syslog_proto})
+        for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address"):
+            db.set_setting(k, getattr(b, k))
+        log(req, u, "settings changed", f"require_mfa={b.require_mfa} four_eyes={b.four_eyes}")
+        if db.setting("four_eyes", False) and not b.four_eyes:
+            return guarded(req, u, "turn off approvals", "Second-person approval", {})
+        db.set_setting("four_eyes", b.four_eyes)
+        return {"ok": True}
+
+    @app.get("/api/audit")
+    def audit(u=Admin, before: int = 1 << 60, limit: int = 200):
+        rows = db.q("SELECT id,ts,user,ip,action,detail FROM audit WHERE id<? ORDER BY id DESC LIMIT ?", before, max(1, min(limit, 1000)))
+        return {"entries": rows, "check": db.verify_audit()}
+
+    @app.get("/api/checkup")
+    def checkup(u=Admin):
+        return watch.self_check(engine)
+
+    # ------------------------------------------------------------------ guest agents: administration
+
+    @app.get("/api/agents")
+    def agents(u=View):
+        return [{**{k: a[k] for k in ("id", "name", "repo", "next_run", "seen")}, "info": json.loads(a["info"]),
+                 **json.loads(a["spec"])} for a in db.q("SELECT * FROM agents ORDER BY name")]  # fmt: skip
+
+    @app.post("/api/agents")
+    def add_agent(b: AgentIn, req: Request, u=Admin):
+        if db.one("SELECT 1 FROM agents WHERE name=?", b.name) or not db.one("SELECT 1 FROM repos WHERE id=?", b.repo):
+            raise EngineError("That name is taken, or the repository does not exist")
+        aid, token = engine.agents.create(b.name, b.repo, b.model_dump(exclude={"name", "repo"}))
+        log(req, u, "agent added", b.name)
+        return {"id": aid, "token": token, "fingerprint": fingerprint}
+
+    @app.put("/api/agents/{aid}")
+    def edit_agent(aid: int, b: AgentIn, req: Request, u=Admin):
+        spec = b.model_dump(exclude={"name", "repo"})
+        db.x("UPDATE agents SET name=?,repo=?,spec=?,next_run=? WHERE id=?", b.name, b.repo, json.dumps(spec),
+             next_run(spec["schedule"], time.time()), aid)  # fmt: skip
+        log(req, u, "agent changed", b.name)
+        return {"ok": True}
+
+    @app.post("/api/agents/{aid}/run")
+    def run_agent(aid: int, req: Request, u=Run):
+        db.x("UPDATE agents SET pending=1 WHERE id=?", aid)
+        log(req, u, "agent backup requested", str(aid))
+        return {"ok": True}
+
+    @app.post("/api/agents/{aid}/delete")
+    def del_agent(aid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "delete agent")
+        db.x("DELETE FROM agents WHERE id=?", aid)
+        log(req, u, "agent removed", str(aid))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ guest agents: protocol
+
+    def agent(req: Request) -> dict:
+        auth._check_throttle(f"agent:{ip(req)}")
+        try:
+            return engine.agents.identify(req.headers.get("authorization", "")[7:])
+        except AgentError as e:
+            auth._fail(f"agent:{ip(req)}")
+            raise AuthError(str(e)) from e
+
+    @app.post("/agent/v1/poll")
+    def a_poll(info: dict = Body(), a: dict = Depends(agent), hello: int = 0):
+        if hello:
+            db.x("UPDATE agents SET seen=?, info=? WHERE id=?", time.time(), json.dumps(info)[:20000], a["id"])
+            return {}
+        return engine.agents.poll(a, info)
+
+    @app.post("/agent/v1/begin")
+    def a_begin(info: dict = Body(), a: dict = Depends(agent)):
+        return engine.agents.begin(a, info)
+
+    @app.get("/agent/v1/runs/{rid}/volumes/{vol}/sums")
+    def a_sums(rid: int, vol: int, a: dict = Depends(agent)):
+        return Response(engine.agents.sums(a, rid, vol), media_type="application/octet-stream")
+
+    @app.put("/agent/v1/runs/{rid}/volumes/{vol}/sums")
+    def a_seal(rid: int, vol: int, body: bytes = Body(media_type="application/octet-stream"), a: dict = Depends(agent)):
+        engine.agents.seal(a, rid, vol, body)
+        return {}
+
+    @app.put("/agent/v1/runs/{rid}/volumes/{vol}/blocks/{n}")
+    def a_put(rid: int, vol: int, n: int, body: bytes = Body(media_type="application/octet-stream"), a: dict = Depends(agent)):
+        engine.agents.put(a, rid, vol, n, body)
+        return {}
+
+    @app.post("/agent/v1/runs/{rid}/finish")
+    def a_finish(rid: int, b: dict = Body(), a: dict = Depends(agent)):
+        engine.agents.finish(a, rid, str(b.get("error", ""))[:1000], str(b.get("consistency", "")))
+        return {}
+
+    @app.get("/agent/v1/points")
+    def a_points(a: dict = Depends(agent)):
+        return engine.agents.points(a)
+
+    @app.get("/agent/v1/points/{pid}/volumes/{vol}/blocks/{n}")
+    def a_block(pid: str, vol: int, n: int, a: dict = Depends(agent)):
+        return Response(engine.agents.block(a, pid, vol, n), media_type="application/octet-stream")
+
+    # ------------------------------------------------------------------ console
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_req, e: HTTPException):
+        return JSONResponse({"error": e.detail}, e.status_code)
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app

@@ -73,7 +73,7 @@ def entries(path):
     names = g.ls(path)
     for i in range(0, len(names), 1000):
         part = names[i : i + 1000]
-        for n, s in zip(part, g.lstatnslist(path, part)):
+        for n, s in zip(part, g.lstatnslist(path, part), strict=False):
             if s["st_ino"] != -1:
                 yield n, s
 
@@ -144,7 +144,7 @@ for line in sys.stdin:
     req = json.loads(line)
     try:
         res = {"ok": OPS[req.pop("op")](**req)}
-    except Exception as e:  # reported to the parent
+    except Exception as e:  # noqa: BLE001 - reported to the parent
         res = {"error": str(e)[:500]}
     sys.stdout.write(json.dumps(res) + "\n")
     sys.stdout.flush()

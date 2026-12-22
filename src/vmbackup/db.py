@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS runlog(run INT, ts REAL, level TEXT, msg TEXT);
 CREATE INDEX IF NOT EXISTS runlog_run ON runlog(run);
 CREATE TABLE IF NOT EXISTS inflight(id INTEGER PRIMARY KEY, kind TEXT, vcenter INT, vm TEXT, data TEXT);
 CREATE TABLE IF NOT EXISTS force_full(vm_key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS agents(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, token BLOB, repo INT, spec TEXT,
+  next_run REAL, seen REAL, info TEXT DEFAULT '{}', pending INT DEFAULT 0);
+CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, ts REAL, user TEXT, action TEXT, title TEXT, args TEXT,
+  status TEXT DEFAULT 'waiting', decided_by TEXT, decided REAL);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, user TEXT, ip TEXT, action TEXT, detail TEXT, mac TEXT);
 """

@@ -31,6 +31,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
+from hashlib import blake2b
 from pathlib import Path
 
 import zstandard
@@ -39,7 +40,6 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from hashlib import blake2b
 
 BLOCK_SIZE = 1 << 20
 SEGMENT_BLOCKS = 4096
@@ -54,6 +54,10 @@ MIN_PASSPHRASE = 14
 
 
 class RepositoryError(Exception):
+    pass
+
+
+class RepositoryBusy(RepositoryError):
     pass
 
 
@@ -127,11 +131,13 @@ class RWLock:
                 self._c.notify_all()
 
     @contextlib.contextmanager
-    def exclusive(self) -> Iterator[None]:
+    def exclusive(self, timeout: float = 30) -> Iterator[None]:
         with self._c:
             self._waiting += 1
             try:
-                self._c.wait_for(lambda: not self._writer and not self._readers)
+                # Give up rather than wait: waiting writers hold back new backups.
+                if not self._c.wait_for(lambda: not self._writer and not self._readers, timeout):
+                    raise RepositoryBusy("The repository is in use; cleanup will try again later")
                 self._writer = True
             finally:
                 self._waiting -= 1
@@ -367,6 +373,9 @@ class Repository:
                     for i in range(0, len(raw), 32):
                         if raw[i : i + 32] != HOLE:
                             yield raw[i : i + 32]
+            for seg in disk.get("sums", []):  # hash lists: the lists are chunks, their contents are not
+                if seg:
+                    yield bytes.fromhex(seg)
         for c in point.get("file_index", []):
             yield bytes.fromhex(c)
         if point.get("file_index"):
@@ -408,7 +417,7 @@ class Repository:
 
     # ------------------------------------------------------------------ garbage collection
 
-    def collect_garbage(self, max_waste: float = 0.3) -> dict:
+    def collect_garbage(self, max_waste: float = 0.3, wait: float = 30) -> dict:
         """Delete unreferenced packs and rewrite wasteful ones.
 
         Aborts before deleting anything if a single manifest or block map cannot be read:
@@ -416,7 +425,7 @@ class Repository:
         """
         if self.read_only:
             raise RepositoryError("Repository is read-only")
-        with self.lock.exclusive():
+        with self.lock.exclusive(wait):
             self.refresh_index()
             live: set[bytes] = set()
             for p in self.list_points():
@@ -684,6 +693,8 @@ def copy_point(src: Repository, dst: Repository, point: dict, immutable_until: f
                 if m[i] != HOLE:
                     m[i] = s.add(src.get(m[i]))
             disk["segments"] = m.save(s)
+            if old.get("sums"):
+                disk["sums"] = [s.add(src.get(bytes.fromhex(c))).hex() if c else None for c in old["sums"]]
         if point.get("file_index"):
             w = FileIndexWriter(s)
             for e in src.iter_files(point):
