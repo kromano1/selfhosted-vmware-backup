@@ -1,0 +1,31 @@
+# When the backup server is gone
+
+You need two things: the repository folder, and its passphrase.
+
+## Rebuild the server
+
+```bash
+sudo ./deploy/install.sh
+sudo systemctl stop vmbackup
+sudo -u vmbackup /opt/vmbackup/venv/bin/vmbackup admin restore-settings --file /mnt/backup-store/repo/settings/20270101.json
+sudo systemctl start vmbackup
+```
+
+Jobs, users and stored passwords come back. The offsite copy starts turned off, and the mail password must be entered again. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
+
+## Read a backup with no server and no vCenter
+
+On any Linux machine with Python 3.12:
+
+```bash
+pip install .
+vmbackup recover /mnt/backup-store/repo                              # list restore points
+vmbackup recover /mnt/backup-store/repo --point ID --out /data/out   # write the disks as raw images
+qemu-img convert -O vmdk -o subformat=streamOptimized disk0.raw disk0.vmdk
+```
+
+For an offsite copy, download the bucket's folder first, then use it the same way.
+
+## Practise
+
+Do this once before you need it. A backup nobody has restored is a guess.

@@ -1,0 +1,22 @@
+<Window x:Class="VmBackup.App.RestoreWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Restore" Width="500" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize" FontSize="14">
+  <StackPanel Margin="24">
+    <TextBlock x:Name="Heading" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,14"/>
+    <RadioButton x:Name="AsFiles" Content="Files and folders" IsChecked="True" Margin="0,0,0,8" Checked="OnMode"/>
+    <RadioButton x:Name="AsInstant" Content="Start it now from the backup" Margin="0,0,0,8" Checked="OnMode"/>
+    <RadioButton x:Name="AsNew" Content="Restore as a new VM" Margin="0,0,0,14" Checked="OnMode"/>
+    <StackPanel x:Name="Where" Visibility="Collapsed">
+      <Label Content="_Name" Target="{Binding ElementName=NewName}" Padding="0"/><TextBox x:Name="NewName"/>
+      <Label Content="_Host" Target="{Binding ElementName=Host}" Padding="0"/><ComboBox x:Name="Host" DisplayMemberPath="Display"/>
+      <StackPanel x:Name="StoreRow"><Label Content="_Datastore" Target="{Binding ElementName=Store}" Padding="0"/><ComboBox x:Name="Store" DisplayMemberPath="Display"/></StackPanel>
+      <Label Content="Net_work" Target="{Binding ElementName=Net}" Padding="0"/><ComboBox x:Name="Net" DisplayMemberPath="Display"/>
+      <CheckBox x:Name="Connect" Margin="0,0,0,14"><TextBlock TextWrapping="Wrap" Text="Connect to the network. Leave this off while the original is running, or both will use the same address."/></CheckBox>
+    </StackPanel>
+    <TextBlock x:Name="Problem" Foreground="{StaticResource Bad}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+    <StackPanel Orientation="Horizontal">
+      <Button x:Name="Go" Content="Open files" Style="{StaticResource Main}" IsDefault="True" Click="OnGo"/>
+      <Button Content="Cancel" IsCancel="True"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

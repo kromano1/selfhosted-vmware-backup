@@ -13,7 +13,7 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import __version__
+from . import __version__, instant
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -145,6 +145,12 @@ def load_settings(path, passphrase: str, db) -> None:
 # ---------------------------------------------------------------------- reports
 
 
+def same_uuid(a: str, b: str) -> bool:
+    """Compare SMBIOS UUIDs. Linux may show the first three groups byte-swapped."""
+    a, b = (x.replace("-", "").lower() for x in (a, b or ""))
+    return a == b or a == b[6:8] + b[4:6] + b[2:4] + b[:2] + b[10:12] + b[8:10] + b[14:16] + b[12:14] + b[16:]
+
+
 def coverage(engine) -> list[dict]:
     """Every VM in every vCenter, with its newest restore point and whether a job covers it."""
     newest: dict[str, dict] = {}
@@ -157,6 +163,8 @@ def coverage(engine) -> list[dict]:
             print(f"Coverage: {e}", flush=True)
     jobs = [json.loads(j["spec"]) for j in engine.db.q("SELECT spec FROM jobs WHERE enabled=1")]
     never = set(engine.db.setting("exclusions", []))
+    standby = {r.get("uuid") for r in instant.replicas(engine)}
+    temporary = {s["vm"] for s in instant.live.values()}
     out = []
     for vc in engine.db.q("SELECT id,name,proxy_uuid FROM vcenters"):
         mine = [j for j in jobs if j["vcenter"] == vc["id"]]
@@ -174,10 +182,13 @@ def coverage(engine) -> list[dict]:
                 for j in mine
             )
             p = newest.get(v.instance_uuid)
+            own = same_uuid(v.uuid, vc["proxy_uuid"])
+            skip = "This backup server" if own else "Replica" if v.instance_uuid in standby else (
+                "Running from a backup" if v.moref in temporary else "Excluded" if v.instance_uuid in never else "")
             out.append({
                 "vcenter": vc["id"], "vcenter_name": vc["name"], "moref": v.moref, "name": v.name, "path": v.path,
                 "key": v.instance_uuid, "uuid": v.uuid, "power": v.power, "guest": v.guest, "tools": v.tools,
-                "size": v.size, "disks": v.disks, "excluded": v.instance_uuid in never, "covered": ok,
+                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "covered": ok,
                 "last": p["created"] if p else None, "consistency": p.get("consistency") if p else None,
             })  # fmt: skip
     return out

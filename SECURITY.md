@@ -1,0 +1,39 @@
+# Security
+
+Report a vulnerability privately through **Security > Report a vulnerability** on GitHub. Please do not open a public issue.
+
+## What is protected, and how
+
+| Risk | Control |
+|---|---|
+| Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. |
+| Someone alters the repository | Each piece is authenticated and bound to its identity, so changed, swapped or truncated data fails to restore instead of restoring wrongly. |
+| Stolen console password | Two-factor sign-in is required by default. Codes work once. Repeated failures are slowed per account and per address. |
+| A stolen session | Destructive actions ask for the password and a code again. Sessions end after 30 minutes idle or 12 hours. Cookies are `HttpOnly`, `Secure` and `SameSite=Strict`. |
+| A rogue or tricked administrator | Optional second-person approval for deletions, and for turning that rule off. Immutable restore points. Object Lock offsite. |
+| Someone impersonates vCenter, ESXi, or this server | Exact certificate pinning everywhere, checked before any password is sent. |
+| A malicious guest filesystem | Filesystems are parsed inside a throwaway libguestfs VM, never by the server's own kernel. |
+| A bug that writes to a source disk | Disks are attached for backup in *independent non-persistent* mode. ESXi discards every write. |
+| A restore to the wrong disk | A device must match by unique ID, size and slot, and must have appeared after the attach, before one byte is written. |
+| Covering tracks | The audit log is chained with a keyed hash and can be forwarded to syslog. |
+| Supply chain | Dependencies are locked by hash. The console has no third-party JavaScript. The agent uses only the Go standard library. |
+
+## What is not protected
+
+- **Root on the backup server.** Root can read the stored vCenter password and repository passphrase, because scheduled jobs need them. Give this VM no other purpose, and patch it.
+- **Immutability against root or the NAS.** The local lock is enforced by this server. Someone with access to the storage itself can delete files. Take snapshots of the share on the NAS (ZFS snapshots, for example), or use Object Lock offsite.
+- **NFSv3 while a VM runs from a backup.** NFSv3 has no real authentication. The server answers only the ESXi hosts involved and stops when you finish, but use a private storage network.
+- **A lost passphrase.** Nobody can recover it. Keep it outside this server.
+
+## Hardening checklist
+
+- [ ] Allow port 8443 only from your management network
+- [ ] Use the limited vCenter role, not `administrator@vsphere.local`
+- [ ] Keep the backup server and its storage off the domain
+- [ ] Set an immutability period on every job, and snapshot the share on the NAS
+- [ ] Turn on an offsite copy with Object Lock
+- [ ] Create a second administrator and turn on approvals
+- [ ] Forward the audit log to syslog
+- [ ] Test a restore every quarter
+
+**Settings > Security check** in the console covers most of this.

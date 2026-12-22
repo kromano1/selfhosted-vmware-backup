@@ -1,0 +1,120 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: "3.12"}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version: stable, cache: false}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with: {dotnet-version: 10.0.x}
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends python3-guestfs libguestfs-tools qemu-system-x86 qemu-utils linux-image-virtual libnfs-utils nfs-common
+          sudo chmod 0644 /boot/vmlinuz*
+          sudo chmod 0666 /dev/kvm || true
+      - name: Install, checking every hash
+        run: |
+          pip install --require-hashes --only-binary :all: -r requirements.lock
+          pip install --no-deps -e .
+          pip install pytest httpx ruff bandit pip-audit 'moto[server]'
+      - run: ruff check src tests
+      - run: bandit -q -r src -ll
+      - run: pip-audit -r requirements.lock --disable-pip
+      - run: node --check src/vmbackup/static/app.js
+      - run: shellcheck deploy/*.sh
+      - name: Simulated vCenter and the agent
+        run: |
+          go install github.com/vmware/govmomi/vcsim@v0.52.0
+          cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vmbackup-agent" .
+      - name: Tests
+        run: VCSIM="$(go env GOPATH)/bin/vcsim" VMBACKUP_AGENT="$RUNNER_TEMP/vmbackup-agent" pytest -q -rs
+      - name: Windows client library
+        run: dotnet build clients/windows/Smoke -c Release
+  agent:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run: {working-directory: agent}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version: stable, cache: false}
+      - run: go vet ./...
+      - name: Make a small LVM volume
+        if: runner.os == 'Linux'
+        run: |
+          truncate -s 600M /tmp/lvm.img
+          dev=$(sudo losetup -f --show /tmp/lvm.img)
+          sudo pvcreate -q "$dev" && sudo vgcreate -q testvg "$dev" && sudo lvcreate -q -L 200M -n data testvg
+          sudo mkfs.ext4 -q /dev/testvg/data && sudo mkdir -p /mnt/data && sudo mount /dev/testvg/data /mnt/data
+      - name: Test on a real LVM snapshot
+        if: runner.os == 'Linux'
+        run: sudo env "PATH=$PATH" VMBACKUP_TEST_MOUNT=/mnt/data go test -v ./...
+      - name: Make a small NTFS volume
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'd.txt'
+          @("create vdisk file=""$env:RUNNER_TEMP\test.vhd"" maximum=600", 'attach vdisk', 'create partition primary',
+            'format fs=ntfs quick label=TEST', 'assign letter=T') | Set-Content $d
+          diskpart /s $d
+          if ($LASTEXITCODE) { throw 'diskpart failed' }
+      - name: Test on a real shadow copy
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env: {VMBACKUP_TEST_DRIVE: "T:"}
+        run: go test -v ./...
+      - name: Build
+        shell: bash
+        env: {CGO_ENABLED: "0"}
+        run: |
+          mkdir -p ../out && go build -trimpath -ldflags="-s -w" -o ../out/ .
+          cp ../deploy/install-agent.${{ runner.os == 'Windows' && 'ps1' || 'sh' }} ../out/
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with: {name: "agent-${{ runner.os }}", path: out, if-no-files-found: error}
+  windows-app:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with: {dotnet-version: 10.0.x}
+      - name: Build one self-contained file
+        run: dotnet publish clients/windows/App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
+      - name: Open every window
+        shell: pwsh
+        run: |
+          $p = Start-Process out/VMwareBackup.exe '--self-test' -PassThru -Wait -RedirectStandardError err.txt
+          Get-Content err.txt
+          if ($p.ExitCode) { throw "Self-test ended with $($p.ExitCode)" }
+          Get-FileHash out/VMwareBackup.exe
+      - name: Check the PowerShell scripts
+        shell: pwsh
+        run: |
+          $bad = Get-ChildItem deploy, src/vmbackup/guest -Filter *.ps1 | ForEach-Object {
+            $e = $null; [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e); $e }
+          if ($bad) { $bad | Format-List; throw 'Syntax errors' }
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with: {name: windows-app, path: out/VMwareBackup.exe, if-no-files-found: error}
