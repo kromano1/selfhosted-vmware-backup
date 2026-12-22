@@ -1,0 +1,21 @@
+name: probe
+on: {push: {branches: [probe]}}
+permissions: {contents: read}
+jobs:
+  p:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - run: |
+          sudo apt-get update -q >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends libguestfs-tools python3-guestfs qemu-system-x86 qemu-utils linux-image-virtual >/dev/null 2>&1
+          sudo chmod 0644 /boot/vmlinuz*; ls -la /dev/kvm /boot/vmlinuz*; uname -r; qemu-system-x86_64 --version; dpkg-query -W 'libguestfs*' supermin seabios; lscpu | grep -i "model name\|flags" | cut -c1-600
+          sudo mkdir /opt/a && sudo chmod 777 /opt/a && libguestfs-make-fixed-appliance /opt/a && ls -la /opt/a
+      - if: always()
+        run: |
+          sudo chmod 666 /dev/kvm; export LIBGUESTFS_BACKEND=direct LIBGUESTFS_PATH=/opt/a
+          echo "KVM"; time timeout 200 guestfish -N /tmp/k.img=fs:ext4:64M -m /dev/sda1 write /hello yes : cat /hello; echo "exit $?"
+      - if: always()
+        run: |
+          export LIBGUESTFS_BACKEND=direct LIBGUESTFS_PATH=/opt/a LIBGUESTFS_BACKEND_SETTINGS=force_tcg
+          for smp in 1; do echo "TCG"; time timeout 240 guestfish -v -N /tmp/t.img=fs:ext4:64M -m /dev/sda1 write /hello yes : cat /hello > /tmp/o 2>&1; echo "exit $?"; grep -n "qemu\|-cpu\|-machine" /tmp/o | head -60; tail -40 /tmp/o; done
