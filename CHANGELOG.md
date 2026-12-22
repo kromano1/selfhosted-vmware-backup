@@ -1,0 +1,15 @@
+# Changes
+
+The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
+
+## 0.2.0
+
+- Update the server from the web console, under Settings, Updates. It asks for your password and a code, saves your settings first, and puts the old version back if the new one does not start.
+- The Windows app updates itself from your server, and tells administrators when the server has an update waiting.
+- Only releases signed with a key you trust are installed.
+- Ubuntu 26.04 is supported as well as 24.04.
+- Upgrading no longer stops the console while packages are installed, only for the final switch.
+
+## 0.1.0
+
+- First version.

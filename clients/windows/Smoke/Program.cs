@@ -35,6 +35,19 @@ var run = await c.PostAsync<Started>($"api/jobs/{jobs[0].Id}/run");
 Run r;
 do { await Task.Delay(300); r = await c.GetAsync<Run>($"api/runs/{run.Run}"); } while (r.Live);
 Check($"job ran: {r.State}", r.Status is "success" or "warning" && r.Log?.Count > 0 && r.Stats.Items.Count > 0);
+string dir = Directory.CreateTempSubdirectory().FullName, program = Path.Combine(dir, "app.exe");
+await File.WriteAllTextAsync(program, "old");
+Check("no update for a newer app", await SelfUpdate.FindAsync(c, new Version(999, 0, 0)) is null);
+if (await SelfUpdate.FindAsync(c, new Version(0, 0, 1, 0)) is { } release)
+{
+    try { await SelfUpdate.InstallAsync(c, release with { Sha256 = new string('0', 64) }, program); Check("a damaged update is refused", false); }
+    catch (BackupException) { Check("a damaged update is refused", await File.ReadAllTextAsync(program) == "old"); }
+    await SelfUpdate.InstallAsync(c, release, program);
+    Check("the app updates itself", new FileInfo(program).Length == release.Size && await File.ReadAllTextAsync(program + ".old") == "old");
+    await SelfUpdate.CleanUpAsync(program);
+    Check("nothing is left behind", Directory.GetFiles(dir).Length == 1);
+}
+else Check("the server offers the app", false);
 await c.SignOutAsync();
 try { await c.GetAsync<List<Job>>("api/jobs"); Check("signed out", false); }
 catch (BackupException) { Check("signed out", true); }

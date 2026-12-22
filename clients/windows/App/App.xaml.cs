@@ -26,9 +26,17 @@ public partial class App : System.Windows.Application
                 Picture(w, Path.Combine(dir, w.GetType().Name + ".png"));
                 w.Close();
             }
+            // Replace the program while it runs, as an update does.
+            if (Environment.ProcessPath is { } me)
+            {
+                File.Copy(me, me + ".new", true);
+                SelfUpdate.Swap(me + ".new", me);
+                if (!File.Exists(me) || !File.Exists(me + ".old")) throw new InvalidOperationException("The program could not replace itself");
+            }
             Shutdown(0);
             return;
         }
+        if (Environment.ProcessPath is { } program) _ = SelfUpdate.CleanUpAsync(program);
         MainWindow = new MainWindow();
         MainWindow.Show();
         ((MainWindow)MainWindow).SignIn();

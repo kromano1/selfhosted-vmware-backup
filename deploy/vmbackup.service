@@ -5,6 +5,8 @@ After=network-online.target remote-fs.target
 Wants=network-online.target
 
 [Service]
+Type=notify
+TimeoutStartSec=120
 User=vmbackup
 Group=vmbackup
 # "disk" is needed to read and write hot-added virtual disks. It is as powerful as root on this

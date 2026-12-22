@@ -4,13 +4,13 @@
 
 | | |
 |---|---|
-| System | Ubuntu Server 24.04, in the vCenter it protects |
+| System | Ubuntu Server 24.04 or 26.04, in the vCenter it protects |
 | Size | 4 vCPU, 8 GB of memory, 40 GB of disk |
 | Host | Must see every datastore that holds VMs you back up |
 | Settings | `disk.EnableUUID` = `TRUE`, and a VMware Paravirtual SCSI controller |
 | Never | Snapshot it, encrypt it (unless you back up encrypted VMs), or let another tool back it up while jobs run |
 
-`deploy/create-vcenter-role.ps1 -BackupServer NAME` sets the two settings for you while the VM is off. Turn on *Expose hardware assisted virtualization* too: file browsing starts in seconds with it, instead of about half a minute.
+`deploy/create-vcenter-role.ps1 -BackupServer NAME` sets the two settings for you while the VM is off. To set `disk.EnableUUID` by hand, shut the VM down and open **Edit Settings > Advanced Parameters** in vSphere 8, or **Edit Settings > VM Options > Advanced > Edit Configuration** in vSphere 7. Turn on *Expose hardware assisted virtualization* too: file browsing starts in seconds with it, instead of about half a minute.
 
 With NFS datastores, keep this VM on the same host as the VMs it backs up where you can. On NFSv3, removing a snapshot can pause a VM for several seconds when the disk was attached from a different host.
 
@@ -36,7 +36,7 @@ Create a user such as `svc-vmbackup@vsphere.local`, then run `deploy/create-vcen
 sudo ./deploy/install.sh
 ```
 
-Run it again after `git pull` to upgrade. Settings and backups stay in place.
+Later versions can be installed from the console: see [Updates](updates.md). Running this again after `git pull` works too. Either way, settings and backups stay in place, and the old version comes back if the new one does not start.
 
 It prints the address, the certificate fingerprint and a one-time setup code. Compare the fingerprint with the one your browser shows before you go past its warning.
 
@@ -58,11 +58,12 @@ The Windows app and guest agents pin the certificate, so they must be told about
 | Machines with the agent | This server | 8443/tcp | Agent backups |
 | This server | vCenter | 443/tcp | Everything |
 | This server | ESXi hosts | 443/tcp | Files and scripts in guests |
+| This server | github.com | 443/tcp, or 22/tcp with a deploy key | Updates |
 | This server | Offsite NAS | 22/tcp | Offsite copy, if you use SSH |
 | ESXi hosts | This server | 111, 2049/tcp | Only while a VM runs from a backup |
 
 ## 6. The Windows app
 
-Download `VMwareBackup.exe` from a release or the latest build, and run it. It needs no installation. On first connection it shows the server's fingerprint for you to compare.
+Download `VMwareBackup.exe` from a release or the latest build, and run it. It needs no installation. Once the server has a copy, you can also download it from **Settings > Updates**, and the app then updates itself from your server. On first connection it shows the server's fingerprint for you to compare.
 
 It covers daily work: status, running jobs, files, new-VM restores and starting a VM from a backup. Setup and the less common restores are in the web console.

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import instant, offsite, watch
+from . import instant, offsite, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -246,6 +246,8 @@ class Engine:
 
     def start(self, kind: str, title: str, user: str, fn: Callable[[Run], None], job: int | None = None) -> int:
         with self._m:
+            if update.running():
+                raise EngineError("The server is being updated. Try again in a few minutes.")
             if job and any(
                 self.db.one("SELECT 1 FROM runs WHERE id=? AND job=?", r, job) for r in list(self.active)
             ):
@@ -316,6 +318,8 @@ class Engine:
 
     def external_run(self, kind: str, title: str, user: str) -> Run:
         """A run whose work happens elsewhere, such as in the guest agent."""
+        if update.running():
+            raise EngineError("The server is being updated. Try again in a few minutes.")
         rid = self.db.x("INSERT INTO runs(kind,title,status,started,user) VALUES(?,?,'running',?,?)",
                         kind, title, time.time(), user)  # fmt: skip
         run = self.active[rid] = Run(self.db, rid)
@@ -1020,7 +1024,15 @@ class Engine:
             except Exception:  # noqa: BLE001 - the scheduler must survive anything
                 traceback.print_exc()
 
+    def busy(self) -> list[str]:
+        """What an update would interrupt."""
+        ids = list(self.active)
+        out = [r["title"] for r in self.db.q("SELECT id,title FROM runs WHERE status IN ('queued','running')") if r["id"] in ids]
+        return out + [f"{s.get('name', 'A VM')} is running from a backup" for s in list(instant.live.values())]
+
     def _tick(self, now: float) -> None:
+        if update.running():
+            return  # everything due starts right after the update
         self._reap_browsers()
         self.agents.reap()
         offsite.tick(self, now)

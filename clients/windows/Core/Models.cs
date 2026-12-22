@@ -2,7 +2,9 @@ using System.Globalization;
 
 namespace VmBackup;
 
-public sealed record Me(string Name, string Role, bool MustChange, bool NeedMfa, IReadOnlyList<string> Can, string Version);
+public sealed record Me(string Name, string Role, bool MustChange, bool NeedMfa, IReadOnlyList<string> Can, string Version, string? Update);
+
+public sealed record AppRelease(string Version, long Size, string Sha256);
 
 public sealed record Vm(int Vcenter, string Moref, string Name, string Key, string Guest, string Power, bool Excluded, string Why,
     bool Covered, double? Last)

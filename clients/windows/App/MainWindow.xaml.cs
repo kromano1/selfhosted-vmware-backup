@@ -18,6 +18,7 @@ public partial class MainWindow : Window
     private IReadOnlyList<Point> points = [];
     private long lastSeenRun = -1;
     private bool busy;
+    private AppRelease? release;
 
     public MainWindow()
     {
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
         Vms.SelectedItem = vms[3];
         Points.SelectedIndex = 0;
         RestoreButton.IsEnabled = true;
+        Tell("Version 9.9.9 of this app is ready.", "Update and restart");
         return this;
     }
 
@@ -53,6 +55,41 @@ public partial class MainWindow : Window
         tray.Visible = true;
         timer.Start();
         _ = RefreshAsync(true);
+        _ = Try(LookForNewsAsync);
+    }
+
+    /// <summary>A newer app is offered first, because an old app may not suit a newer server.</summary>
+    private async Task LookForNewsAsync()
+    {
+        News.Visibility = Visibility.Collapsed;
+        if (client is null || me is null) return;
+        try { release = await SelfUpdate.FindAsync(client, typeof(MainWindow).Assembly.GetName().Version ?? new Version(0, 0)); }
+        catch (BackupException e) when (e.Code != "signed_out") { release = null; } // an older server has no copy to offer
+        if (release is not null) Tell($"Version {release.Version} of this app is ready.", "Update and restart");
+        else if (!string.IsNullOrEmpty(me.Update)) Tell($"Version {me.Update} of the server is available.", "Open the console to update");
+    }
+
+    private void Tell(string text, string button)
+    {
+        (NewsText.Text, NewsButton.Content, News.Visibility) = (text, button, Visibility.Visible);
+    }
+
+    private async void OnNews(object sender, RoutedEventArgs e)
+    {
+        if (client is null) return;
+        if (release is null) { OpenConsole("/#updates"); return; }
+        if (Environment.ProcessPath is not { } program) return;
+        NewsButton.IsEnabled = false;
+        NewsText.Text = $"Downloading version {release.Version}\u2026";
+        await Try(async () =>
+        {
+            await SelfUpdate.InstallAsync(client, release, program);
+            try { await client.SignOutAsync(); } catch (BackupException) { }
+            SelfUpdate.Restart(program);
+            Close();
+        });
+        NewsButton.IsEnabled = true;
+        NewsText.Text = $"Version {release.Version} of this app is ready.";
     }
 
     private async Task Try(Func<Task> work)
@@ -172,11 +209,13 @@ public partial class MainWindow : Window
 
     private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync(true);
 
-    private void OnConsole(object sender, RoutedEventArgs e)
+    private void OnConsole(object sender, RoutedEventArgs e) => OpenConsole("/");
+
+    private static void OpenConsole(string page)
     {
         // Only an https address that already passed validation reaches the shell.
         if (Uri.TryCreate(Settings.Load().Server, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps)
-            Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(new Uri(u, page).AbsoluteUri) { UseShellExecute = true })?.Dispose();
     }
 
     private async void OnSignOut(object sender, RoutedEventArgs e)
