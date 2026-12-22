@@ -14,6 +14,7 @@
 **Not tested anywhere yet**
 - The first release published to GitHub, and the Windows app fetching itself from one
 - Real vCenter and ESXi 7 or 8. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
+- The installer turning on `disk.EnableUUID`, and the restart that applies it. It is tested against the simulator.
 - Hot-adding a disk, and Linux finding it
 - Real VSS quiescing through VMware Tools
 - ESXi mounting the NFS datastore, and Storage vMotion from it
