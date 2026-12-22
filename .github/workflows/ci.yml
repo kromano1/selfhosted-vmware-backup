@@ -47,6 +47,8 @@ jobs:
           cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vmbackup-agent" .
       - name: Tests
         run: VCSIM="$RUNNER_TEMP/vcsim" VMBACKUP_AGENT="$RUNNER_TEMP/vmbackup-agent" pytest -q -rs
+      - name: Tests that need root (SSH server, and mounting the NFS datastore with the Linux kernel)
+        run: sudo env "PATH=$PATH" "$(command -v python)" -m pytest -q -rs -k "ssh or kernel_client" -p no:cacheprovider
       - name: Windows client library
         run: dotnet build clients/windows/Smoke -c Release
   agent:
