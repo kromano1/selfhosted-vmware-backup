@@ -43,3 +43,6 @@ pythonpath = ["tests"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Body"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vmbackup", "test_engine", "conftest"]

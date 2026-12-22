@@ -334,7 +334,7 @@ def test_offsite_copy_is_a_working_repository(world):
     srv = moto.ThreadedMotoServer(ip_address="127.0.0.1", port=0)
     srv.start()
     try:
-        url = "http://127.0.0.1:%d" % srv.get_host_and_port()[1]
+        url = f"http://127.0.0.1:{srv.get_host_and_port()[1]}"
         s3 = boto3.client("s3", endpoint_url=url, aws_access_key_id="k", aws_secret_access_key="s", region_name="us-east-1")
         s3.create_bucket(Bucket="backups", ObjectLockEnabledForBucket=True)
         body = {"endpoint": url, "bucket": "backups", "key": "k", "secret": "s", "lock_days": 7}
