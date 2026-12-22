@@ -237,7 +237,7 @@ VIEWS.vms = async () => {
   const live = runs.find((r) => r.status === "running"); if (live) again(8000);
   const row = (v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
     td(h("b", null, v.name), h("div.small.quiet", null, [v.guest || "Unknown guest", v.size && fmt(v.size)].filter(Boolean).join(", "))), td(strip(by.get(v.key) || [])),
-    td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(plural((by.get(v.key) || []).length, "point").replace("0 points", "None")),
+    td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(by.get(v.key)?.length ? plural(by.get(v.key).length, "point") : "None"),
     td(v.excluded ? h("span.quiet", null, v.why) : !v.covered ? mark("bad", "No job") : late(v) ? mark("warn", "Overdue") : mark("good", "Protected")));
   const body = h("tbody", null, vms.map(row));
   return [
