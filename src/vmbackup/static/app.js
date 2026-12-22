@@ -52,7 +52,7 @@ const get = (p) => api("GET", p), post = (p, b = {}) => api("POST", p, b);
 // ---------------------------------------------------------------- words and numbers
 const fmt = (n) => { if (!n) return "0 MB"; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return `${n >= 100 || i < 2 ? Math.round(n) : n.toFixed(1)} ${u[i]}`; };
 const when = (t) => t ? new Date(t * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Never";
-const ago = (t) => { if (!t) return "never"; const m = (Date.now() / 1000 - t) / 60; return m < 1 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const ago = (t) => { if (!t) return "never"; const m = (Date.now() / 1000 - t) / 60; return m < 1 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${plural(Math.round(m / 1440), "day")} ago`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const STATE = { success: ["Succeeded", "good"], warning: ["Finished with warnings", "warn"], failed: ["Failed", "bad"], running: ["Running", ""], queued: ["Waiting", "quiet"], cancelled: ["Cancelled", "quiet"] };
 const MARK = { good: "check", warn: "warn", bad: "cross" };
