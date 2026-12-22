@@ -32,6 +32,7 @@ Use a small VM you can lose, and stop if any step fails.
 
 ```bash
 pip install -e '.[dev]'
-go install github.com/vmware/govmomi/vcsim@latest
-VCSIM=$(go env GOPATH)/bin/vcsim pytest
+git clone --depth 1 -b v0.52.0 https://github.com/vmware/govmomi
+(cd govmomi/vcsim && go build .)
+VCSIM=$PWD/govmomi/vcsim/vcsim pytest
 ```

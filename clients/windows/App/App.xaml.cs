@@ -17,6 +17,7 @@ public partial class App : System.Windows.Application
         {
             string dir = e.Args.SkipWhile(a => a != "--self-test").Skip(1).FirstOrDefault() ?? Path.GetTempPath();
             Directory.CreateDirectory(dir);
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
             foreach (var w in new Window[] { new SignInWindow(), new MainWindow().WithSample(), new RestoreWindow().WithSample(), new FilesWindow().WithSample() })
             {
                 w.Show();
@@ -36,14 +37,14 @@ public partial class App : System.Windows.Application
     private static void Picture(Window w, string file)
     {
         var body = (FrameworkElement)w.Content;
+        var box = new Rect(0, 0, body.ActualWidth + body.Margin.Left + body.Margin.Right, body.ActualHeight + body.Margin.Top + body.Margin.Bottom);
         var area = new DrawingVisual();
         using (var d = area.RenderOpen())
         {
-            var box = new Rect(0, 0, body.ActualWidth + body.Margin.Left + body.Margin.Right, body.ActualHeight + body.Margin.Top + body.Margin.Bottom);
             d.DrawRectangle(w.Background ?? System.Windows.Media.Brushes.White, null, box);
             d.DrawRectangle(new VisualBrush(body), null, new Rect(body.Margin.Left, body.Margin.Top, body.ActualWidth, body.ActualHeight));
         }
-        var bmp = new RenderTargetBitmap((int)Math.Ceiling(area.ContentBounds.Width), (int)Math.Ceiling(area.ContentBounds.Height), 96, 96, PixelFormats.Pbgra32);
+        var bmp = new RenderTargetBitmap((int)Math.Ceiling(box.Width), (int)Math.Ceiling(box.Height), 96, 96, PixelFormats.Pbgra32);
         bmp.Render(area);
         var png = new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(bmp));

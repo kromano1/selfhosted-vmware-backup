@@ -89,7 +89,8 @@ class Target:
     def __init__(self, engine, repo_id: str, cfg: dict):
         check_config(cfg)
         self.cfg = cfg
-        self.base = [_tool("rsync"), "--protect-args", "--timeout=120"]
+        # No --protect-args: rrsync refuses it, and PATH already limits what a path can contain.
+        self.base = [_tool("rsync"), "--timeout=120"]
         root = cfg["path"].rstrip("/")
         if cfg["kind"] == "ssh":
             d = _dir(engine)

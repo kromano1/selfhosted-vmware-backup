@@ -40,10 +40,11 @@ jobs:
       - run: shellcheck deploy/*.sh
       - name: Simulated vCenter and the agent
         run: |
-          go install github.com/vmware/govmomi/vcsim@v0.52.0
+          git clone -q --depth 1 -b v0.52.0 https://github.com/vmware/govmomi "$RUNNER_TEMP/govmomi"
+          (cd "$RUNNER_TEMP/govmomi/vcsim" && go build -o "$RUNNER_TEMP/vcsim" .)
           cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vmbackup-agent" .
       - name: Tests
-        run: VCSIM="$(go env GOPATH)/bin/vcsim" VMBACKUP_AGENT="$RUNNER_TEMP/vmbackup-agent" pytest -q -rs
+        run: VCSIM="$RUNNER_TEMP/vcsim" VMBACKUP_AGENT="$RUNNER_TEMP/vmbackup-agent" pytest -q -rs
       - name: Windows client library
         run: dotnet build clients/windows/Smoke -c Release
   agent:

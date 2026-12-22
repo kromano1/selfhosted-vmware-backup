@@ -400,7 +400,8 @@ def test_offsite_folder_copy(world, monkeypatch):
     assert "not ready" in r["error"]
 
 
-def test_offsite_copy_over_ssh(world):
+@pytest.mark.parametrize("locked", [False, True])
+def test_offsite_copy_over_ssh(world, locked):
     import getpass
     import os
     import shutil
@@ -413,7 +414,10 @@ def test_offsite_copy_over_ssh(world):
     data = add("p1")
     os.makedirs("/run/sshd", exist_ok=True)
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp / "hk")], check=True)
-    (tmp / "auth").write_text(a("GET", "/api/offsite/key")["public_key"] + "\n")
+    lock = f'command="{shutil.which("rrsync") or "rrsync"} {tmp}/far",restrict ' if locked else ""  # as docs/offsite.md advises
+    if locked and not shutil.which("rrsync"):
+        pytest.skip("rrsync is not installed")
+    (tmp / "auth").write_text(lock + a("GET", "/api/offsite/key")["public_key"] + "\n")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -426,11 +430,16 @@ def test_offsite_copy_over_ssh(world):
         time.sleep(1)
         k = a("POST", "/api/offsite/host-key", {"host": "127.0.0.1", "port": port})
         assert k["fingerprint"].startswith("SHA256:")
-        (tmp / "far").mkdir()
-        body = {"kind": "ssh", "host": "127.0.0.1", "port": port, "user": getpass.getuser(), "path": str(tmp / "far"), "mbit": 800}
+        home = tmp / "far" / "mnt" / "repo" if locked else tmp / "far"
+        home.mkdir(parents=True)
+        body = {"kind": "ssh", "host": "127.0.0.1", "port": port, "user": getpass.getuser(), "path": "/mnt/repo" if locked else str(tmp / "far"), "mbit": 800}
         a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": k["host_key"], "proof": a.proof(db)})
         finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
-        assert read_copy(tmp / "far" / repo.id, tmp, "p1") == data
+        assert read_copy(home / repo.id, tmp, "p1") == data
+        repo.delete_point("v", "p1")
+        repo.collect_garbage()
+        finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+        assert list((home / repo.id / ".deleted").rglob("p1.vmbp")) and not (home / repo.id / "points" / "v" / "p1.vmbp").exists()
         # Another machine answering at that address is refused.
         other = "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAIJ1lb2x0aGVydGhhbnRoZXJlYWxrZXlmb3J0aGlzdGVzdHgx"
         r = a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": other, "proof": a.proof(db)}, 409)
