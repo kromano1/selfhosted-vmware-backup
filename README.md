@@ -79,16 +79,13 @@ It needs no VMware VDDK, which Broadcom has withdrawn from public download. Disk
 
 You need vCenter 7 or 8, and an Ubuntu 24.04 or 26.04 VM inside it (4 vCPU, 8 GB of memory, 40 GB of disk).
 
-1. From PowerCLI, create a limited vCenter account and prepare the VM:
-   ```powershell
-   ./deploy/create-vcenter-role.ps1 -Account 'VSPHERE.LOCAL\svc-vmbackup' -BackupServer vmbackup-01
-   ```
-2. Inside the VM, mount your backup storage under `/mnt`, then install:
+1. Inside the VM, mount your backup storage under `/mnt`, then install:
    ```bash
    git clone https://github.com/kromano1/selfhosted-vmware-backup
    sudo ./selfhosted-vmware-backup/deploy/install.sh
    ```
-3. Open the address it prints, enter the setup code it prints (or run `sudo cat /var/lib/vmbackup/setup-code`), connect vCenter, add a repository and create a job.
+2. Open the address it prints, enter the setup code it prints (or run `sudo cat /var/lib/vmbackup/setup-code`), and create your account
+3. Make a [limited vCenter account](docs/vcenter-account.md) with the script and steps under **Settings > vCenter**, connect it, add a repository and create a job.
 
 Then read [the installation guide](docs/install.md) for storage, firewall rules and the Windows app, and set up the [offsite copy](docs/offsite.md).
 

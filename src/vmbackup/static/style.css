@@ -77,6 +77,9 @@ code,.code{font-family:ui-monospace,Consolas,monospace;font-size:.92em;overflow-
 .bar.busy{height:.6rem;background:var(--soft);overflow:hidden;margin:1rem 0}.bar.busy i{display:block;height:100%;width:35%;background:var(--act)}
 @media(prefers-reduced-motion:no-preference){.bar.busy i{animation:slide 1.6s ease-in-out infinite alternate}@keyframes slide{to{transform:translateX(186%)}}}
 pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
+.command{display:flex;gap:.6rem;align-items:flex-start;background:var(--soft);border-radius:4px;padding:.6rem .7rem;margin:.5rem 0}.command code{flex:1;min-width:0;white-space:pre-wrap;user-select:all}
+.steps{padding-left:1.3rem}.steps li{margin:0 0 1rem}.steps .f{margin:.7rem 0 0}details{border-top:1px solid var(--line);padding:.7rem 0}summary{cursor:pointer;font-weight:600}
+.tests{list-style:none;padding:0;margin:.5rem 0}.tests li{padding:.45rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .hint .cmd{display:block;background:var(--soft);border-radius:4px;width:fit-content;max-width:100%;margin-top:.35rem;padding:.3rem .5rem;overflow-wrap:anywhere;user-select:all}
 .tabs{display:flex;gap:.25rem;border-bottom:1px solid var(--line);margin-bottom:1.25rem;flex-wrap:wrap}
 .tabs button{border:0;background:none;border-bottom:3px solid transparent;border-radius:0}.tabs button[aria-selected=true]{border-color:var(--act);font-weight:650}

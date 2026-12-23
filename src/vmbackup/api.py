@@ -14,9 +14,10 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, update, watch
+from . import __version__, apps, instant, offsite, update, vcenter_role, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -24,7 +25,7 @@ from .engine import Engine, EngineError
 from .guestfs import GuestFSError
 from .policy import next_run
 from .repository import Repository, RepositoryError
-from .vsphere import VSphereError, fetch_fingerprint
+from .vsphere import VSphereError, fetch_fingerprint, msg
 
 STATIC = Path(__file__).with_name("static")
 COOKIE = "__Host-vmbackup"
@@ -85,6 +86,12 @@ class VCenterIn(M):
     password: Secret = ""
     fingerprint: Annotated[str, Field(pattern=r"^([0-9A-Fa-f:]{64,95})?$")] = ""
     proxy_uuid: Annotated[str, Field(pattern=r"^[0-9A-Fa-f-]{32,36}$")]
+
+
+class VCenterTest(VCenterIn):
+    name: Annotated[str, Field(max_length=200)] = ""
+    proxy_uuid: Annotated[str, Field(pattern=r"^([0-9A-Fa-f-]{32,36})?$")] = ""
+    id: int | None = None
 
 
 class RepoIn(M):
@@ -596,13 +603,61 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         except OSError as e:
             raise VSphereError(f"Cannot reach {host}: {e}") from e
 
-    def _save_vcenter(b: VCenterIn, vid: int | None) -> int:
+    def _vcenter_password(b: VCenterIn, vid: int | None) -> str:
+        """The typed password, or the saved one if it would go to the same place as before."""
+        if b.password:
+            return b.password
         old = db.one("SELECT * FROM vcenters WHERE id=?", vid) if vid else None
-        pw = b.password
-        if not pw:
-            if not old or old["host"] != b.host or old["user"] != b.user:
-                raise HTTPException(400, "Enter the vCenter password")
-            pw = db.unseal(old["password"], f"vcenter:{old['host']}")
+        if not old or (old["host"], old["port"], old["user"]) != (b.host, b.port, b.user):
+            raise HTTPException(400, "Enter the vCenter password")
+        return db.unseal(old["password"], f"vcenter:{old['host']}")
+
+    def _test_vcenter(host: str, user: str, pw: str, fp: str, port: int, uuid: str) -> dict:
+        """Everything a backup needs from vCenter, tried without changing anything."""
+        steps: list[dict] = []
+
+        def step(name: str, ok: bool, detail: str = "", optional: bool = False) -> None:
+            steps.append({"name": name, "ok": ok, "detail": detail, "optional": optional})
+
+        vc = engine.vcenter_factory(host, user, pw, re.sub("[^0-9a-f]", "", fp.lower()), port)
+        try:
+            step("Sign in", True, vc.about()["name"])
+            vm = vc.find_vm_by_uuid(uuid) if uuid else None
+            step("Find this backup server", bool(vm), vm.name if vm else "This vCenter shows no VM with that UUID to this account.")
+            if vm:
+                on = any(o.key.lower() == "disk.enableuuid" and str(o.value).lower() == "true" for o in vm.config.extraConfig or [])
+                step("Unique disk IDs", on, "On" if on else "Set disk.EnableUUID to TRUE on this VM. The installer can do it.")
+            for m in vcenter_role.missing(vc):
+                step(m["use"], not m["missing"], "; ".join(m["missing"]) or "Allowed", m["optional"])
+        except (VSphereError, vmodl.MethodFault, OSError) as e:
+            step("Check permissions" if steps else "Sign in", False, msg(e))
+        finally:
+            vc.close()
+        return {"ok": all(s["ok"] or s["optional"] for s in steps), "steps": steps}
+
+    @app.get("/api/vcenter-role")
+    def role_list(u=Admin):
+        return [{"use": use, "group": group, "names": list(items.values()), "optional": use in vcenter_role.OPTIONAL}
+                for use, group, items in vcenter_role.ROLE]  # fmt: skip
+
+    @app.post("/api/vcenters/test")
+    def test_vcenter(b: VCenterTest, req: Request, u=Admin):
+        r = _test_vcenter(b.host, b.user, _vcenter_password(b, b.id), b.fingerprint, b.port, b.proxy_uuid)
+        log(req, u, "vCenter tested", f"{b.host} as {b.user}: {'ok' if r['ok'] else 'problems found'}")
+        return r
+
+    @app.post("/api/vcenters/{vid}/test")
+    def test_saved_vcenter(vid: int, req: Request, u=Admin):
+        v = db.one("SELECT * FROM vcenters WHERE id=?", vid)
+        if not v:
+            raise HTTPException(404, "That vCenter is no longer here")
+        pw = db.unseal(v["password"], f"vcenter:{v['host']}")
+        r = _test_vcenter(v["host"], v["user"], pw, v["fingerprint"] or "", v["port"], v["proxy_uuid"])
+        log(req, u, "vCenter tested", f"{v['host']} as {v['user']}: {'ok' if r['ok'] else 'problems found'}")
+        return r
+
+    def _save_vcenter(b: VCenterIn, vid: int | None) -> int:
+        pw = _vcenter_password(b, vid)
         fp = re.sub("[^0-9a-f]", "", b.fingerprint.lower())
         vc = engine.vcenter_factory(b.host, b.user, pw, fp, b.port)
         vc.about()

@@ -10,6 +10,8 @@ The console shows the part for each new version before you install it. One line 
 - The installer turns on `disk.EnableUUID` in vCenter for you, if it is missing. A wrong address or password can be corrected on the spot.
 - The setup page and the installer say where to find the setup code.
 - Two-factor sign-in is optional. Each person can turn it on or off under Account, and an administrator can require it for everyone under Settings, General.
+- Settings, vCenter has a Test button. It checks the password, every permission the account needs, and that vCenter can see the backup server.
+- Settings, vCenter explains how to make the limited vCenter account, with the script to download. The script now installs PowerCLI and connects by itself.
 - Passwords for the console need at least 10 characters. The passphrase that protects backups still needs 14.
 - Ubuntu 26.04 is supported as well as 24.04.
 - Upgrading no longer stops the console while packages are installed, only for the final switch.
