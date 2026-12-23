@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import re
 import secrets
+import shlex
 import time
 from pathlib import Path
 from typing import Annotated, Literal
@@ -718,7 +720,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         for r in db.q("SELECT id,name,path FROM repos ORDER BY name"):
             r["offsite"] = offsite.status(engine, r["id"])
             try:
-                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"]))})
+                own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
+                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own})
             except (EngineError, RepositoryError, OSError) as e:
                 out.append({**r, "error": str(e)})
         return out
@@ -734,7 +737,14 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             fn = Repository.create if b.create else Repository.open
             fn(path, b.passphrase, engine.state / "cache").close()
         except OSError as e:
-            raise EngineError(f"Cannot use {path}: {e.strerror}") from e
+            why = f"Cannot use {path}: {e.strerror}."
+            if e.errno == errno.EROFS:
+                why = "This server may only write under /mnt and /srv. Choose a folder there."
+            elif e.errno in (errno.EACCES, errno.EPERM):
+                why = (f"The backup service may not write to {path}. On the server, run: "
+                       f"sudo install -d -o vmbackup -g vmbackup -m 700 {shlex.quote(path)}. "
+                       "If that fails on a NAS share, give the share to one account on the NAS.")  # fmt: skip
+            raise EngineError(why) from e
         rid = db.x("INSERT INTO repos(name,path,passphrase) VALUES(?,?,?)", b.name, path, db.seal(b.passphrase, f"repo:{path}"))
         log(req, u, "repository added", path)
         return {"id": rid}

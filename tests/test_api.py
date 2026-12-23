@@ -1,9 +1,12 @@
+import errno
 import json
 import secrets
 import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
+from unittest import mock
 
 import pyotp
 import pytest
@@ -175,6 +178,10 @@ def test_repository_secrets_and_step_up(world):
     a("POST", "/api/repos", {"name": "r", "path": "/etc/x", "passphrase": phrase}, 409)
     rid = a("POST", "/api/repos", {"name": "r", "path": str(tmp / "r"), "passphrase": phrase})["id"]
     assert a("GET", "/api/repos")[0]["points"] == 0
+    assert a("GET", "/api/repos")[0]["system_disk"] is (tmp.stat().st_dev == Path("/").stat().st_dev)
+    for code, says in ((errno.EACCES, "sudo install -d -o vmbackup"), (errno.EROFS, "only write under /mnt")):
+        with mock.patch("vmbackup.api.Repository.create", side_effect=OSError(code, "no")):
+            assert says in a("POST", "/api/repos", {"name": "z", "path": "/mnt/z y", "passphrase": phrase}, 409)["error"]
     a("POST", "/api/creds", {"name": "c", "user": "svc", "password": "hunter2hunter2"})
     raw = b"".join(p.read_bytes() for p in (tmp / "s").glob("db*"))
     assert phrase.encode() not in raw and b"hunter2" not in raw and PW.encode() not in raw
