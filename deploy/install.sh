@@ -43,10 +43,16 @@ turn_on_disk_ids() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tools'" EXIT
   export DEBIAN_FRONTEND=noninteractive
-  { apt-get update -q && apt-get install -yq --no-install-recommends open-vm-tools python3-venv; } >"$tools/log" 2>&1 ||
-    { tail -5 "$tools/log"; die "could not install the packages this needs"; }
+  if ! command -v vmtoolsd >/dev/null || ! /usr/bin/python3 -c 'import ensurepip' 2>/dev/null; then
+    echo "Installing two Ubuntu packages this needs..."
+    { apt-get update -q && apt-get install -yq --no-install-recommends open-vm-tools python3-venv; } >"$tools/log" 2>&1 ||
+      { tail -5 "$tools/log"; die "could not install the packages this needs"; }
+  fi
+  echo "Downloading VMware's Python library (a few seconds)..."
+  # Only this one of the locked packages is needed here.
+  sed -n '/^pyvmomi==/,/# via/p' requirements.lock >"$tools/only"
   /usr/bin/python3 -m venv "$tools/venv"
-  "$tools/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
+  "$tools/venv/bin/pip" install -q --disable-pip-version-check --require-hashes --only-binary :all: -r "$tools/only"
   PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1 "$tools/venv/bin/python" deploy/prepare-vm.py || answer=$?
   case $answer in
     0) echo "Restarting. Afterwards, run this again: sudo $PWD/deploy/install.sh"; systemctl reboot ;;

@@ -6,6 +6,7 @@ deploy/install.sh runs this when the setting is missing. Exit codes: 0 restart n
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import re
 import socket
@@ -15,11 +16,13 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from vmbackup.vsphere import VCenter, VSphereError, fetch_fingerprint, msg
+from vmbackup.vsphere import LoginRejected, VCenter, VSphereError, fetch_fingerprint, msg
 
 SETTING = "disk.EnableUUID"
 # ESXi treats the next restart as a full power-off and power-on, then removes this by itself. vSphere 6.7 U3 and later.
 CYCLE = "vmx.reboot.powerCycle"
+LAST = Path("/etc/vmbackup/last-vcenter")
+TRIES = 3  # vCenter locks an account after five wrong passwords unless someone changed that
 BY_HAND = """To do it by hand: shut this VM down, then in vCenter open Edit Settings > Advanced Parameters (vSphere 8)
 or Edit Settings > VM Options > Advanced > Edit Configuration (vSphere 7). Add disk.EnableUUID with the value TRUE."""
 
@@ -67,7 +70,84 @@ def turn_on(vc: VCenter, vm) -> None:
 
 
 def yes(question: str) -> bool:
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    """Enter means yes, as at every prompt of the installer. Anything that is not a clear answer is asked again."""
+    while True:
+        a = input(f"{question} [Y/n] ").strip().lower()
+        if a in ("", "y", "yes"):
+            return True
+        if a in ("n", "no"):
+            return False
+
+
+def likely_server() -> str:
+    """The address used last time, or a vCenter that this network's DNS knows by a usual name."""
+    try:
+        return LAST.read_text().strip()
+    except OSError:
+        pass
+    for name in ("vcenter", "vcsa"):
+        try:
+            full = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM, flags=socket.AI_CANONNAME)[0][3]
+            return full.rstrip(".") or name
+        except OSError:
+            continue
+    return ""
+
+
+def choose_server() -> tuple[str, int, str] | None:
+    """Ask for the address until one answers. Typing s gives up."""
+    guess = likely_server()
+    print("Press Enter at any question to accept the answer in [brackets].\n")
+    while True:
+        host = input(f"vCenter address, or s to do it by hand{f' [{guess}]' if guess else ''}: ").strip() or guess
+        host = host.removeprefix("https://").split("/")[0]
+        if host.lower() == "s":
+            return None
+        if not host:
+            continue
+        m = re.fullmatch(r"([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?", host)
+        if not m:
+            print("That is not an address. Try again.\n")
+            continue
+        host, port = m[1], int(m[2] or 443)
+        print(f"Contacting {host}...", flush=True)
+        try:
+            pin = "" if trusted(host, port) else fetch_fingerprint(host, port)
+        except OSError as e:
+            print(f"No answer from {host} on port {port} ({msg(e)}). Try again.\n")
+            continue
+        with contextlib.suppress(OSError):  # only a convenience for next time
+            LAST.parent.mkdir(mode=0o755, exist_ok=True)
+            LAST.write_text(m[0] + "\n")
+        return host, port, pin
+
+
+def connect() -> VCenter | None:
+    server = choose_server()
+    if not server:
+        return None
+    host, port, pin = server
+    if pin:
+        print(f"\nThis machine does not know vCenter's certificate. Its SHA-256 fingerprint is:\n\n  {pin.upper()}\n")
+        print("In your browser, open vCenter, click the padlock or warning, and view the certificate to compare it.")
+        if not yes("Is it the same?"):
+            raise VSphereError("Stopped before your password was sent.")
+    user = "administrator@vsphere.local"
+    for left in range(TRIES - 1, -1, -1):
+        user = input(f"vCenter account [{user}]: ").strip() or user
+        while not (password := getpass.getpass("vCenter password: ")):
+            pass  # there is no default for a password
+        vc = VCenter(host, user, password, pin, port)
+        print("Signing in...", flush=True)
+        try:
+            vc.about()
+            return vc
+        except LoginRejected as e:
+            vc.close()
+            if not left:
+                raise LoginRejected(f"{e}. Stopped after {TRIES} tries, so that vCenter does not lock the account.") from None
+            print(f"\n{e}. This is your vCenter sign-in, not your Ubuntu one. Try again.\n")
+    return None
 
 
 def main() -> int:
@@ -76,22 +156,10 @@ This VM needs one setting in vCenter ({SETTING}), which gives each disk a unique
 Without it, a restore could go to the wrong disk. I can turn it on for you now.
 Your vCenter sign-in is used once, for this only, and is not saved.
 """)
-    host = input("vCenter address (press Enter to do it by hand instead): ").strip().removeprefix("https://").strip("/")
-    if not host:
+    vc = connect()
+    if not vc:
         print(BY_HAND)
         return 1
-    m = re.fullmatch(r"([A-Za-z0-9.-]{1,253})(?::(\d{1,5}))?", host)
-    if not m:
-        raise VSphereError("That is not an address")
-    host, port, pin = m[1], int(m[2] or 443), ""
-    if not trusted(host, port):
-        pin = fetch_fingerprint(host, port)
-        print(f"\nThis machine does not know vCenter's certificate. Its SHA-256 fingerprint is:\n\n  {pin.upper()}\n")
-        print("In your browser, open vCenter, click the padlock or warning, and view the certificate to compare it.")
-        if not yes("Is it the same?"):
-            raise VSphereError("Stopped before your password was sent.")
-    user = input("Account (such as administrator@vsphere.local): ").strip()
-    vc = VCenter(host, user, getpass.getpass("Password: "), pin, port)
     try:
         vm = find(vc, own_uuid())
         if settings(vm).get(SETTING.lower()) == "true":

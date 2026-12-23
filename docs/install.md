@@ -12,7 +12,7 @@
 
 Only this VM needs `disk.EnableUUID`, not the VMs you back up. It gives each attached disk a unique ID, so a restore can never go to the wrong one.
 
-You do not have to set it yourself. If it is missing, the installer offers to turn it on: it asks for your vCenter address and sign-in, shows the certificate to compare, finds this VM and changes that one setting. The sign-in is used once and not saved. The VM then restarts, and you run the installer again.
+You do not have to set it yourself. If it is missing, the installer offers to turn it on: it asks for your vCenter address and sign-in, shows the certificate to compare, finds this VM and changes that one setting. The sign-in is used once and not saved. Enter accepts the suggested answer at every question, so look at the certificate before you press it. The VM then restarts, and you run the installer again.
 
 Two other ways, both with the VM off:
 - `deploy/create-vcenter-role.ps1 -BackupServer NAME`, which also adds a separate disk controller for backups

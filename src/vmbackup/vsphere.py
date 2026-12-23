@@ -27,6 +27,10 @@ class VSphereError(Exception):
     pass
 
 
+class LoginRejected(VSphereError):
+    pass
+
+
 def fetch_fingerprint(host: str, port: int = 443) -> str:
     """SHA-256 of the certificate a server presents. For an administrator to compare, not to trust."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -148,7 +152,7 @@ class VCenter:
                     httpConnectionTimeout=60, sslContext=ctx,
                 )  # fmt: skip
             except vim.fault.InvalidLogin as e:
-                raise VSphereError("vCenter rejected the user name or password") from e
+                raise LoginRejected("vCenter rejected the user name or password") from e
             except PinMismatch as e:
                 raise VSphereError(str(e)) from e
             except ssl.SSLError as e:
