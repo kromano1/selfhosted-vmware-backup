@@ -554,7 +554,7 @@ const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
 const SET = {
   async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
-  async vcenter() { const v = await get("/api/vcenters"); return [h("p", null, btn("Add vCenter", () => editVC(), "main")), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
+  async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("How to make the account", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const u = await get("/api/users"), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 10 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main")),
     table(["User", "Role", "Two-factor", "Status", ""], u.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.role), td(x.mfa ? "On" : "Off"), td(x.disabled ? "Disabled" : "Active"), h("td.act", null, btn("Edit", async () => { if (await ask({ title: `Edit ${x.name}`, label: "Save user", proof: true, values: x, fields: [{ k: "role", label: "Role", type: "select", options: roles }, { k: "disabled", label: "Disable this account", type: "check" }, { k: "password", label: "New temporary password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." }, { k: "reset_mfa", label: "Reset two-factor sign-in", type: "check", hint: "For a lost phone. They can sign in with only their password until they turn it on again." }], submit: (v) => api("PATCH", `/api/users/${x.id}`, { ...v, disabled: !!v.disabled, password: v.password || null }) })) go("settings"); }), " ", x.name !== me.name && btn("Delete", async () => { await ask({ title: `Delete ${x.name}?`, label: "Delete user", danger: true, proof: true, submit: (v) => post(`/api/users/${x.id}/delete`, v) }); go("settings"); })))), "")]; },
@@ -602,12 +602,49 @@ function updating(version) {
   };
   setTimeout(look, 1500);
 }
+function testResult(r) {
+  const bad = r.steps.filter((s) => !s.ok && !s.optional), skip = r.steps.filter((s) => !s.ok && s.optional);
+  return h("div", null, h("p", null, h("b", null, bad.length ? `${plural(bad.length, "problem")} to fix.` : skip.length ? "Backups and restores will work. Some extras will not." : "Everything works.")),
+    h("ul.tests", null, r.steps.map((s) => h("li", null, mark(s.ok ? "good" : s.optional ? "warn" : "bad", s.name), h("div.quiet.small", null, s.ok || !s.optional ? s.detail : `Only needed for this feature: ${s.detail}`)))));
+}
+function command(text) {
+  const c = h("code", null, text), b = h("button", { type: "button", onclick: async () => {
+    try { await navigator.clipboard.writeText(c.textContent); b.textContent = "Copied"; } catch { getSelection().selectAllChildren(c); b.textContent = "Press Ctrl+C"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 2500);
+  } }, "Copy");
+  return { el: h("div.command", null, c, b), set: (t) => { c.textContent = t; } };
+}
+async function accountGuide(v) {
+  const role = await get("/api/vcenter-role");
+  const go1 = (s) => `cd ~\\Downloads\nUnblock-File .\\create-vcenter-role.ps1\n.\\create-vcenter-role.ps1 -Server ${s}`;
+  const go2 = (s) => `Install-Module VCF.PowerCLI -Scope CurrentUser -AllowClobber\nImport-Module VMware.VimAutomation.Core\nSet-PowerCLIConfiguration -InvalidCertificateAction Prompt -Scope User -Confirm:$false\nConnect-VIServer ${s} -Credential (Get-Credential administrator@vsphere.local)\ncd ~\\Downloads\n.\\create-vcenter-role.ps1\nGet-VIPermission -Principal 'VSPHERE.LOCAL\\svc-vmbackup'\nDisconnect-VIServer -Confirm:$false`;
+  const start = v?.host || "vcenter.example.lan", a = command(go1(start)), b = command(go2(start));
+  const box = h("input", { id: "guide-host", type: "text", value: v?.host || "", placeholder: "vcenter.example.lan", spellcheck: "false", oninput: (e) => { const s = e.target.value.trim().replace(/[^A-Za-z0-9.:-]/g, "") || "vcenter.example.lan"; a.set(go1(s)); b.set(go2(s)); } });
+  show("Make the vCenter account",
+    h("p", null, "The account gets its own role with only what backups and restores need, which is much less than an administrator has. It can still read and delete VMs, so give it a long password that you use nowhere else."),
+    h("ol.steps", null,
+      h("li", null, h("b", null, "Add the user. "), "In vCenter, open Administration > Single Sign On > Users and Groups, choose the domain vsphere.local, and add ", h("code", null, "svc-vmbackup"), " with a long password."),
+      h("li", null, h("b", null, "Download the script "), "to your Windows PC. ", h("a", { href: "/static/create-vcenter-role.ps1", download: "create-vcenter-role.ps1" }, "create-vcenter-role.ps1")),
+      h("li", null, h("b", null, "Run it in PowerShell. "), "It installs VMware's PowerShell module if this PC has none, then asks for a vCenter administrator, which it uses once and does not save.",
+        h("div.f", null, h("label", { for: "guide-host" }, "Your vCenter's address"), box), a.el),
+      h("li", null, h("b", null, "Come back here. "), "Choose Add vCenter, sign in as ", h("code", null, "svc-vmbackup@vsphere.local"), ", and use Test sign-in to check every permission.")),
+    h("details", null, h("summary", null, "If PowerShell refuses to run the script"), h("p", null, "Run this first, then try again. It lasts until you close the window."), command("Set-ExecutionPolicy -Scope Process RemoteSigned").el),
+    h("details", null, h("summary", null, "Run each step yourself"), h("p", null, "The same thing without the shortcuts. For vCenter 7, install VMware.PowerCLI instead of VCF.PowerCLI."), b.el),
+    h("details", null, h("summary", null, "Make the role by hand"), h("p", null, "Under Administration > Roles, make a role with these. Then give it to the account at the top of the inventory, with Propagate to children ticked."),
+      table(["In vCenter", "Tick these", "Needed for"], role.map((r) => h("tr", null, td(r.group), td(r.names.join(", ")), td(r.use, r.optional && h("div.quiet.small", null, "Optional")))), "")));
+}
 async function editVC(x) {
   const own = x ? "" : (await get("/api/self")).uuid;
   const host = () => $("dialog input[id^=f-host]").value.trim(), port = () => Number($("dialog input[id^=f-port]").value);
-  const r = await ask({ title: x ? `Edit ${x.name}` : "Add vCenter", label: x ? "Save vCenter" : "Connect", values: x, fields: [{ k: "name", label: "Name" }, { k: "host", label: "Address", ph: "vcenter.example.lan" }, { k: "port", label: "Port", type: "number", value: 443 }, { k: "user", label: "Account", ph: "svc-vmbackup@vsphere.local", hint: "Use the limited role from deploy/create-vcenter-role.ps1, not administrator." }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: x ? "Leave empty to keep the current one." : null },
+  const r = await ask({ title: x ? `Edit ${x.name}` : "Add vCenter", label: x ? "Save vCenter" : "Connect", values: x, fields: [{ k: "name", label: "Name" }, { k: "host", label: "Address", ph: "vcenter.example.lan" }, { k: "port", label: "Port", type: "number", value: 443 }, { k: "user", label: "Account", ph: "svc-vmbackup@vsphere.local", hint: "Not administrator, except for a first try. How to make the account explains the limited one." }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: x ? "Leave empty to keep the current one." : null },
     { k: "fingerprint", label: "Certificate SHA-256", hint: "Needed for vCenter's own self-signed certificate. Compare it with the one your browser shows for vCenter before you trust it." }, { k: "proxy_uuid", label: "This server's VM UUID", value: own, hint: "Filled in for you when the server knows it." }],
-  extra: h("p", null, btn("Read the certificate from vCenter", async () => { $("dialog input[id^=f-fingerprint]").value = (await post("/api/vcenters/fingerprint", { host: host(), port: port() })).fingerprint; })), submit: (v) => x ? api("PUT", `/api/vcenters/${x.id}`, v) : post("/api/vcenters", v) });
+  extra: h("div", null, h("p.row", null, btn("Read the certificate from vCenter", async () => { $("dialog input[id^=f-fingerprint]").value = (await post("/api/vcenters/fingerprint", { host: host(), port: port() })).fingerprint; }), btn("Test sign-in", async () => {
+    const val = (k) => $(`dialog input[id^=f-${k}]`).value.trim(), out = $("dialog .tested");
+    out.replaceChildren(h("p.quiet", null, "Testing..."));
+    try { out.replaceChildren(testResult(await post("/api/vcenters/test", { id: x?.id ?? null, host: host(), port: port(), user: val("user"), password: $("dialog input[id^=f-password]").value, fingerprint: val("fingerprint"), proxy_uuid: val("proxy_uuid") }))); }
+    catch (e) { out.replaceChildren(); throw e; }
+    out.scrollIntoView({ block: "nearest" });
+  })), h("div.tested", { role: "status" })), submit: (v) => x ? api("PUT", `/api/vcenters/${x.id}`, v) : post("/api/vcenters", v) });
   if (r) { toast(x ? "vCenter saved" : "vCenter connected"); go("settings"); }
 }
 

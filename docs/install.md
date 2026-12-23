@@ -15,7 +15,7 @@ Only this VM needs `disk.EnableUUID`, not the VMs you back up. It gives each att
 You do not have to set it yourself. If it is missing, the installer offers to turn it on: it asks for your vCenter address and sign-in, shows the certificate to compare, finds this VM and changes that one setting. The sign-in is used once and not saved. Enter accepts the suggested answer at every question, so look at the certificate before you press it. The VM then restarts, and you run the installer again.
 
 Two other ways, both with the VM off:
-- `deploy/create-vcenter-role.ps1 -BackupServer NAME`, which also adds a separate disk controller for backups
+- `deploy/create-vcenter-role.ps1 -Server VCENTER -BackupServer NAME`, which also adds a separate disk controller for backups
 - By hand: **Edit Settings > Advanced Parameters** in vSphere 8, or **Edit Settings > VM Options > Advanced > Edit Configuration** in vSphere 7
 
 Turn on *Expose hardware assisted virtualization* too: file browsing starts in seconds with it, instead of about half a minute.
@@ -36,7 +36,7 @@ If the NAS sleeps or shuts down at night, schedule jobs, and the daily clean-up 
 
 ## 3. The vCenter account
 
-Create a user such as `svc-vmbackup@vsphere.local`, then run `deploy/create-vcenter-role.ps1`. The script lists every privilege with the reason for it.
+Make an account with a limited role for the backup server. [The vCenter account](vcenter-account.md) has the script and the steps, and so does the console, under **Settings > vCenter**. You can do this after installing.
 
 ## 4. Install
 

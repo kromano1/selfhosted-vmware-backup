@@ -153,6 +153,9 @@ class VCenter:
                 )  # fmt: skip
             except vim.fault.InvalidLogin as e:
                 raise LoginRejected("vCenter rejected the user name or password") from e
+            except vim.fault.NoPermission as e:
+                raise VSphereError("The password is right, but this account has no permissions in vCenter yet. "
+                                   "Give it the backup role at the top of the inventory.") from e  # fmt: skip
             except PinMismatch as e:
                 raise VSphereError(str(e)) from e
             except ssl.SSLError as e:
@@ -173,6 +176,16 @@ class VCenter:
     def about(self) -> dict:
         a = self.si.content.about
         return {"name": a.fullName, "version": a.version, "build": a.build, "api": a.apiType}
+
+    def missing_privileges(self, wanted: list[str]) -> set[str]:
+        """Which of these the signed-in account lacks at the top of the inventory. Ones this vCenter does not know are left out."""
+        c = self.si.content
+        am = c.authorizationManager
+        known = {p.privId for p in am.privilegeList or []}
+        ask = [p for p in wanted if not known or p in known]
+        got = am.HasPrivilegeOnEntities([c.rootFolder], c.sessionManager.currentSession.key, ask)
+        granted = {a.privId for e in got or [] for a in e.privAvailability or [] if a.isGranted}
+        return set(ask) - granted
 
     def wait(self, task, timeout: float = 3600, progress: Callable[[int], None] | None = None):
         end = time.monotonic() + timeout
