@@ -46,7 +46,15 @@ sudo ./deploy/install.sh
 
 Later versions can be installed from the console: see [Updates](updates.md). Running this again after `git pull` works too. Either way, settings and backups stay in place, and the old version comes back if the new one does not start.
 
-It prints the address, the certificate fingerprint and a one-time setup code. Compare the fingerprint with the one your browser shows before you go past its warning.
+It prints the address, the certificate fingerprint and a one-time setup code. The console asks for that code when you create the first administrator. To see it again:
+
+```bash
+sudo cat /var/lib/vmbackup/setup-code
+```
+
+The file is gone once the first administrator exists. If someone else created that account before you did, the server is not yours to trust: install it again.
+
+Compare the certificate fingerprint with the one your browser shows before you go past its warning.
 
 To use your own certificate, run `systemctl edit vmbackup`:
 

@@ -152,8 +152,8 @@ function gateForm(title, intro, fields, label, submit) {
 }
 async function start() {
   const s = await get("/api/status");
-  if (s.setup) return gateForm("Set up this server", "Create the first administrator. The setup code is in the server's log and in the file it names.", [
-    { k: "token", label: "Setup code" }, { k: "name", label: "User name", auto: "username" },
+  if (s.setup) return gateForm("Set up this server", "Create the first administrator. You need the one-time setup code from the server, which proves that you are its owner.", [
+    { k: "token", label: "Setup code", hint: ["The installer prints it at the end. To see it again, sign in to the server over SSH and run:", h("code.cmd", null, "sudo cat /var/lib/vmbackup/setup-code")] }, { k: "name", label: "User name", auto: "username" },
     { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters. A few random words work well." }],
   "Create administrator", async (v) => { await post("/api/setup", v); await post("/api/login", { name: v.name, password: v.password }); start(); });
   try { me = await get("/api/me"); } catch { me = null; }

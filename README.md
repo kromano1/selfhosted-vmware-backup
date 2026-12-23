@@ -88,7 +88,7 @@ You need vCenter 7 or 8, and an Ubuntu 24.04 or 26.04 VM inside it (4 vCPU, 8 GB
    git clone https://github.com/kromano1/selfhosted-vmware-backup
    sudo ./selfhosted-vmware-backup/deploy/install.sh
    ```
-3. Open the address it prints, enter the setup code, connect vCenter, add a repository and create a job.
+3. Open the address it prints, enter the setup code it prints (or run `sudo cat /var/lib/vmbackup/setup-code`), connect vCenter, add a repository and create a job.
 
 Then read [the installation guide](docs/install.md) for storage, firewall rules and the Windows app, and set up the [offsite copy](docs/offsite.md).
 
