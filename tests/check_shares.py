@@ -33,7 +33,7 @@ r = Repository.open(place, "another long passphrase", cache)
 d = DiskReader(r, r.load_point("vm", "p1")["disks"][0])
 assert d.pread(d.size, 0) == data
 r.delete_point("vm", "p1")
-r.gc()
+r.collect_garbage()
 assert not list((place / "packs").glob("*/*")), "clean-up left files behind"
 r.close()
 print("  backed up, read back and cleaned up 80 MB", flush=True)
@@ -60,7 +60,8 @@ def servers():
     sh(f"useradd -M -s /usr/sbin/nologin nasuser && chown nasuser {NAS}/smb")
     subprocess.run(["smbpasswd", "-s", "-a", "nasuser"], input=f"{SMB_PW}\n{SMB_PW}\n", text=True, check=True)
     Path("/etc/samba/smb.conf").write_text(
-        f"[global]\nserver min protocol = SMB3\nmap to guest = never\n[Backup Store]\npath = {NAS}/smb\nvalid users = nasuser\nread only = no\n")
+        f"[global]\nserver min protocol = SMB3\nmap to guest = never\n[Backup Store]\npath = {NAS}/smb\n"
+        "valid users = nasuser\nread only = no\n")  # fmt: skip
     sh("systemctl restart smbd")
 
 
@@ -98,8 +99,8 @@ def main(call, proof):
         assert all(o in line for o in ("nosuid", "nodev", "noexec")) and SMB_PW not in line, line
         print("  mounted:", line[:200], flush=True)
         share = Path(r["path"])
-        subprocess.run(["runuser", "-u", "vmbackup", "--", "/opt/vmbackup/venv/bin/python", "-c", USE, share / "check", f"/tmp/cache-{r['id']}"],
-                       check=True, cwd="/")  # fmt: skip
+        args = [share / "check", f"/tmp/cache-{r['id']}"]
+        subprocess.run(["runuser", "-u", "vmbackup", "--", "/opt/vmbackup/venv/bin/python", "-c", USE, *args], check=True, cwd="/")
         subprocess.run(["runuser", "-u", "vmbackup", "--", "rm", "-r", share / "check"], check=True)
     run = call("POST", f"/api/repos/{ids['Windows']}/maintain")["run"]
     for _ in range(60):

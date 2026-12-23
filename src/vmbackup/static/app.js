@@ -128,8 +128,9 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
     const d = h("dialog", { "aria-label": title }, h("form", {
       onsubmit: async (e) => {
         e.preventDefault(); ok.disabled = true; err.textContent = "";
+        const slow = setTimeout(() => { ok.textContent = "Working..."; }, 600);
         try { let v = f.read(); if (proof) v = takeProof(v); const r = await submit(v); d.close(); done(r ?? true); if (r?.waiting) toast(r.message); }
-        catch (x) { err.textContent = x.message; } finally { ok.disabled = false; }
+        catch (x) { err.textContent = x.message; err.scrollIntoView({ block: "nearest" }); } finally { clearTimeout(slow); ok.disabled = false; ok.textContent = label; }
       },
     }, h("header", null, h("h2", null, title), intro && h("p.quiet", null, intro)), h("div.body", null, f.box, extra, err),
     h("footer", null, h("button", { type: "button", onclick: () => d.close() }, "Cancel"), ok)));

@@ -17,6 +17,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 | A restore to the wrong disk | A device must match by unique ID, size and slot, and must have appeared after the attach, before one byte is written. |
 | Covering tracks | The audit log is chained with a keyed hash and can be forwarded to syslog. |
 | A malicious update | The console cannot install anything. A separate root service does, only from the repository root chose, only newer versions, and only if the release tag carries an SSH signature you trust. The version inside the signed text must match its name. The Windows app checks its new copy against a hash the server holds. |
+| The console mounting something harmful | The console cannot mount anything. A separate root service does, only NFS and SMB, only under `/mnt/vmbackup`, and never with programs, devices or setuid files allowed. It checks every part of a request, and keeps NAS passwords where only root can read them. |
 | Supply chain | Dependencies are locked by hash. The console has no third-party JavaScript. The agent uses only the Go standard library. |
 
 ## What is not protected

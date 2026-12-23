@@ -4,12 +4,18 @@ You need two things: the repository folder, and its passphrase.
 
 ## Rebuild the server
 
-```bash
-sudo ./deploy/install.sh
-sudo systemctl stop vmbackup
-sudo -u vmbackup /opt/vmbackup/venv/bin/vmbackup admin restore-settings --file /mnt/backup-store/repo/settings/20270101.json
-sudo systemctl start vmbackup
-```
+1. Install the new server, and create an administrator.
+2. In the console, choose **Repositories > Add repository**, enter the NAS and the folder, and open the repository found there with its passphrase. If you only need a VM back, you can stop here: connect vCenter and restore.
+3. To bring back jobs, users and settings, find the newest settings file and load it:
+
+   ```bash
+   sudo ls /mnt/vmbackup/*/*/settings
+   sudo systemctl stop vmbackup
+   sudo -u vmbackup /opt/vmbackup/venv/bin/vmbackup admin restore-settings --file /mnt/vmbackup/NAME/vmbackup/settings/20270101.json
+   sudo systemctl start vmbackup
+   ```
+
+4. Under **Repositories**, choose **NAS settings** on each repository, type the NAS password if it has one, and choose **Test and save**.
 
 Jobs, users and stored passwords come back. The offsite copy starts turned off, because the new server has a new SSH key: add it on the NAS and turn the copy on again. The mail password must also be entered again. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
 
