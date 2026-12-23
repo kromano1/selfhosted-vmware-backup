@@ -1,0 +1,37 @@
+# Makes the release page for a version tag, with the Windows app that was built and tested for the same commit.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+jobs:
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # make the release page
+      actions: read # fetch the tested Windows app
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false, fetch-depth: 0}
+      - name: Publish
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${TAG#v}
+          grep -qx "version = \"$version\"" pyproject.toml
+          commit=$(git rev-parse HEAD)
+          run=$(gh run list --workflow ci.yml --commit "$commit" --event push --json databaseId,conclusion \
+            --jq '[.[]|select(.conclusion=="success")][0].databaseId // empty')
+          [[ -n "$run" ]] || { echo "The checks have not passed for this commit"; exit 1; }
+          gh run download "$run" -n windows-app -D app
+          # The tag says which file belongs to it. Servers check the same line.
+          git fetch -q --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          want=$(git for-each-ref --format='%(contents)' "refs/tags/$TAG" | sed -n 's/^sha256 \([0-9a-f]\{64\}\)  VMwareBackup\.exe$/\1/p')
+          [[ -n "$want" ]] || { echo "The tag names no Windows app"; exit 1; }
+          echo "$want  app/VMwareBackup.exe" | sha256sum -c
+          awk -v v="## $version" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md >notes
+          gh release create "$TAG" app/VMwareBackup.exe --verify-tag --title "Version $version" --notes-file notes
