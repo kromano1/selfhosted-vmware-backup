@@ -460,7 +460,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             want = setup_token.read_text().strip() if setup_token.exists() else ""
             if not want or not secrets.compare_digest(want.encode(), b.token.strip().encode()):
                 auth._fail("setup")
-                raise AuthError("That setup code is not right", 403)
+                raise AuthError("That setup code is not right. Copy it again from the server.", 403)
             auth.create_user(b.name, b.password, "admin")
         setup_token.unlink(missing_ok=True)
         db.audit(b.name, ip(req), "server set up")

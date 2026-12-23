@@ -201,5 +201,11 @@ done
 say "Installed"
 echo "Console:      https://$(hostname -I | awk '{print $1}'):8443"
 echo "Fingerprint:  $(openssl x509 -in /var/lib/vmbackup/tls.crt -noout -fingerprint -sha256 | cut -d= -f2)"
-[[ -f /var/lib/vmbackup/setup-code ]] && echo "Setup code:   $(cat /var/lib/vmbackup/setup-code)"
+if [[ -f /var/lib/vmbackup/setup-code ]]; then
+  echo "Setup code:   $(cat /var/lib/vmbackup/setup-code)"
+  echo
+  echo "Open the console and enter the setup code to create your account. It works once."
+  echo "To see it again: sudo cat /var/lib/vmbackup/setup-code"
+  echo
+fi
 echo "Allow port 8443 from the networks you manage from. See docs/install.md for the firewall rules."
