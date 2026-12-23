@@ -239,10 +239,17 @@ function volume(points) {
   return { total, max, el: h("div.volume", { role: "img", "aria-label": `${fmt(total)} of new data stored in 30 days, at most ${fmt(max)} in one day` }, n.map((v, i) => { const e = h("i", { title: `${dayName(i)}: ${fmt(v)} stored` }); e.style.height = `${v ? Math.max(4, 100 * v / max) : 0}%`; return e; })) };
 }
 const fact = (label, value, sub) => h("div", null, h("dt", null, label), h("dd", null, value, sub && h("div.small.quiet", null, sub)));
+// What is left before the first backup. The next step carries the button.
+function setupSteps(vcs, repos, jobs) {
+  const steps = [["Connect vCenter", "Use the limited account that the setup script creates.", vcs.length, () => { tab = "vcenter"; go("settings"); }],
+    ["Add a repository", "The folder where backups are stored, on storage that does not also hold your VMs.", repos.length, () => go("repos")],
+    ["Create a job", "Choose the VMs, a time, and how long to keep them.", jobs.length, () => editJob()]];
+  const next = steps.find((x) => !x[2]);
+  return h("ol.steps", null, steps.map((x) => h("li", null, h("b", null, x[0]), x[2] ? mark("good", "Done") : "", h("p.quiet", null, x[1]), x === next && can("admin") && btn(x[0], x[3], "main"))));
+}
 VIEWS.vms = async () => {
   const [vms, points, vcs, jobs, repos, runs] = await Promise.all([get("/api/vms"), get("/api/points"), get("/api/vcenters"), get("/api/jobs"), get("/api/repos"), get("/api/runs?limit=60")]);
-  if (!vcs.length) return [top("Three steps to your first backup"),
-    h("ol.steps", null, [["Connect vCenter", "Use the limited account that the setup script creates.", vcs.length], ["Add a repository", "A folder on storage that does not also hold your VMs.", repos.length], ["Create a job", "Choose the VMs, a time, and how long to keep them.", jobs.length]].map(([t, x, ok]) => h("li", null, h("b", null, t), ok ? mark("good", "Done") : "", h("p.quiet", null, x)))), can("admin") && btn("Connect vCenter", () => { tab = "vcenter"; go("settings"); }, "main")];
+  if (!vcs.length) return [top("Three steps to your first backup"), setupSteps(vcs, repos, jobs)];
   const by = Map.groupBy(points, (p) => p.vm_key), now = Date.now() / 1000;
   const inScope = vms.filter((v) => !v.excluded), late = (v) => !v.last || now - v.last > 2 * 86400;
   const open = inScope.filter((v) => !v.covered), stale = inScope.filter((v) => v.covered && late(v));
@@ -411,7 +418,8 @@ async function exchange(id, files) {
 // ---------------------------------------------------------------- jobs
 const scheduleText = (s) => s.type === "manual" ? "Only when started" : s.type === "interval" ? `Every ${plural(s.hours, "hour")}` : `${!s.days?.length || s.days.length === 7 ? "Every day" : s.days.map((d) => DAYS[d]).join(", ")} at ${s.time}`;
 VIEWS.jobs = async () => {
-  const jobs = await get("/api/jobs");
+  const [jobs, vcs, repos] = await Promise.all([get("/api/jobs"), get("/api/vcenters"), get("/api/repos")]);
+  if (!jobs.length && (!vcs.length || !repos.length)) return [top("Jobs", "A job says which VMs to back up, when, and how long to keep them. First:"), setupSteps(vcs, repos, jobs)];
   if (jobs.some((j) => ["running", "queued"].includes(j.last?.status))) again(4000);
   return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")),
     table(["Job", "Backs up", "Schedule", "Last run", "Next run", ""], jobs.map((j) => h("tr", null, td(h("b", null, j.name), !j.enabled && h("div.small.quiet", null, "Paused")),
@@ -422,7 +430,8 @@ VIEWS.jobs = async () => {
 };
 async function editJob(j) {
   const [vcs, repos, vms, creds] = await Promise.all([get("/api/vcenters"), get("/api/repos"), get("/api/vms"), get("/api/creds")]);
-  if (!vcs.length || !repos.length) throw new Error("Add a vCenter and a repository first");
+  if (!vcs.length) throw new Error("Connect a vCenter first, under Settings, vCenter");
+  if (!repos.length) { go("repos"); throw new Error("Add a repository first. That is the folder where backups are stored."); }
   const vid = j?.vcenter || (vcs.length > 1 ? (await ask({ title: "Which vCenter?", label: "Continue", fields: [{ k: "id", label: "vCenter", type: "select", options: vcs.map((v) => [v.id, v.name]) }], submit: async (x) => x }))?.id : vcs[0].id);
   if (!vid) return;
   const t = await get(`/api/vcenters/${vid}/targets`), tags = await get(`/api/vcenters/${vid}/tags`).catch(() => ({}));
@@ -505,7 +514,7 @@ VIEWS.agents = async () => {
       h("td.act", null, can("run") && a.volumes.length > 0 && btn("Back up now", async () => { await post(`/api/agents/${a.id}/run`); toast("The agent will start within a minute"); }), " ", can("admin") && btn("Edit", () => editAgent(a, repos)), " ", can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${a.name}?`, intro: "Its token stops working. Its restore points stay.", label: "Remove agent", danger: true, proof: true, submit: (v) => post(`/api/agents/${a.id}/delete`, v) }); go("agents"); }))); }), "No agents. Most VMs do not need one.")];
 };
 async function editAgent(a, repos) {
-  if (!repos.length) throw new Error("Add a repository first");
+  if (!repos.length) { go("repos"); throw new Error("Add a repository first. That is the folder where backups are stored."); }
   const s = a?.schedule || { type: "daily", time: "02:23", days: [] };
   const r = await ask({ title: a ? `Edit ${a.name}` : "Add a guest agent", label: a ? "Save agent" : "Add agent", values: a, fields: [{ k: "name", label: "Machine name" }, { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, ...(a ? [{ k: "volumes", label: "Volumes", type: "many", options: (a.info.volumes || []).map((v) => [v.id, `${v.name}, ${v.fs}, ${fmt(v.size)}`]), hint: "The list comes from the machine once it is enrolled." }] : []),
     { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type }, { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" }, { k: "last", label: "Restore points to keep", type: "number", min: 1, value: a?.retention?.last || 14 }, { k: "immutable_days", label: "Lock each one for this many days", type: "number", min: 0, value: 7 }],
@@ -519,10 +528,10 @@ VIEWS.repos = async () => {
   const repos = await get("/api/repos");
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
     repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.offsite.enabled && can("run") && btn("Copy offsite now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), r.offsite.enabled && can("run") && btn("Check offsite copy", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run)), can("admin") && btn(r.offsite.enabled ? "Offsite settings" : "Set up offsite copy", () => offsite(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
-      r.error ? h("p.bad", null, r.error) : [h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "Mount a share from your NAS on this server, then add that folder here."))];
+      r.error ? h("p.bad", null, r.error) : [r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is a folder where backups are stored. Mount a share from your NAS on this server, under /mnt, then add a folder on it here."))];
 };
 async function addRepo() {
-  const r = await ask({ title: "Add a repository", label: "Add repository", fields: [{ k: "create", label: "This folder is", type: "select", options: [[true, "Empty: start a new repository"], [false, "Already a repository: open it"]] }, { k: "name", label: "Name" }, { k: "path", label: "Folder on this server", ph: "/mnt/backup-store/repo" },
+  const r = await ask({ title: "Add a repository", label: "Add repository", fields: [{ k: "create", label: "This folder is", type: "select", options: [[true, "Empty: start a new repository"], [false, "Already a repository: open it"]] }, { k: "name", label: "Name" }, { k: "path", label: "Folder on this server", ph: "/mnt/backup-store/repo", hint: "Under /mnt or /srv, on a share from your NAS or a separate disk." },
     { k: "passphrase", label: "Passphrase", type: "password", auto: "new-password", hint: "At least 14 characters. Store it somewhere safe outside this server. Without it, nobody can ever read these backups." }, { k: "again", label: "Passphrase again", type: "password", auto: "new-password", show: (v) => v.create }],
   submit: ({ again: a, ...v }) => { if (v.create && a !== v.passphrase) throw new Error("The two passphrases are different"); return post("/api/repos", v); } });
   if (r) { toast("Repository added"); go("repos"); }
@@ -622,7 +631,7 @@ async function accountGuide(v) {
   const box = h("input", { id: "guide-host", type: "text", value: v?.host || "", placeholder: "vcenter.example.lan", spellcheck: "false", oninput: (e) => { const s = e.target.value.trim().replace(/[^A-Za-z0-9.:-]/g, "") || "vcenter.example.lan"; a.set(go1(s)); b.set(go2(s)); } });
   show("Make the vCenter account",
     h("p", null, "The account gets its own role with only what backups and restores need, which is much less than an administrator has. It can still read and delete VMs, so give it a long password that you use nowhere else."),
-    h("ol.steps", null,
+    h("ol.walk", null,
       h("li", null, h("b", null, "Add the user. "), "In vCenter, open Administration > Single Sign On > Users and Groups, choose the domain vsphere.local, and add ", h("code", null, "svc-vmbackup"), " with a long password."),
       h("li", null, h("b", null, "Download the script "), "to your Windows PC. ", h("a", { href: "/static/create-vcenter-role.ps1", download: "create-vcenter-role.ps1" }, "create-vcenter-role.ps1")),
       h("li", null, h("b", null, "Run it in PowerShell. "), "It installs VMware's PowerShell module if this PC has none, then asks for a vCenter administrator, which it uses once and does not save.",
