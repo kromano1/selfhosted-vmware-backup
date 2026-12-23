@@ -4,6 +4,6 @@
 
 **A VM with encrypted disks** can only be read by a backup server that is itself encrypted. That is VMware's rule. Apply an encryption storage policy to the backup server VM's home files, with the same key provider.
 
-The data is decrypted by ESXi as it is read, then encrypted again by this server under your repository passphrase. The restored VM is not encrypted: apply the policy again in vCenter.
+The data is decrypted by ESXi as it is read, then encrypted again by this server under your repository passphrase. In a repository without a passphrase, the backup of an encrypted VM can be read by anyone who can read the folder. The restored VM is not encrypted: apply the policy again in vCenter.
 
 This is written to VMware's documentation but has not been tested against a real key provider.

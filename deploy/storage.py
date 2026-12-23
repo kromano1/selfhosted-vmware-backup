@@ -224,11 +224,13 @@ def try_folder(where: Path, folder: str) -> dict:
         b.unlink()
         v = os.statvfs(d)
         found = "repository" if REPO in names else "other" if names else "empty"
-        rid = ""
+        rid, protected = "", True
         if found == "repository":
             with contextlib.suppress(ValueError, AttributeError):
-                rid = str(json.loads((d / REPO).read_text()[:65536]).get("id", ""))[:64]
-        return {"ok": ok, "made": made, "found": found, "id": rid, "free": v.f_bavail * v.f_frsize, "total": v.f_blocks * v.f_frsize}
+                about = json.loads((d / REPO).read_text()[:65536])
+                rid, protected = str(about.get("id", ""))[:64], about.get("format") != 2
+        return {"ok": ok, "made": made, "found": found, "id": rid, "protected": protected,
+                "free": v.f_bavail * v.f_frsize, "total": v.f_blocks * v.f_frsize}  # fmt: skip
     except PermissionError:
         return {"denied": True, "made": made}
     except OSError as e:
@@ -321,7 +323,7 @@ def op_test(req: dict) -> dict:
     s, folder = saved_password(req, share_of(req)), folder_of(req)
     with tried_out(s, folder) as (where, r):
         clean(where, folder, r)
-        return {k: r[k] for k in ("found", "free", "total")}
+        return {k: r[k] for k in ("found", "free", "total", "protected")}
 
 
 def op_connect(req: dict) -> dict:

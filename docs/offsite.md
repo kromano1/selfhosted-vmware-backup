@@ -11,7 +11,7 @@ Each repository can keep an up-to-date copy on a second NAS. It starts by itself
 - Copies data first and restore points last, so the offsite side is usable at every moment.
 - Keeps files that were deleted here for 30 days (you choose) in a `.deleted` folder there. Someone who wipes this repository does not wipe that one.
 - Refuses to run if the offsite share is not mounted, instead of filling this server's disk.
-- Needs no passphrase on the far side. Everything is already encrypted.
+- Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase.
 
 ## Set it up over SSH
 

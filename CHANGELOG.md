@@ -2,20 +2,25 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
-## 0.2.0
+## 0.3.0
 
-- Update the server from the web console, under Settings, Updates. It asks for your password again, saves your settings first, and puts the old version back if the new one does not start.
-- The Windows app updates itself from your server, and tells administrators when the server has an update waiting.
-- Only releases signed with a key you trust are installed.
+- Add a repository on a NAS entirely from the console, over NFS or SMB. It finds the shares, tries them out, and reconnects by itself.
+- Running backups and restores show their speed and the time left, in the console and in the Windows app.
+- The passphrase of a repository is optional. Without one, anyone who can read the share can read the backups, and the settings are not copied there.
 - The installer turns on `disk.EnableUUID` in vCenter for you, if it is missing. A wrong address or password can be corrected on the spot.
 - The setup page and the installer say where to find the setup code.
 - Two-factor sign-in is optional. Each person can turn it on or off under Account, and an administrator can require it for everyone under Settings, General.
 - Settings, vCenter has a Test button. It checks the password, every permission the account needs, and that vCenter can see the backup server.
 - Settings, vCenter explains how to make the limited vCenter account, with the script to download. The script now installs PowerCLI and connects by itself.
-- Add a repository on a NAS entirely from the console, over NFS or SMB. It finds the shares, tries them out, and reconnects by itself.
 - The steps to the first backup stay visible until they are done, and messages name exactly what is missing.
 - Repositories: warns when a folder is on the server's own system disk, and says how to fix a folder it may not write to.
 - Passwords for the console need at least 10 characters. The passphrase that protects backups still needs 14.
+
+## 0.2.0
+
+- Update the server from the web console, under Settings, Updates. It asks for your password again, saves your settings first, and puts the old version back if the new one does not start.
+- The Windows app updates itself from your server, and tells administrators when the server has an update waiting.
+- Only releases signed with a key you trust are installed.
 - Ubuntu 26.04 is supported as well as 24.04.
 - Upgrading no longer stops the console while packages are installed, only for the final switch.
 

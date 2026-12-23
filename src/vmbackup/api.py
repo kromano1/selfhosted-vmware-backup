@@ -116,7 +116,7 @@ class RepoIn(M):
     name: Name
     path: Annotated[str, Field(pattern=r"^/[^\x00]{1,400}$")] | None = None
     share: Share | None = None
-    passphrase: Secret
+    passphrase: Secret = ""
     create: bool = True
 
 
@@ -749,7 +749,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                     continue
             try:
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
-                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own})
+                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own,
+                            "protected": engine.repo(r["id"]).protected})  # fmt: skip
             except (EngineError, RepositoryError, OSError) as e:
                 out.append({**r, "error": str(e)})
         return out
@@ -760,7 +761,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             raise HTTPException(400, "Choose either a share or a folder")
         if db.one("SELECT 1 FROM repos WHERE name=?", b.name):
             raise EngineError("There is already a repository with that name")
-        if b.create:
+        if b.create and b.passphrase:
             check_passphrase(b.passphrase)
         if not b.share:
             return {"id": _add_repo(b, b.path, req, u)}
@@ -786,7 +787,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.post("/api/shares/test")
     def test_share(b: ShareTest, req: Request, u=Admin):
         r = storage.ask("test", **_share_args(b))
-        return {k: r[k] for k in ("found", "free", "total")}
+        return {k: r[k] for k in ("found", "free", "total", "protected")}
 
     def _share_args(b: ShareTest) -> dict:
         s = db.setting(f"share:{b.repo}") if b.repo else None
@@ -970,7 +971,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if not r:
             raise HTTPException(404, "Run not found")
         if rid in engine.active:
-            r["stats"] = json.dumps(engine.active[rid].stats)
+            r["stats"] = json.dumps({**engine.active[rid].stats, **engine.active[rid].pace()})
         r["stats"] = json.loads(r["stats"])
         r["log"] = db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid DESC LIMIT 1000", rid)[::-1]
         r["download"] = r["kind"] == "files" and r["user"] == u["name"] and (engine.spool / f"{rid}.zip").exists()

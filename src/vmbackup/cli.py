@@ -131,10 +131,10 @@ def _passphrase() -> str:
 
 def recover(a) -> int:
     """Disaster recovery: needs only the repository folder and its passphrase."""
-    from .repository import BLOCK_SIZE, HOLE, DiskReader, Repository
+    from .repository import BLOCK_SIZE, HOLE, DiskReader, Repository, needs_passphrase
 
     with tempfile.TemporaryDirectory() as cache:
-        repo = Repository.open(a.repo, _passphrase(), Path(cache), read_only=True)
+        repo = Repository.open(a.repo, _passphrase() if needs_passphrase(a.repo) else "", Path(cache), read_only=True)
         pts = repo.list_points()
         if not a.point:
             for p in pts:

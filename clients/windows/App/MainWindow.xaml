@@ -92,7 +92,10 @@
                 <DataGridTextColumn Header="By" Binding="{Binding User}" Width="*"/>
               </DataGrid.Columns>
             </DataGrid>
-            <ProgressBar x:Name="Progress" Grid.Row="1" Height="8" Margin="0,12,0,6" Foreground="{StaticResource Act}" AutomationProperties.Name="Progress"/>
+            <StackPanel Grid.Row="1" Margin="0,12,0,6">
+              <ProgressBar x:Name="Progress" Height="8" Foreground="{StaticResource Act}" AutomationProperties.Name="Progress"/>
+              <TextBlock x:Name="PaceText" Foreground="{StaticResource Quiet}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
             <TextBox x:Name="LogText" Grid.Row="2" IsReadOnly="True" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" Margin="0" AutomationProperties.Name="Log"/>
           </Grid>
         </DockPanel>

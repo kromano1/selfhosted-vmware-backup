@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_api import PW, Client
 
-from vmbackup import storage
+from vmbackup import storage, watch
 from vmbackup.api import create_app
 from vmbackup.db import Database
 from vmbackup.engine import Engine
@@ -186,7 +186,7 @@ def console(nas, tmp_path, monkeypatch):
     c = Client(create_app(db, engine, code, "ab" * 32))
     c("POST", "/api/setup", {"token": "setupsetup", "name": "alex", "password": PW})
     c("POST", "/api/login", {"name": "alex", "password": PW})
-    c.db = db
+    c.engine = engine
     yield c
     srv.close()
 
@@ -226,3 +226,19 @@ def test_a_repository_from_start_to_finish(console, nas):
     assert not nas.up and not list(root.ETC.iterdir())
     console("POST", "/api/repos", {**b, "create": False})
     assert console("GET", "/api/repos")[0]["points"] == 0
+
+
+def test_a_repository_without_a_passphrase(console, nas):
+    good = console("POST", "/api/repos", {"name": "Safe", "share": NFS, "passphrase": "a long repository passphrase"})["id"]
+    console("POST", "/api/repos", {"name": "Open", "share": SMB, "passphrase": "short"}, 409)
+    rid = console("POST", "/api/repos", {"name": "Open", "share": SMB})["id"]
+    assert {r["name"]: r["protected"] for r in console("GET", "/api/repos")} == {"Safe": True, "Open": False}
+    for r in (good, rid):
+        watch.save_settings(console.engine, r)
+    assert list((nas.tmp / "nfs/vmbackup/settings").iterdir())
+    assert not (nas.tmp / "smb/vmbackup/settings").exists(), "stored passwords must not lie there unprotected"
+    assert console("POST", "/api/shares/test", {**SMB, "repo": rid}) | {"free": 0, "total": 0} == {
+        "found": "repository", "free": 0, "total": 0, "protected": False}  # fmt: skip
+    console("POST", f"/api/repos/{rid}/delete", {"proof": {"password": PW}})
+    console("POST", "/api/repos", {"name": "Open", "share": SMB, "create": False, "passphrase": "a guess that is long"}, 409)
+    console("POST", "/api/repos", {"name": "Open", "share": SMB, "create": False})

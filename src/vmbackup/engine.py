@@ -13,6 +13,7 @@ import time
 import traceback
 import urllib.request
 import zipfile
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -63,6 +64,8 @@ class Run:
         self.stats: dict = {"read": 0, "stored": 0, "total": 0, "done": 0, "items": []}
         self._m = threading.Lock()
         self._saved = 0.0
+        self.pending: dict[str, int] = {}  # per VM, the disks still to come, whose size is not in the total yet
+        self._marks: deque[tuple[float, int]] = deque([(time.monotonic(), 0)])  # how far the work was, over the last minute
 
     def log(self, text: str, level: str = "info") -> None:
         self.db.x("INSERT INTO runlog VALUES(?,?,?,?)", self.id, time.time(), level, text[:2000])
@@ -71,10 +74,32 @@ class Run:
         with self._m:
             for k, v in kw.items():
                 self.stats[k] = self.stats.get(k, 0) + v
+            self._mark(time.monotonic())
             if time.monotonic() - self._saved < 1:
                 return
             self._saved = time.monotonic()
         self.save()
+
+    def _mark(self, now: float) -> None:
+        if now - self._marks[-1][0] >= 1 or not self.stats["done"]:
+            if not self.stats["done"]:
+                self._marks.clear()  # the clock starts when data moves, not while a snapshot is made
+            self._marks.append((now, self.stats["done"]))
+        while len(self._marks) > 2 and now - self._marks[1][0] > 60:
+            self._marks.popleft()
+
+    def pace(self, now: float | None = None) -> dict:
+        """Bytes per second over the last ten seconds, and the seconds left at the last minute's pace."""
+        now = now or time.monotonic()
+        with self._m:
+            done, total, marks = self.stats["done"], self.stats["total"], list(self._marks)
+        recent = next((m for m in marks if now - m[0] <= 10), marks[-1])
+        if total <= 100 or now - marks[0][0] < 3 or not done:
+            return {"speed": None, "left": None, "more": False}  # some work reports percent, and a first guess is a bad one
+        speed = max(0, done - recent[1]) / max(1.0, now - recent[0])
+        steady = max(0, done - marks[0][1]) / (now - marks[0][0])
+        left = max(0, total - done) / steady if steady > 0 else None
+        return {"speed": round(speed), "left": round(left) if left is not None else None, "more": any(list(self.pending.values()))}
 
     def save(self) -> None:
         with self._m:
@@ -431,6 +456,8 @@ class Engine:
         if not vms:
             raise EngineError("No VMs match this job")
 
+        run.pending = {v.moref: 1 for v in vms}
+
         def one(info) -> None:
             item = {"name": info.name, "status": "running"}
             run.stats["items"].append(item)
@@ -462,6 +489,7 @@ class Engine:
                 item.update(status="failed", error=msg(e)[:1000])
                 run.log(f"{info.name}: {msg(e)}", "error")
             finally:
+                run.pending.pop(info.moref, None)
                 run.save()
 
         with ThreadPoolExecutor(max_workers=max(1, min(4, int(spec.get("parallel", 1))))) as ex:
@@ -618,6 +646,7 @@ class Engine:
             prev = None
         point["disks"] = []
         all_incremental = True
+        run.pending[vm._moId] = len(disks)
         for d in disks:
             run.check()
             old = next(
@@ -640,6 +669,7 @@ class Engine:
                         areas = vc.changed_areas(vm, snap, d, "*")  # allocated blocks only
             m = base or BlockMap(d.capacity)
             todo = range(m.blocks) if areas is None else sorted(blocks_in(areas, m.blocks))
+            run.pending[vm._moId] -= 1
             run.bump(total=len(todo) * BLOCK_SIZE)
             if len(todo):
                 with self.attached(vid, proxy, d.file, d.uuid, d.capacity, False) as dev:

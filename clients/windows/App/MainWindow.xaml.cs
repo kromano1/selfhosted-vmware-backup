@@ -200,6 +200,7 @@ public partial class MainWindow : Window
         var full = await client.GetAsync<Run>($"api/runs/{r.Id}");
         if ((Runs.SelectedItem as Run)?.Id != full.Id) return;
         Progress.Value = full.Live ? full.Percent : 100;
+        PaceText.Text = full.Pace;
         var lines = full.Stats.Items.Select(i => $"{i.Name}: {VmBackup.Text.State(i.Status)} {i.Error}")
             .Concat((full.Log ?? []).Select(l => $"{VmBackup.Text.When(l.Ts)}  {l.Msg}"));
         LogText.Text = string.Join(Environment.NewLine, lines);

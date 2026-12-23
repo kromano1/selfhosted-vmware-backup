@@ -6,7 +6,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 
 | Risk | Control |
 |---|---|
-| Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. |
+| Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. **This needs a passphrase, which is optional.** Without one the key lies beside the backups, and whoever can read the folder can read them. |
 | Someone alters the repository | Each piece is authenticated and bound to its identity, so changed, swapped or truncated data fails to restore instead of restoring wrongly. |
 | Stolen console password | Two-factor sign-in is available to every user, and an administrator can require it for everyone. It is off by default. Codes work once. Repeated failures are slowed per account and per address. |
 | A stolen session | Destructive actions ask for the password and a code again. Sessions end after 30 minutes idle or 12 hours. Cookies are `HttpOnly`, `Secure` and `SameSite=Strict`. |
@@ -31,6 +31,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 
 ## Hardening checklist
 
+- [ ] Give the repository a passphrase. It cannot be added later: a new repository is needed
 - [ ] Allow port 8443 only from your management network
 - [ ] Use the limited vCenter role, not `administrator@vsphere.local`
 - [ ] Keep the backup server and its storage off the domain

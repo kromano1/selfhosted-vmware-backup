@@ -79,6 +79,8 @@ def save_settings(engine, rid: int) -> None:
     Stored passwords are re-encrypted for the copy, so a new server can use them without the old key.
     """
     repo: Repository = engine.repo(rid)
+    if not repo.protected:
+        return  # the copy holds the vCenter and guest passwords, and only a passphrase would keep them secret
     db = engine.db
     row = db.one("SELECT path,passphrase FROM repos WHERE id=?", rid)
     passphrase = db.unseal(row["passphrase"], f"repo:{row['path']}")
@@ -208,6 +210,9 @@ def self_check(engine) -> list[dict]:
     rule("No more than three administrators", sum(u["role"] == "admin" for u in users) <= 3, "Give others smaller roles.")
     rule("A second person must approve deletions", db.setting("four_eyes", False),
          "Turn on approvals in Settings once two administrators exist.")  # fmt: skip
+    open_ = [r["name"] for r in db.q("SELECT * FROM repos") if not db.unseal(r["passphrase"], f"repo:{r['path']}")]
+    rule("Every repository has a passphrase", not open_,
+         f"Anyone who can read the storage can read these backups: {', '.join(open_)}. Only a new repository can have one.")  # fmt: skip
     vcs = db.q("SELECT name,fingerprint,user FROM vcenters")
     builtin = any(v["user"].lower().startswith("administrator@") for v in vcs)
     rule("vCenter does not use a built-in administrator", not builtin,

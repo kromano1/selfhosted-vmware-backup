@@ -51,6 +51,7 @@ ENTRY = struct.Struct(">32sQIIB")
 HOLE = b"\0" * 32
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 MIN_PASSPHRASE = 14
+OPEN_FORMAT = 2  # like format 1, but the key is stored as it is, because no passphrase was wanted
 
 
 class RepositoryError(Exception):
@@ -85,6 +86,13 @@ def _kek(passphrase: str, kdf: dict) -> bytes:
 def check_passphrase(passphrase: str) -> None:
     if len(passphrase) < MIN_PASSPHRASE:
         raise RepositoryError(f"Passphrase must be at least {MIN_PASSPHRASE} characters")
+
+
+def needs_passphrase(path: str | Path) -> bool:
+    try:
+        return json.loads((Path(path) / "vmbackup-repo.json").read_text()).get("format") != OPEN_FORMAT
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def _fsync_dir(path: Path) -> None:
@@ -156,8 +164,9 @@ class RWLock:
 
 
 class Repository:
-    def __init__(self, path: Path, master: bytes, repo_id: str, cache_dir: Path, read_only: bool):
+    def __init__(self, path: Path, master: bytes, repo_id: str, cache_dir: Path, read_only: bool, protected: bool = True):
         self.path = path
+        self.protected = protected
         self.id = repo_id
         self.read_only = read_only
         self.lock = RWLock()
@@ -190,8 +199,10 @@ class Repository:
 
     @classmethod
     def create(cls, path: str | Path, passphrase: str, cache_dir: Path) -> Repository:
+        """Without a passphrase the key lies beside the backups, so whoever can read the folder can read them."""
         path = Path(path)
-        check_passphrase(passphrase)
+        if passphrase:
+            check_passphrase(passphrase)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         if any(p.name != "lost+found" for p in path.iterdir()):
             raise RepositoryError("Repository folder is not empty")
@@ -199,12 +210,15 @@ class Repository:
         (path / "points").mkdir(mode=0o700)
         master = secrets.token_bytes(32)
         repo_id = secrets.token_hex(8)
-        kdf = {"alg": "argon2id", "t": 3, "m": 262144, "p": 4, "salt": secrets.token_hex(16)}
-        nonce = secrets.token_bytes(12)
-        wrapped = AESGCM(_kek(passphrase, kdf)).encrypt(nonce, master, f"vmbackup-repo:{repo_id}".encode())
-        cfg = {"format": 1, "id": repo_id, "kdf": kdf, "nonce": nonce.hex(), "key": wrapped.hex()}
+        if passphrase:
+            kdf = {"alg": "argon2id", "t": 3, "m": 262144, "p": 4, "salt": secrets.token_hex(16)}
+            nonce = secrets.token_bytes(12)
+            wrapped = AESGCM(_kek(passphrase, kdf)).encrypt(nonce, master, f"vmbackup-repo:{repo_id}".encode())
+            cfg = {"format": 1, "id": repo_id, "kdf": kdf, "nonce": nonce.hex(), "key": wrapped.hex()}
+        else:
+            cfg = {"format": OPEN_FORMAT, "id": repo_id, "key": master.hex()}
         _write_atomic(path / "vmbackup-repo.json", json.dumps(cfg, indent=1).encode())
-        return cls(path, master, repo_id, cache_dir, False)
+        return cls(path, master, repo_id, cache_dir, False, bool(passphrase))
 
     @classmethod
     def open(cls, path: str | Path, passphrase: str, cache_dir: Path, read_only: bool = False) -> Repository:
@@ -213,8 +227,18 @@ class Repository:
             cfg = json.loads((path / "vmbackup-repo.json").read_text())
         except FileNotFoundError as e:
             raise RepositoryError(f"No repository at {path} (is the share mounted?)") from e
-        if cfg.get("format") != 1 or not ID_RE.match(cfg.get("id", "")):
+        if cfg.get("format") not in (1, OPEN_FORMAT) or not ID_RE.match(cfg.get("id", "")):
             raise RepositoryError("Unsupported repository format")
+        if cfg["format"] == OPEN_FORMAT:
+            if passphrase:
+                # Someone may have swapped a protected repository for one they can read.
+                raise RepositoryError("This repository has no passphrase. Leave the passphrase empty if you expected that.")
+            master = bytes.fromhex(cfg["key"])
+            if len(master) != 32:
+                raise RepositoryError("The repository's key is damaged")
+            return cls(path, master, cfg["id"], cache_dir, read_only, False)
+        if not passphrase:
+            raise RepositoryError("This repository needs its passphrase")
         try:
             master = AESGCM(_kek(passphrase, cfg["kdf"])).decrypt(
                 bytes.fromhex(cfg["nonce"]), bytes.fromhex(cfg["key"]), f"vmbackup-repo:{cfg['id']}".encode()
