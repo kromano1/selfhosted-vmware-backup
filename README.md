@@ -84,7 +84,7 @@ You need vCenter 7 or 8, and an Ubuntu 24.04 or 26.04 VM inside it (4 vCPU, 8 GB
    git clone https://github.com/kromano1/selfhosted-vmware-backup
    sudo ./selfhosted-vmware-backup/deploy/install.sh
    ```
-2. Open the address it prints, enter the setup code it prints (or run `sudo cat /var/lib/vmbackup/setup-code`), and create your account
+2. Open the address it prints, enter the setup code it prints (or run `sudo cat /var/lib/vmbackup/setup-code`), and create your account.
 3. Make a [limited vCenter account](docs/vcenter-account.md) with the script and steps under **Settings > vCenter**, connect it, add a repository on your NAS and create a job.
 
 Then read [the installation guide](docs/install.md) for storage, firewall rules and the Windows app, and set up the [offsite copy](docs/offsite.md).
