@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import re
@@ -19,14 +20,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, update, vcenter_role, watch
+from . import __version__, apps, instant, offsite, storage, update, vcenter_role, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
 from .engine import Engine, EngineError
 from .guestfs import GuestFSError
 from .policy import next_run
-from .repository import Repository, RepositoryError
+from .repository import Repository, RepositoryError, check_passphrase
 from .vsphere import VSphereError, fetch_fingerprint, msg
 
 STATIC = Path(__file__).with_name("static")
@@ -96,9 +97,25 @@ class VCenterTest(VCenterIn):
     id: int | None = None
 
 
+class Share(M):
+    """A share on a NAS. deploy/storage.py checks every part again before it is used."""
+
+    kind: Literal["nfs", "smb"]
+    host: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$")]
+    share: Annotated[str, Field(max_length=512)] = ""
+    folder: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")] = "vmbackup"
+    user: Annotated[str, Field(max_length=256)] = ""
+    password: Annotated[str, Field(max_length=512)] = ""
+
+
+class ShareTest(Share):
+    repo: int | None = None  # use this repository's saved password if none is typed
+
+
 class RepoIn(M):
     name: Name
-    path: Annotated[str, Field(pattern=r"^/[^\x00]{1,400}$")]
+    path: Annotated[str, Field(pattern=r"^/[^\x00]{1,400}$")] | None = None
+    share: Share | None = None
     passphrase: Secret
     create: bool = True
 
@@ -337,7 +354,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
                         (instant.InstantError, 409), (offsite.OffsiteError, 409),
-                        (update.UpdateError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
+                        (update.UpdateError, 409), (storage.StorageError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
 
         def handler(_req, e, status=status):
             return JSONResponse({"error": str(e)}, status)
@@ -407,7 +424,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def _delete_repo(a: dict) -> None:
         engine.close_repo(a["id"])
         db.x("DELETE FROM repos WHERE id=?", a["id"])
-        for k in ("offsite", "offsite_next", "offsite_state"):
+        if s := db.setting(f"share:{a['id']}"):
+            storage.ask("remove", name=s["name"])
+        for k in ("offsite", "offsite_next", "offsite_state", "share"):
             db.x("DELETE FROM settings WHERE k=?", f"{k}:{a['id']}")
 
     def _delete_job(a: dict) -> None:
@@ -717,8 +736,17 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.get("/api/repos")
     def repos(u=View):
         out = []
-        for r in db.q("SELECT id,name,path FROM repos ORDER BY name"):
+        rows = db.q("SELECT id,name,path FROM repos ORDER BY name")
+        shares = {r["id"]: db.setting(f"share:{r['id']}") for r in rows}
+        up = storage.connected() if any(shares.values()) else {}
+        for r in rows:
             r["offsite"] = offsite.status(engine, r["id"])
+            if s := shares[r["id"]]:
+                r["share"] = {**s, "connected": up.get(s["name"], False)}
+                if not r["share"]["connected"]:
+                    engine.close_repo(r["id"])
+                    out.append({**r, "error": f"{s['host']} is not connected. This server tries again every minute."})
+                    continue
             try:
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
                 out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own})
@@ -728,8 +756,66 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.post("/api/repos")
     def add_repo(b: RepoIn, req: Request, u=Admin):
-        path = str(Path(b.path).resolve())
-        if db.one("SELECT 1 FROM repos WHERE path=? OR name=?", path, b.name):
+        if bool(b.path) == bool(b.share):
+            raise HTTPException(400, "Choose either a share or a folder")
+        if db.one("SELECT 1 FROM repos WHERE name=?", b.name):
+            raise EngineError("There is already a repository with that name")
+        if b.create:
+            check_passphrase(b.passphrase)
+        if not b.share:
+            return {"id": _add_repo(b, b.path, req, u)}
+        for r in db.q("SELECT id FROM repos"):
+            s = db.setting(f"share:{r['id']}")
+            if s and all(s[k] == getattr(b.share, k) for k in ("kind", "host", "share", "folder")):
+                raise EngineError("That folder is already added as a repository")
+        name = storage.new_name(b.name)
+        got = storage.ask("connect", name=name, found="empty" if b.create else "repository", **b.share.model_dump())
+        try:
+            rid = _add_repo(b, got["path"], req, u)
+        except Exception:
+            with contextlib.suppress(storage.StorageError):
+                storage.ask("remove", name=name)
+            raise
+        db.set_setting(f"share:{rid}", {"name": name, "id": engine.repo(rid).id, **b.share.model_dump(exclude={"password"})})
+        return {"id": rid}
+
+    @app.post("/api/shares/find")
+    def find_shares(b: ShareTest, req: Request, u=Admin):
+        return {"shares": storage.ask("find", **_share_args(b))["shares"]}
+
+    @app.post("/api/shares/test")
+    def test_share(b: ShareTest, req: Request, u=Admin):
+        r = storage.ask("test", **_share_args(b))
+        return {k: r[k] for k in ("found", "free", "total")}
+
+    def _share_args(b: ShareTest) -> dict:
+        s = db.setting(f"share:{b.repo}") if b.repo else None
+        return {**b.model_dump(exclude={"repo"}), **({"name": s["name"]} if s else {})}
+
+    @app.post("/api/repos/{rid}/share")
+    def change_share(rid: int, b: Share, req: Request, u=Admin):
+        """The same repository at a new address, or with a new password."""
+        s = db.setting(f"share:{rid}")
+        if not s:
+            raise EngineError("That repository is not on a share this server connects")
+        if busy := engine.busy():
+            raise EngineError(f"Wait until this finishes: {', '.join(busy[:3])}")
+        engine.close_repo(rid)
+        storage.ask("connect", name=s["name"], found="repository", id=s["id"], **b.model_dump())
+        db.set_setting(f"share:{rid}", {**s, **b.model_dump(exclude={"password"})})
+        log(req, u, "repository share changed", f"{b.host} {b.share}")
+        return {"ok": True}
+
+    @app.post("/api/repos/{rid}/reconnect")
+    def reconnect_share(rid: int, u=Run):
+        s = db.setting(f"share:{rid}")
+        if s:
+            storage.ask("again", name=s["name"])
+        return {"ok": True}
+
+    def _add_repo(b: RepoIn, where: str, req: Request, u: dict) -> int:
+        path = str(Path(where).resolve())
+        if db.one("SELECT 1 FROM repos WHERE path=?", path):
             raise EngineError("That repository is already added")
         if path == "/" or path.startswith(("/etc", "/usr", "/proc", "/sys", "/dev", "/boot", "/bin", "/lib", "/var/lib/vmbackup")):
             raise EngineError("Choose a folder made for backups")
@@ -746,8 +832,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                        "If that fails on a NAS share, give the share to one account on the NAS.")  # fmt: skip
             raise EngineError(why) from e
         rid = db.x("INSERT INTO repos(name,path,passphrase) VALUES(?,?,?)", b.name, path, db.seal(b.passphrase, f"repo:{path}"))
-        log(req, u, "repository added", path)
-        return {"id": rid}
+        log(req, u, "repository added", f"{path} on {b.share.host} {b.share.share}" if b.share else path)
+        return rid
 
     @app.post("/api/repos/{rid}/delete")
     def del_repo(rid: int, b: Only, req: Request, u=Admin):
