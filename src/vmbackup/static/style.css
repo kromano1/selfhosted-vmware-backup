@@ -112,3 +112,11 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
 .sheet{border-radius:4px}.facts{border-radius:4px}
 @media(max-width:860px){.facts{grid-template-columns:1fr 1fr}.facts>div:nth-child(odd){border-left:0}.facts>div:nth-child(n+3){border-top:1px solid var(--line)}.rail .who{grid-template-columns:auto auto auto}.rail .who .links{grid-column:auto}}
 .axis span{grid-row:1}.facts .state{white-space:normal}
+.rail .find{border:1px solid #ffffff3d;margin-bottom:.7rem}.rail kbd{margin-left:auto;font:inherit;font-size:.8rem;opacity:.75}
+dialog.finder{margin-top:10vh;width:min(42rem,calc(100vw - 2rem));max-height:75vh;overflow:hidden}
+.finder-in{display:flex;flex-direction:column;max-height:75vh;padding:1rem 1rem .5rem}.finder-in input{font-size:1.1rem;min-height:2.9rem;flex:none}.finder-in p{margin:.5rem .2rem;flex:none}
+.found-list{overflow:auto;min-height:0}
+.hit{display:grid;grid-template-columns:auto 1fr auto;gap:.8rem;align-items:center;padding:.5rem .7rem;border-radius:4px;cursor:pointer}.hit[aria-selected=true]{background:var(--soft)}
+.hit>span{min-width:0;overflow-wrap:anywhere}.hit b{display:block;font-weight:650}.hit .small{display:block}.hit .ico{color:var(--act)}
+.here{background:var(--soft);outline:.4rem solid var(--soft);border-radius:2px}
+@media(max-width:860px){.rail .find{margin-bottom:0}.rail kbd{display:none}}
