@@ -25,7 +25,7 @@ jobs:
       agent: ${{ steps.what.outputs.agent }}
     env: {PYTHON: "3.14"}
     steps: &server_steps
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
       - name: Is this a new version?
         id: what
@@ -41,11 +41,11 @@ jobs:
             fi
           fi
           cat "$GITHUB_OUTPUT"
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: "${{ env.PYTHON }}"}
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: stable, cache: false}
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with: {dotnet-version: 10.0.x}
       - name: System packages
         timeout-minutes: 30
@@ -94,7 +94,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false, fetch-depth: 0}
       - name: Install, connect NAS shares, update from the console, and undo a broken update
         run: |
@@ -120,9 +120,9 @@ jobs:
     defaults:
       run: {working-directory: agent}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: stable, cache: false}
       - run: go vet ./...
       - name: Make a small LVM volume
@@ -157,7 +157,7 @@ jobs:
         run: |
           mkdir -p ../out && go build -trimpath -ldflags="-s -w" -o ../out/ .
           cp ../deploy/install-agent.${{ runner.os == 'Windows' && 'ps1' || 'sh' }} ../out/
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: "agent-${{ runner.os }}", path: out, if-no-files-found: error}
   windows-app:
     needs: server
@@ -165,9 +165,9 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
-      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with: {dotnet-version: 10.0.x}
       - name: Build one self-contained file
         run: dotnet publish clients/windows/App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
@@ -178,7 +178,7 @@ jobs:
           Get-Content err.txt
           if ($p.ExitCode) { throw "Self-test ended with $($p.ExitCode)" }
           Get-FileHash out/VMwareBackup.exe
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: windows-app-pictures, path: pictures, if-no-files-found: error}
       - name: Check the PowerShell scripts
         shell: pwsh
@@ -186,7 +186,7 @@ jobs:
           $bad = Get-ChildItem deploy, src/vmbackup/guest -Filter *.ps1 | ForEach-Object {
             $e = $null; [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e); $e }
           if ($bad) { $bad | Format-List; throw 'Syntax errors' }
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: windows-app, path: out/VMwareBackup.exe, if-no-files-found: error}
   publish:
     # A new version on main goes out by itself once everything above has passed. Only the agent may have been left out.
@@ -203,7 +203,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - run: |
           git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
