@@ -8,6 +8,7 @@ The console shows the part for each new version before you install it. One line 
 - The Windows app updates itself from your server, and tells administrators when the server has an update waiting.
 - Only releases signed with a key you trust are installed.
 - The installer turns on `disk.EnableUUID` in vCenter for you, if it is missing. A wrong address or password can be corrected on the spot.
+- Passwords for the console need at least 10 characters. The passphrase that protects backups still needs 14.
 - Ubuntu 26.04 is supported as well as 24.04.
 - Upgrading no longer stops the console while packages are installed, only for the final switch.
 
