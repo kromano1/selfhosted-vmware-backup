@@ -660,13 +660,13 @@ const SET = {
       u.state === "failed" && u.error && h("div.note.bad", { role: "alert" }, h("b", null, `The update to ${u.version} did not work. `), u.error[0].toUpperCase() + u.error.slice(1), " ", u.log?.length > 0 && btn("Show details", () => show("What the installer said", h("pre.log", null, u.log.join("\n"))), "link")),
       u.state === "done" && u.finished > Date.now() / 1000 - 86400 && h("div.note.good", null, `Updated from ${u.previous} to ${u.current} ${ago(u.finished)}.`),
       !u.installed && h("div.note", null, "The updater is not installed on this server. Run deploy/install.sh once more to add it."),
-      u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "This server does not know whose releases to trust yet. On the server, run ", h("code", null, "sudo vmbackup-update trust 'YOUR PUBLIC KEY'"), ". docs/updates.md explains how to make the key."),
+      u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "To let this server install what your GitHub repository publishes, sign in to it over SSH and run this once: ", h("code.cmd", null, "sudo vmbackup-update allow-unsigned"), "Anyone who gets into that GitHub account could then publish code for this server, so protect the account with a passkey. If you sign releases with your own key, docs/updates.md has the other command."),
       u.problem && h("div.note", null, u.problem), (u.refused || []).map((r) => h("div.note.bad", null, `Not offered: ${r}.`)),
-      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "This release is not signed, because signatures are turned off on this server."), lines(a.notes),
+      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "Published by GitHub after every check passed."), lines(a.notes),
         u.busy.length > 0 && h("p.warn", null, `Wait for this first: ${u.busy.join(", ")}`), btn(`Update to ${a.version}`, install, "main"))
         : h("div.sheet.pad", null, h("h2", null, `Version ${u.current}`), h("p", null, u.checked && !u.problem && u.ready ? "This is the newest version." : "No newer version is known.")),
       h("p.row", null, btn("Check now", async () => { try { await post("/api/update/check"); } finally { me = await get("/api/me"); frame(); } }), h("span.quiet.small", null, u.checked ? `Last checked ${ago(u.checked)}. It also checks by itself every day.` : "It checks by itself every day.")),
-      table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Signatures", u.signed ? "Required" : h("span.warn", null, "Off")], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server. Get it from the project's Releases page."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
+      table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Accepts", u.signed ? "Only releases signed with your key" : "Every version your repository publishes"], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server yet. It arrives with the next check, if this version was published on GitHub."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
     ];
   },
   async approvals() { const a = await get("/api/approvals"), act = (x, d) => btn(d === "approve" ? "Approve" : "Reject", async () => { if (await ask({ title: `${d === "approve" ? "Approve" : "Reject"} this request?`, intro: `${x.user} asked to ${x.action}: ${x.title}`, label: d === "approve" ? "Approve" : "Reject", danger: d === "approve", proof: true, submit: (v) => post(`/api/approvals/${x.id}/${d}`, v) })) go("settings"); }); return table(["Request", "Asked by", "When", "Status", ""], a.map((x) => h("tr", null, td(h("b", null, x.action), h("div.small.quiet", null, x.title)), td(x.user), td(when(x.ts)), td(x.status === "waiting" ? "Waiting" : `${x.status} by ${x.decided_by}`), h("td.act", null, x.status === "waiting" && [x.user !== me.name && act(x, "approve"), " ", act(x, "reject")]))), "No requests. When a second administrator is required, deletions wait here."); },
@@ -776,7 +776,7 @@ function findItems(items, text) {
   return items.map((x, i) => [score(x), i, x]).filter((x) => x[0]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map((x) => x[2]);
 }
 function openSearch() {
-  if (!me || $("dialog") || !$("#main")) return;
+  if (!me || $("dialog[open]") || !$("#main")) return;
   let items = null, found = [], at = 0;
   const list = h("div.found-list", { role: "listbox", id: "found", "aria-label": "Results" }), note = h("p.quiet.small", { role: "status" }, "Loading...");
   const move = (n) => { at = Math.max(0, Math.min(found.length - 1, n)); [...list.children].forEach((o, i) => o.setAttribute("aria-selected", String(i === at))); if (found.length) { list.children[at].scrollIntoView({ block: "nearest" }); box.setAttribute("aria-activedescendant", `hit-${at}`); } else box.removeAttribute("aria-activedescendant"); };
@@ -799,7 +799,7 @@ function openSearch() {
 }
 document.addEventListener("keydown", (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-  if (((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") || (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) { if (me && $("#main") && !$("dialog")) { e.preventDefault(); openSearch(); } }
+  if (((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") || (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) { if (me && $("#main") && !$("dialog[open]")) { e.preventDefault(); openSearch(); } }
 });
 
 start().catch((e) => gate(h("div.box", null, h("h1", null, "Cannot reach the server"), h("p", null, e.message))));

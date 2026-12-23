@@ -25,8 +25,6 @@ import sys
 import tarfile
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 ETC = Path("/etc/vmbackup")
@@ -104,7 +102,7 @@ def only_one():
 # ---------------------------------------------------------------------- git
 
 
-def git(*args: str, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess:
+def git(*args: str, check: bool = True, timeout: int = 300, at: Path | None = None) -> subprocess.CompletedProcess:
     ssh = f"ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={ETC}/known-hosts -o ConnectTimeout=20"
     if (ETC / "update-key").exists():
         ssh += f" -o IdentitiesOnly=yes -i {ETC}/update-key"
@@ -118,7 +116,7 @@ def git(*args: str, check: bool = True, timeout: int = 300) -> subprocess.Comple
             "-c", "safe.directory=*", "-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={ETC}/release-signers",
             "-c", "gpg.minTrustLevel=fully"]  # fmt: skip
     try:
-        r = subprocess.run(["git", *safe, "-C", str(WORK / "repo.git"), *args], env=env, capture_output=True, timeout=timeout)
+        r = subprocess.run(["git", *safe, "-C", str(at or WORK / "repo.git"), *args], env=env, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise UpdateError("The repository took too long to answer") from None
     if check and r.returncode:
@@ -218,36 +216,37 @@ def check(status: Status) -> None:
 
 
 def fetch_app() -> None:
-    """Keep a copy of the matching Windows app, so the PCs that use it need no access to GitHub."""
+    """Keep a copy of the matching Windows app, so the PCs that use it need no access to GitHub.
+
+    It comes over git, like the code, because a read-only deploy key reaches nothing else in a private repository.
+    """
     v, home = current(), OPT / "current"
-    m = re.fullmatch(r"(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])([\w.-]+/[\w.-]+?)(?:\.git)?/?", config()["repo"])
-    if not m or (home / APP).exists() or git("rev-parse", "-q", "--verify", f"refs/tags/v{v}", check=False).returncode:
+    if (home / APP).exists() or git("rev-parse", "-q", "--verify", f"refs/tags/v{v}", check=False).returncode:
         return
+    part, box = home / f"{APP}.part", WORK / "app.git"
     try:
         want = inspect(f"v{v}")["app"]
-    except UpdateError:
-        return
-    if not want:
-        return
-    part, sha, size = home / f"{APP}.part", hashlib.sha256(), 0
-    try:
-        url = f"https://github.com/{m[1]}/releases/download/v{v}/{APP}"
-        with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as f:  # nosec B310 (always https)
-            while block := r.read(1 << 20):
-                size += len(block)
-                if size > APP_LIMIT:
-                    raise UpdateError("The Windows app is too large")
-                sha.update(block)
-                f.write(block)
-        if sha.hexdigest() != want:
-            raise UpdateError("The Windows app on GitHub is not the one that was signed")
+        if not want:
+            return
+        shutil.rmtree(box, ignore_errors=True)
+        box.mkdir(mode=0o700)
+        git("init", "-q", "--bare", at=box)
+        ref = "+refs/app/windows:refs/app/windows"
+        git("fetch", "-q", "--depth=1", "--no-tags", "--end-of-options", config()["repo"], ref, at=box, timeout=1200)
+        if int(git("cat-file", "-s", f"refs/app/windows:{APP}", at=box).stdout) > APP_LIMIT:
+            raise UpdateError("The Windows app is too large")
+        data = git("cat-file", "blob", f"refs/app/windows:{APP}", at=box).stdout
+        if hashlib.sha256(data).hexdigest() != want:
+            raise UpdateError(f"the copy on GitHub is not the one that belongs to version {v}")
+        part.write_bytes(data)
         part.chmod(0o644)
         part.replace(home / APP)
         print(f"Windows app {v} is ready", flush=True)
-    except (UpdateError, OSError, urllib.error.URLError) as e:
+    except (UpdateError, OSError) as e:
         print(f"No Windows app: {e}", flush=True)
     finally:
         part.unlink(missing_ok=True)
+        shutil.rmtree(box, ignore_errors=True)
 
 
 def install(status: Status, version: str) -> None:

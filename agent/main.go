@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 // Config is written by "enroll" and readable only by administrators.
 type Config struct {

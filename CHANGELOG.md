@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 0.4.0
+
+- Recovery lists every VM that has a backup, each with a Restore button. It also works while vCenter is away, and says so when a repository cannot be reached.
+- Search everything from any page: VMs, restores, jobs, repositories, settings, users and past runs. Press Ctrl+K or /, or choose Search in the menu.
+- New versions are published by themselves once every check on GitHub has passed. You no longer need a signing key, though you can still use one.
+- The Windows app updates itself from this server, also when the GitHub repository is private.
+
 ## 0.3.0
 
 - Add a repository on a NAS entirely from the console, over NFS or SMB. It finds the shares, tries them out, and reconnects by itself.
