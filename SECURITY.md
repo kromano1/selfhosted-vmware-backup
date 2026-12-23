@@ -8,7 +8,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 |---|---|
 | Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. |
 | Someone alters the repository | Each piece is authenticated and bound to its identity, so changed, swapped or truncated data fails to restore instead of restoring wrongly. |
-| Stolen console password | Two-factor sign-in is required by default. Codes work once. Repeated failures are slowed per account and per address. |
+| Stolen console password | Two-factor sign-in is available to every user, and an administrator can require it for everyone. It is off by default. Codes work once. Repeated failures are slowed per account and per address. |
 | A stolen session | Destructive actions ask for the password and a code again. Sessions end after 30 minutes idle or 12 hours. Cookies are `HttpOnly`, `Secure` and `SameSite=Strict`. |
 | A rogue or tricked administrator | Optional second-person approval for deletions, and for turning that rule off. Immutable restore points. Files deleted here are kept for weeks on the offsite NAS. |
 | Someone impersonates vCenter, ESXi, or this server | Exact certificate pinning everywhere, checked before any password is sent. |
@@ -35,6 +35,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 - [ ] Keep the backup server and its storage off the domain
 - [ ] Set an immutability period on every job, and snapshot the share on the NAS
 - [ ] Turn on the [offsite NAS copy](docs/offsite.md), and take ZFS snapshots there
+- [ ] Turn on two-factor sign-in under Account, at least for administrators
 - [ ] Create a second administrator and turn on approvals
 - [ ] Forward the audit log to syslog
 - [ ] Test a restore every quarter

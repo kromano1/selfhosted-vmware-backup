@@ -100,6 +100,9 @@ class Auth:
         self.db.x("UPDATE users SET mfa=1, recovery=? WHERE id=?", hashes, uid)
         return codes
 
+    def stop_totp(self, uid: int) -> None:
+        self.db.x("UPDATE users SET mfa=0, totp=NULL, totp_last=0, recovery='[]' WHERE id=?", uid)
+
     def _totp(self, uid: int, code: str) -> bool:
         with self.db.lock:
             u = self.db.one("SELECT totp,totp_last FROM users WHERE id=?", uid)
