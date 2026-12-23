@@ -33,7 +33,8 @@ public sealed record Job(int Id, string Name, bool Enabled, double? NextRun, Las
 }
 
 public sealed record RunItem(string Name, string Status, string? Error);
-public sealed record RunStats(long Read, long Stored, long Total, long Done, IReadOnlyList<RunItem> Items);
+public sealed record RunStats(long Read, long Stored, long Total, long Done, IReadOnlyList<RunItem> Items,
+    long? Speed = null, long? Left = null, bool More = false);
 public sealed record LogLine(double Ts, string Level, string Msg);
 
 public sealed record Run(long Id, string Kind, string Title, string Status, double Started, double? Ended, string User, string Error,
@@ -42,6 +43,10 @@ public sealed record Run(long Id, string Kind, string Title, string Status, doub
     public bool Live => Status is "running" or "queued";
     public string State => Text.State(Status);
     public string StartedText => Text.When(Started);
+    /// <summary>How far, how fast and how much longer, once the server can tell.</summary>
+    public string Pace => !Live || Stats.Total <= 100 ? "" : $"{Text.Size(Stats.Done)} of {Text.Size(Stats.Total)}"
+        + (Stats.Speed is { } s ? $", {Text.Size(s)}/s" : "")
+        + (Stats.Left is { } l ? $", {Text.Left(l)}{(Stats.More ? " for what has started so far" : "")}" : "");
     public double Percent => Stats.Total > 0 ? Math.Min(100, 100.0 * Stats.Done / Stats.Total) : 0;
 }
 
@@ -82,6 +87,9 @@ public static class Text
         return a.TotalMinutes < 1 ? "just now" : a.TotalHours < 1 ? $"{a.TotalMinutes:0} min ago"
             : a.TotalDays < 1 ? $"{a.TotalHours:0} h ago" : $"{a.TotalDays:0} days ago";
     }
+
+    public static string Left(long seconds) => seconds < 60 ? "less than a minute left"
+        : string.Create(CultureInfo.CurrentCulture, $"about {(seconds < 5400 ? $"{Math.Round(seconds / 60.0)} min" : $"{seconds / 3600.0:0.0} h")} left");
 
     public static string Size(long n)
     {

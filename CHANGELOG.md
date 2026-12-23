@@ -5,6 +5,7 @@ The console shows the part for each new version before you install it. One line 
 ## 0.3.0
 
 - Add a repository on a NAS entirely from the console, over NFS or SMB. It finds the shares, tries them out, and reconnects by itself.
+- Running backups and restores show their speed and the time left, in the console and in the Windows app.
 - The passphrase of a repository is optional. Without one, anyone who can read the share can read the backups, and the settings are not copied there.
 - The installer turns on `disk.EnableUUID` in vCenter for you, if it is missing. A wrong address or password can be corrected on the spot.
 - The setup page and the installer say where to find the setup code.

@@ -478,6 +478,12 @@ VIEWS.activity = async () => {
     td(r.ended ? took(r.ended - r.started) : ""), td(r.stats.read ? fmt(r.stats.read) : ""), td(r.stats.stored ? fmt(r.stats.stored) : ""))), "Nothing has run yet.")];
 };
 const took = (s) => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+// Speed and time left. Early on, and while a snapshot is made, there is nothing honest to say yet.
+function pace(s) {
+  if (s.speed == null) return "";
+  const m = s.left / 60, left = s.left == null ? "" : s.left < 60 ? "less than a minute left" : `about ${m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`} left`;
+  return [`, ${fmt(s.speed)}/s`, left && `, ${left}`, left && s.more ? " for what has started so far" : ""].join("");
+}
 async function watchRun(id) {
   $("dialog")?.close();
   const body = h("div"), d = show("Activity", body);
@@ -485,7 +491,8 @@ async function watchRun(id) {
     const r = await get(`/api/runs/${id}`), live = ["running", "queued"].includes(r.status), pct = r.stats.total ? Math.min(100, 100 * r.stats.done / r.stats.total) : 0, bar = h("i"); bar.style.width = `${pct}%`;
     $("h2", d).textContent = r.title;
     const log = h("div.log", { tabindex: "0", "aria-label": "Log" }, r.log.map((l) => h("div", null, h("span.quiet", null, new Date(l.ts * 1000).toLocaleTimeString()), h(`span${l.level === "error" ? ".bad" : l.level === "warning" ? ".warn" : ""}`, null, l.msg))));
-    body.replaceChildren(h("p", null, state(r.status), r.error ? `: ${r.error}` : ""), ...(live && r.stats.total ? [h("div.meter", { role: "progressbar", "aria-valuenow": Math.round(pct), "aria-label": "Progress" }, bar), h("p.small.quiet", null, r.stats.total > 100 ? `${fmt(r.stats.done)} of ${fmt(r.stats.total)}` : `${Math.round(pct)}%`)] : []),
+    body.replaceChildren(h("p", null, state(r.status), r.error ? `: ${r.error}` : ""), ...(live && r.stats.total ? [h("div.meter", { role: "progressbar", "aria-valuenow": Math.round(pct), "aria-label": "Progress" }, bar), h("p.small.quiet", null, r.stats.total > 100 ? `${fmt(r.stats.done)} of ${fmt(r.stats.total)}` : `${Math.round(pct)}%`, pace(r.stats))] : []),
+      ...(!live && r.ended && r.stats.done > 1e8 && r.stats.total > 100 ? [h("p.small.quiet", null, `${fmt(r.stats.done)} in ${took(r.ended - r.started)}, ${fmt(r.stats.done / Math.max(1, r.ended - r.started))}/s on average`)] : []),
       ...(r.stats.items?.length ? [table(["", "Result", ""], r.stats.items.map((i) => h("tr", null, td(h("b", null, i.name)), td(state(i.status)), td(i.error || ""))), "")] : []), log,
       h("div.row", null, live && can("run") && btn("Cancel", () => post(`/api/runs/${id}/cancel`), "danger"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")));
     log.scrollTop = log.scrollHeight;

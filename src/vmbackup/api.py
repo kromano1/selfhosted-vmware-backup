@@ -971,7 +971,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if not r:
             raise HTTPException(404, "Run not found")
         if rid in engine.active:
-            r["stats"] = json.dumps(engine.active[rid].stats)
+            r["stats"] = json.dumps({**engine.active[rid].stats, **engine.active[rid].pace()})
         r["stats"] = json.loads(r["stats"])
         r["log"] = db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid DESC LIMIT 1000", rid)[::-1]
         r["download"] = r["kind"] == "files" and r["user"] == u["name"] and (engine.spool / f"{rid}.zip").exists()
