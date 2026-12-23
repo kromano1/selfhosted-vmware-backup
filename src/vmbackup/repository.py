@@ -82,6 +82,11 @@ def _kek(passphrase: str, kdf: dict) -> bytes:
     )
 
 
+def check_passphrase(passphrase: str) -> None:
+    if len(passphrase) < MIN_PASSPHRASE:
+        raise RepositoryError(f"Passphrase must be at least {MIN_PASSPHRASE} characters")
+
+
 def _fsync_dir(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -186,8 +191,7 @@ class Repository:
     @classmethod
     def create(cls, path: str | Path, passphrase: str, cache_dir: Path) -> Repository:
         path = Path(path)
-        if len(passphrase) < MIN_PASSPHRASE:
-            raise RepositoryError(f"Passphrase must be at least {MIN_PASSPHRASE} characters")
+        check_passphrase(passphrase)
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
         if any(p.name != "lost+found" for p in path.iterdir()):
             raise RepositoryError("Repository folder is not empty")

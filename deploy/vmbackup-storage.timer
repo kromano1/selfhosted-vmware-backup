@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the NAS shares of Selfhosted VMware Backup connected
+
+[Timer]
+OnBootSec=5s
+OnActiveSec=5s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

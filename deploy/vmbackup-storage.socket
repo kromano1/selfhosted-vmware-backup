@@ -1,0 +1,13 @@
+[Unit]
+Description=Lets the backup console connect NAS shares
+
+[Socket]
+ListenStream=/run/vmbackup-storage.sock
+SocketUser=root
+SocketGroup=vmbackup
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

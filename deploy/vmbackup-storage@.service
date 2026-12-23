@@ -1,0 +1,17 @@
+[Unit]
+Description=Connect a NAS share for Selfhosted VMware Backup
+CollectMode=inactive-or-failed
+
+# No setting here may give this service its own view of the file system (such as PrivateTmp or ProtectSystem).
+# The shares it mounts would then be invisible to the backup service.
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/vmbackup/storage.py socket
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=5min
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_NET_BIND_SERVICE CAP_KILL
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes

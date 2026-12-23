@@ -18,6 +18,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import check_shares
+
 SRC = Path(sys.argv[1])
 PW = "correct-horse-battery-9"
 TLS = ssl._create_unverified_context()  # the test server's own certificate, on this machine
@@ -124,6 +126,9 @@ pid = subprocess.check_output(["systemctl", "show", "-P", "MainPID", "vmbackup"]
 assert Path(f"/proc/{pid}").stat().st_uid != 0
 knock = "import socket;socket.socket(socket.AF_UNIX).connect('/run/vmbackup-update.sock')"
 assert subprocess.run(["runuser", "-u", "nobody", "--", "python3", "-c", knock], capture_output=True).returncode
+
+print("== repositories on a NAS, from the console alone", flush=True)
+check_shares.main(call, lambda: {"password": PW, "code": code()})
 
 print("== nothing is offered before a key is trusted", flush=True)
 release("900.0.1")

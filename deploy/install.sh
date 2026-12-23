@@ -29,7 +29,7 @@ activate() {
   ln -sfn "$1" "$root/current.new"
   mv -T "$root/current.new" "$root/current"
   install -m 644 "$1"/units/* /etc/systemd/system/
-  install -m 755 "$1/updater.py" "$root/updater.py"
+  install -m 755 "$1"/*.py "$root/"
   systemctl daemon-reload
 }
 
@@ -83,7 +83,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -yq --no-install-recommends open-vm-tools python3-venv python3-guestfs libguestfs-tools \
   qemu-system-x86 qemu-utils linux-image-virtual ntfs-3g xfsprogs btrfs-progs nfs-common \
-  rsync openssh-client git
+  rsync openssh-client git cifs-utils smbclient
 
 say "Keeping this server from touching attached disks"
 # Without these, Linux may start LVM, RAID or multipath on another VM's disk the moment it appears.
@@ -120,8 +120,8 @@ cp -R src pyproject.toml README.md LICENSE "$new/build/"
 "$new/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
 "$new/venv/bin/pip" install -q --no-deps "$new/build"
 rm -rf "$new/build"
-install -m 644 deploy/vmbackup.service deploy/vmbackup-update* "$new/units/"
-install -m 755 deploy/updater.py "$new/updater.py"
+install -m 644 deploy/vmbackup.service deploy/vmbackup-update* deploy/vmbackup-storage* "$new/units/"
+install -m 755 deploy/updater.py deploy/storage.py "$new/"
 echo "$version" >"$new/VERSION"
 
 # Rebuilt only when the packages it is made from have changed.
@@ -137,6 +137,7 @@ fi
 say "Setting up updates"
 install -d -m 755 /etc/vmbackup /var/lib/vmbackup-update
 install -m 644 deploy/known-hosts /etc/vmbackup/known-hosts
+install -d -m 755 /mnt/vmbackup # where the console connects NAS shares
 if [[ -z "${VMBACKUP_UPDATE:-}" ]]; then
   # Look at the checkout as the person who made it, not as root.
   as_owner=(runuser -u "${SUDO_USER:-root}" --)
@@ -187,13 +188,13 @@ fi
 ln -sfn current/venv $root/venv
 install -m 644 /sys/class/dmi/id/product_uuid /etc/vmbackup/proxy-uuid
 activate "$new"
-systemctl enable -q vmbackup vmbackup-update.socket vmbackup-update-check.timer
+systemctl enable -q vmbackup vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.socket vmbackup-storage.timer
 # This returns only once the console answers, or fails.
 systemctl start vmbackup
 sleep 5
 systemctl is-active -q vmbackup
 trap - ERR
-systemctl start vmbackup-update.socket vmbackup-update-check.timer
+systemctl start vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.socket vmbackup-storage.timer
 for old in "$root"/releases/*; do
   [[ "$old" == "$new" || "$old" == "$previous" ]] || rm -rf "$old"
 done

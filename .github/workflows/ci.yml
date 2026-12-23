@@ -68,7 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with: {persist-credentials: false, fetch-depth: 0}
-      - name: Install, update from the console, and undo a broken update
+      - name: Install, connect NAS shares, update from the console, and undo a broken update
         run: |
           sudo chmod 0644 /boot/vmlinuz* || true
           cp -r . "$RUNNER_TEMP/checkout"
@@ -78,6 +78,7 @@ jobs:
         if: failure()
         run: |
           sudo journalctl -u 'vmbackup*' --no-pager | tail -150
+          sudo dmesg | tail -20
           sudo tail -60 /var/lib/vmbackup-update/install.log
   agent:
     strategy:

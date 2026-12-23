@@ -128,11 +128,12 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
     const d = h("dialog", { "aria-label": title }, h("form", {
       onsubmit: async (e) => {
         e.preventDefault(); ok.disabled = true; err.textContent = "";
+        const slow = setTimeout(() => { ok.textContent = "Working..."; }, 600);
         try { let v = f.read(); if (proof) v = takeProof(v); const r = await submit(v); d.close(); done(r ?? true); if (r?.waiting) toast(r.message); }
-        catch (x) { err.textContent = x.message; } finally { ok.disabled = false; }
+        catch (x) { err.textContent = x.message; } finally { clearTimeout(slow); ok.disabled = false; ok.textContent = label; }
       },
-    }, h("header", null, h("h2", null, title), intro && h("p.quiet", null, intro)), h("div.body", null, f.box, extra, err),
-    h("footer", null, h("button", { type: "button", onclick: () => d.close() }, "Cancel"), ok)));
+    }, h("header", null, h("h2", null, title), intro && h("p.quiet", null, intro)), h("div.body", null, f.box, extra),
+    h("footer", null, err, h("button", { type: "button", onclick: () => d.close() }, "Cancel"), ok)));
     d.addEventListener("close", () => { d.remove(); done(null); });
     document.body.append(d); d.showModal();
   });
@@ -527,14 +528,65 @@ async function editAgent(a, repos) {
 VIEWS.repos = async () => {
   const repos = await get("/api/repos");
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
-    repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.offsite.enabled && can("run") && btn("Copy offsite now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), r.offsite.enabled && can("run") && btn("Check offsite copy", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run)), can("admin") && btn(r.offsite.enabled ? "Offsite settings" : "Set up offsite copy", () => offsite(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
-      r.error ? h("p.bad", null, r.error) : [r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is a folder where backups are stored. Mount a share from your NAS on this server, under /mnt, then add a folder on it here."))];
+    repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.share ? `${r.share.host}${r.share.kind === "nfs" ? ":" : "/"}${r.share.share}/${r.share.folder}` : r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.offsite.enabled && can("run") && btn("Copy offsite now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), r.offsite.enabled && can("run") && btn("Check offsite copy", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run)), can("admin") && btn(r.offsite.enabled ? "Offsite settings" : "Set up offsite copy", () => offsite(r)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
+      r.error ? h("p.bad", null, r.error) : [r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
 };
+const NAS_HELP = {
+  nfs: () => [h("p", null, "Share a folder over NFS and let this server's address open it. Then map all users of the share to one account that owns the folder."), h("p", null, "In TrueNAS: Shares, Unix Shares (NFS), Add. Choose the dataset, add this server under Hosts, and under Advanced Options set Mapall User and Mapall Group. Turn on the NFS service.")],
+  smb: () => [h("p", null, "Share a folder and make a user for this server that may write to it. Use a password that opens nothing else."), h("p", null, "In TrueNAS: Credentials, Users, Add a user with SMB access. Then Shares, Windows (SMB) Shares, Add, and give that user full control of the dataset.")],
+};
+// Where a repository is. Nothing is saved here: the last step tries the share out and reports what is in the folder.
+async function shareForm({ title, label, values = {}, repo = null, fixed }) {
+  const on = (k) => (v) => v.kind === k, nas = (v) => v.kind !== "folder";
+  const el = (k) => $(`dialog [id^=f-${k}-]`), out = h("div.found", { role: "status" });
+  const now = () => ({ kind: el("kind").value, host: el("host").value.trim(), user: el("user").value.trim(), password: el("password").value, repo });
+  const find = async () => {
+    out.replaceChildren(h("p.quiet", null, "Looking..."));
+    try {
+      const { shares } = await post("/api/shares/find", now()), box = el("kind").value === "nfs" ? "share" : "smb";
+      out.replaceChildren(h("p", null, shares.length ? "Choose one:" : "That NAS shares nothing with this server yet."), h("div.row", null, shares.map((x) => btn(x, () => { el(box).value = x; el(box).focus(); }))));
+    } catch (e) { out.replaceChildren(h("p.bad", null, e.message)); }
+  };
+  const help = h("div"), kinds = { nfs: "nfs", smb: "smb" };
+  const draw = () => { const k = kinds[el("kind")?.value]; finder.hidden = !k; help.replaceChildren(...(k ? [h("details", null, h("summary", null, "What to set up on the NAS first"), NAS_HELP[k]())] : [])); };
+  const finder = h("p", null, btn("Find shares", find));
+  const job = ask({ title, label, intro: "This server tries the share out before anything is saved.", values, extra: h("div", null, finder, out, help), fields: [
+    { k: "kind", label: "Backups are stored on", type: "select", options: [["nfs", "A NAS, over NFS"], ["smb", "A NAS or Windows server, over SMB"], ...(fixed ? [] : [["folder", "A folder already on this server"]])] },
+    { k: "host", label: "NAS address", ph: "10.20.0.10", show: nas },
+    { k: "user", label: "User on the NAS", ph: "backup", show: on("smb") }, { k: "password", label: "Password", type: "password", auto: "new-password", show: on("smb"), hint: fixed ? "Leave empty to keep the current one." : null },
+    { k: "share", label: "Shared folder", ph: "/mnt/tank/backup-store", show: on("nfs"), hint: "Its full path on the NAS." }, { k: "smb", label: "Share name", ph: "backup-store", show: on("smb") },
+    { k: "folder", label: "Folder inside the share", value: "vmbackup", show: nas, hint: "Made for you if it is not there." },
+    { k: "path", label: "Folder on this server", ph: "/mnt/backup-store/repo", show: on("folder"), hint: "Under /mnt or /srv, on a share or disk that this server already uses." }],
+  submit: async (v) => {
+    if (v.kind === "folder") { if (!v.path) throw new Error("Enter a folder"); return { path: v.path }; }
+    const share = { kind: v.kind, host: v.host, share: v.kind === "nfs" ? v.share : v.smb, folder: v.folder, user: v.kind === "smb" ? v.user : "", password: v.kind === "smb" ? v.password : "" };
+    if (!share.host || !share.share) throw new Error("Enter the NAS address and the share");
+    if (fixed) return fixed(share);
+    const r = await post("/api/shares/test", { ...share, repo });
+    if (r.found === "other") throw new Error(`The folder ${v.folder} on that share already has other files in it. Choose another name for the folder.`);
+    return { share, ...r };
+  } });
+  el("kind").addEventListener("change", () => { out.replaceChildren(); draw(); });
+  draw();
+  return job;
+}
 async function addRepo() {
-  const r = await ask({ title: "Add a repository", label: "Add repository", fields: [{ k: "create", label: "This folder is", type: "select", options: [[true, "Empty: start a new repository"], [false, "Already a repository: open it"]] }, { k: "name", label: "Name" }, { k: "path", label: "Folder on this server", ph: "/mnt/backup-store/repo", hint: "Under /mnt or /srv, on a share from your NAS or a separate disk." },
-    { k: "passphrase", label: "Passphrase", type: "password", auto: "new-password", hint: "At least 14 characters. Store it somewhere safe outside this server. Without it, nobody can ever read these backups." }, { k: "again", label: "Passphrase again", type: "password", auto: "new-password", show: (v) => v.create }],
-  submit: ({ again: a, ...v }) => { if (v.create && a !== v.passphrase) throw new Error("The two passphrases are different"); return post("/api/repos", v); } });
-  if (r) { toast("Repository added"); go("repos"); }
+  const at = await shareForm({ title: "Add a repository: where", label: "Test and continue" });
+  if (!at) return;
+  const found = at.found === "repository", asks = !at.share;
+  const r = await ask({ title: found ? "Open the repository found there" : "Add a repository: protect it", label: found ? "Open repository" : "Add repository",
+    intro: at.share ? `Connected. ${fmt(at.free)} free of ${fmt(at.total)}.${found ? " This folder already holds a repository." : ""}` : null, values: { name: at.share ? at.share.host : "" }, fields: [
+      ...(asks ? [{ k: "create", label: "This folder is", type: "select", options: [[true, "Empty: start a new repository"], [false, "Already a repository: open it"]] }] : []),
+      { k: "name", label: "Name" },
+      { k: "passphrase", label: "Passphrase", type: "password", auto: "new-password", hint: found ? "The one it was made with." : "At least 14 characters. Store it somewhere safe outside this server. Without it, nobody can ever read these backups." },
+      ...(found ? [] : [{ k: "again", label: "Passphrase again", type: "password", auto: "new-password", show: (v) => !asks || v.create }])],
+    submit: ({ again: a, ...v }) => { const create = asks ? v.create : !found; if (create && a !== v.passphrase) throw new Error("The two passphrases are different"); return post("/api/repos", { name: v.name, passphrase: v.passphrase, create, ...(at.share ? { share: at.share } : { path: at.path }) }); } });
+  if (r) { toast(found ? "Repository opened" : "Repository added"); go("repos"); }
+}
+async function editShare(r) {
+  const s = r.share, nfs = s.kind === "nfs";
+  const x = await shareForm({ title: `Where ${r.name} is`, label: "Test and save", repo: r.id, values: { ...s, share: nfs ? s.share : "", smb: nfs ? "" : s.share }, fixed: (v) => post(`/api/repos/${r.id}/share`, v) });
+  if (x) { toast("The share is connected"); go("repos"); }
 }
 async function offsite(r) {
   const o = r.offsite, { public_key } = await get("/api/offsite/key");

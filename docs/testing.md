@@ -9,10 +9,12 @@
 - Offsite copies to a folder and over a real SSH connection: resuming order, held-back deletions, damage repair, a changed host key
 - The guest agent on real Windows shadow copies and real Linux LVM snapshots
 - That every window of the Windows app opens, and that the running program can replace itself
+- On real Ubuntu 24.04 and 26.04 machines, with real NFS and SMB servers: finding, testing, connecting and removing shares through the console, backing up, reading back and cleaning up data on each, and reconnecting by itself
 - On real Ubuntu 24.04 and 26.04 machines: the installer, an update started from the console's API, a broken version being undone with its settings, and the updater refusing unsigned, forged, renamed and older releases
 
 **Not tested anywhere yet**
 - The first release published to GitHub, and the Windows app fetching itself from one
+- A TrueNAS or other NAS product. The NFS and SMB servers in the tests are the ones that come with Ubuntu
 - The vCenter role script and the permission test. They are tested in real PowerShell against stand-ins, and against the simulator
 - Real vCenter and ESXi 7 or 8. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
 - The installer turning on `disk.EnableUUID`, and the restart that applies it. It is tested against the simulator.

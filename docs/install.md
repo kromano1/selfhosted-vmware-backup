@@ -24,7 +24,18 @@ With NFS datastores, keep this VM on the same host as the VMs it backs up where 
 
 ## 2. Storage
 
-Use storage that does not also hold your VMs. For an NFS share, in `/etc/fstab`:
+Use storage that does not also hold your VMs. The console connects to it, so there is nothing to do on this server.
+
+On the NAS, share a folder in one of these ways:
+
+- **NFS:** let this server's address open the share, and map all users to one account that owns the folder. In TrueNAS that is **Mapall User** and **Mapall Group** under the share's advanced options.
+- **SMB:** make a user for this server that may write to the share, with a password that opens nothing else.
+
+Then, after installing, choose **Repositories > Add repository** in the console. **Find shares** lists what the NAS offers. The server tries the share out before it saves anything, and says what to change on the NAS if it cannot write there. It connects again by itself after a restart, and within a minute when a NAS comes back. **NAS settings** changes the address or password later.
+
+### A share or disk you mount yourself
+
+This works too: choose **A folder already on this server**. For an NFS share, in `/etc/fstab`:
 
 ```
 nas.example.lan:/mnt/tank/backup-store  /mnt/backup-store  nfs  vers=4.2,hard,noatime,nosuid,nodev,noexec,_netdev  0 0
