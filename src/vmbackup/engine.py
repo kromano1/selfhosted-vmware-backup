@@ -22,7 +22,7 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import instant, offsite, update, watch
+from . import instant, offsite, report, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -111,6 +111,36 @@ class Run:
             raise Cancelled
 
 
+class Pacer:
+    """Holds all backups together to one speed limit, if there is one now."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self._m = threading.Lock()
+        self._next = self._read = 0.0
+        self._rate = 0.0
+
+    def rate(self, now: float) -> float:
+        """Bytes per second, or 0 for no limit."""
+        s = self.db.setting("speed", {})
+        a, b, h = int(s.get("from", 0)), int(s.get("to", 0)), datetime.fromtimestamp(now).hour
+        inside = a == b or (a <= h < b if a < b else h >= a or h < b)
+        return float(s.get("mb", 0)) * 1e6 if inside else 0.0
+
+    def wait(self, n: int, cancel: threading.Event) -> None:
+        with self._m:
+            t = time.monotonic()
+            if t - self._read > 5:  # a change in Settings, or the hour, takes effect within seconds
+                self._read, self._rate = t, self.rate(time.time())
+            if not self._rate:
+                self._next = 0.0
+                return
+            at = max(self._next, t)
+            self._next = at + n / self._rate
+        if at > t:
+            cancel.wait(at - t)
+
+
 class FilesView:
     """Lets a file-level restore point be browsed with the same calls as a disk image."""
 
@@ -166,6 +196,20 @@ class FilesView:
             for c in e.get("c", []):
                 f.write(self.repo.get(bytes.fromhex(c)))
 
+    def part(self, volume: str, path: str, dest: Path, limit: int, tail: bool = False) -> int:
+        self.used = time.monotonic()
+        e = self.files.get(clean_path(path))
+        if not e or e["k"] != "f":
+            raise GuestFSError("That is not a file")
+        have = b""
+        for c in reversed(e.get("c", [])) if tail else e.get("c", []):
+            block = self.repo.get(bytes.fromhex(c))
+            have = block + have if tail else have + block
+            if len(have) >= limit:
+                break
+        dest.write_bytes(have[-limit:] if tail else have[:limit])
+        return e["s"]
+
     def close(self) -> None:
         self.children.clear()
         self.files.clear()
@@ -193,6 +237,7 @@ class Engine:
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
         self.agents = AgentHub(self)
+        self.pacer = Pacer(db)
 
     # ------------------------------------------------------------------ lookups
 
@@ -318,28 +363,35 @@ class Engine:
         lines = [f"{title}: {status}", error] + [
             f"- {i['name']}: {i['status']} {i.get('error', '')}" for i in run.stats["items"]
         ]
-        text = "\n".join(x for x in lines if x)
         try:
-            if cfg.get("webhook"):
-                url = cfg["webhook"]
-                if not url.startswith(("https://", "http://")):
-                    raise ValueError("Webhook must be an http(s) address")
-                body = json.dumps({"title": title, "status": status, "text": text, "content": text}).encode()
-                req = urllib.request.Request(url, body, {"Content-Type": "application/json"})  # noqa: S310
-                urllib.request.urlopen(req, timeout=15).close()  # noqa: S310 # nosec B310 - scheme checked above
-            if cfg.get("smtp_host") and cfg.get("mail_to"):
-                m = EmailMessage()
-                m["Subject"] = f"[VMware Backup] {title}: {status}".replace("\n", " ")
-                m["From"], m["To"] = cfg.get("mail_from") or cfg["mail_to"], cfg["mail_to"]
-                m.set_content(text)
-                with smtplib.SMTP(cfg["smtp_host"], int(cfg.get("smtp_port", 587)), timeout=20) as s:
-                    if cfg.get("smtp_tls", True):
-                        s.starttls(context=ssl.create_default_context())
-                    if cfg.get("smtp_user"):
-                        s.login(cfg["smtp_user"], self.db.unseal(bytes.fromhex(cfg["smtp_password"]), "smtp"))
-                    s.send_message(m)
+            self.send(f"{title}: {status}", status, "\n".join(x for x in lines if x))
         except Exception as e:  # noqa: BLE001 - a broken mail server must not fail a backup
             run.log(f"Notification failed: {e}", "warning")
+
+    def send(self, title: str, status: str, text: str) -> list[str]:
+        """Send a message to the webhook and by email, whichever is set up. Returns where it went."""
+        cfg, sent = self.db.setting("notify", {}), []
+        if url := cfg.get("webhook"):
+            if not url.startswith(("https://", "http://")):
+                raise ValueError("Webhook must be an http(s) address")
+            # "text" is what Slack and Teams read, "content" is Discord's, which takes 2000 characters
+            body = json.dumps({"title": title, "status": status, "text": text, "content": f"{title}\n{text}"[:1990]}).encode()
+            req = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "VMware-Backup"})  # noqa: S310
+            urllib.request.urlopen(req, timeout=15).close()  # noqa: S310 # nosec B310 - scheme checked above
+            sent.append("the webhook")
+        if cfg.get("smtp_host") and cfg.get("mail_to"):
+            m = EmailMessage()
+            m["Subject"] = f"[VMware Backup] {title}".replace("\n", " ")
+            m["From"], m["To"] = cfg.get("mail_from") or cfg["mail_to"], cfg["mail_to"]
+            m.set_content(text)
+            with smtplib.SMTP(cfg["smtp_host"], int(cfg.get("smtp_port", 587)), timeout=20) as s:
+                if cfg.get("smtp_tls", True):
+                    s.starttls(context=ssl.create_default_context())
+                if cfg.get("smtp_user"):
+                    s.login(cfg["smtp_user"], self.db.unseal(bytes.fromhex(cfg["smtp_password"]), "smtp"))
+                s.send_message(m)
+            sent.append(cfg["mail_to"])
+        return sent
 
     def external_run(self, kind: str, title: str, user: str) -> Run:
         """A run whose work happens elsewhere, such as in the guest agent."""
@@ -420,12 +472,19 @@ class Engine:
 
     # ------------------------------------------------------------------ backup
 
-    def run_job(self, jid: int, user: str) -> int:
+    def run_job(self, jid: int, user: str, only: str | None = None) -> int:
+        """Start a job, or with ``only`` just one of its VMs."""
         j = self.db.one("SELECT * FROM jobs WHERE id=?", jid)
         if not j:
             raise EngineError("Job not found")
         spec = json.loads(j["spec"])
-        return self.start("backup", j["name"], user, lambda run: self._job(run, jid, j["name"], spec), jid)
+        title = j["name"]
+        if only:
+            vm = next((v for v in self.select_vms(spec) if v.instance_uuid == only), None)
+            if not vm:
+                raise EngineError(f"{j['name']} does not back up this VM")
+            title = f"{vm.name} ({j['name']})"
+        return self.start("backup", title, user, lambda run: self._job(run, jid, j["name"], spec, only), jid)
 
     def select_vms(self, spec: dict) -> list:
         vms = self.vcenter(spec["vcenter"]).list_vms()
@@ -443,13 +502,13 @@ class Engine:
             out = [v for v in vms if v.instance_uuid in chosen]
         return [v for v in out if v.moref != proxy._moId]
 
-    def _job(self, run: Run, jid: int, name: str, spec: dict) -> None:
+    def _job(self, run: Run, jid: int, name: str, spec: dict, only: str | None = None) -> None:
         repo = self.repo(spec["repo"])
         run.repo = spec["repo"]
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
-        vms = self.select_vms(spec)
-        if spec.get("select", "list") == "list":
+        vms = [v for v in self.select_vms(spec) if only in (None, v.instance_uuid)]
+        if spec.get("select", "list") == "list" and not only:
             for u in set(spec["vms"]) - {v.instance_uuid for v in vms}:
                 nm = spec.get("names", {}).get(u, u)
                 run.stats["items"].append({"name": nm, "status": "failed", "error": "VM not found in vCenter"})
@@ -494,6 +553,19 @@ class Engine:
 
         with ThreadPoolExecutor(max_workers=max(1, min(4, int(spec.get("parallel", 1))))) as ex:
             list(ex.map(one, vms))
+            for n in range(1, int(spec.get("retries", 0)) + 1):
+                bad = {i["name"] for i in run.stats["items"] if i["status"] == "failed"}
+                again = [v for v in vms if v.name in bad]
+                if not again or run.cancel.is_set():
+                    break
+                minutes = int(spec.get("retry_minutes", 10))
+                run.log(f"Trying again in {minutes} min ({n} of {spec['retries']}): {', '.join(v.name for v in again)}", "warning")
+                if run.cancel.wait(minutes * 60):
+                    break
+                names = {v.name for v in again}
+                run.stats["items"][:] = [i for i in run.stats["items"] if i["name"] not in names]
+                run.pending = {v.moref: 1 for v in again}
+                list(ex.map(one, again))
         run.check()
         if spec.get("boot_test") and spec.get("type", "image") == "image":
             for i in [i for i in run.stats["items"] if i.get("point")]:
@@ -673,7 +745,7 @@ class Engine:
             run.bump(total=len(todo) * BLOCK_SIZE)
             if len(todo):
                 with self.attached(vid, proxy, d.file, d.uuid, d.capacity, False) as dev:
-                    copy_blocks(run, dev, m, todo, sess, int(spec.get("workers", 4)))
+                    copy_blocks(run, dev, m, todo, sess, int(spec.get("workers", 4)), self.pacer.wait)
             point["disks"].append(
                 {
                     "key": d.key, "label": d.label, "capacity": d.capacity, "uuid": d.uuid, "thin": d.thin,
@@ -743,6 +815,8 @@ class Engine:
             return
         repo = self.repo(rid)
         pts = [p for p in self.points(rid) if p["vm_key"] == vm_key and p.get("job") == jid]
+        kept = self.db.setting("kept", {})
+        pts = [p for p in pts if f"{rid}/{vm_key}/{p['id']}" not in kept]  # these neither expire nor use up a place
         keep = keep_points(pts, policy)
         for p in pts:
             if p["id"] not in keep and p.get("immutable_until", 0) <= time.time():
@@ -1066,6 +1140,7 @@ class Engine:
         self._reap_browsers()
         self.agents.reap()
         offsite.tick(self, now)
+        report.tick(self, now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)
@@ -1126,9 +1201,12 @@ def _parallel(items: Iterable[int], fn: Callable[[int], None], workers: int, run
             f.result()
 
 
-def copy_blocks(run: Run, dev: BlockDevice, m: BlockMap, todo: Iterable[int], sess: Session, workers: int) -> None:
+def copy_blocks(run: Run, dev: BlockDevice, m: BlockMap, todo: Iterable[int], sess: Session, workers: int,
+                slow: Callable[[int, threading.Event], None] | None = None) -> None:  # fmt: skip
     def one(i: int) -> None:
         n = m.size_of(i)
+        if slow:
+            slow(n, run.cancel)
         data = dev.pread(n, i * BLOCK_SIZE)
         m[i] = HOLE if data == (ZERO if n == BLOCK_SIZE else bytes(n)) else sess.add(data)
         dev.drop_cache(i * BLOCK_SIZE, n)

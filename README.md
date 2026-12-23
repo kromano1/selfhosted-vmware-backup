@@ -17,7 +17,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 
 ![The console: every VM's restore points over the last 30 days](docs/images/console.png)
 
-> **Status: early, not yet proven on real ESXi hosts.** The engine is tested end to end against a simulated vCenter. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
+> **Try a restore before you rely on it.** Backups have run on a real vSphere 8. Restores are tested end to end against a simulated vCenter, but not yet confirmed on real ESXi hosts. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
 
 ## What it does
 
@@ -31,6 +31,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 **Restore**
 - Start a VM straight from a backup, then move it to real storage while it runs
 - A whole VM as a new one, or roll the original back by writing only what differs
+- Look inside a backup and view files without downloading them
 - One disk, or files and folders, downloaded or copied into a running VM through VMware Tools
 - A SQL Server database or table, or an Exchange mailbox or folder *(experimental)*
 - Everything, from the repository alone, if the backup server is gone: [disaster recovery](docs/disaster-recovery.md)
@@ -43,8 +44,10 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - Standby replicas, ready to power on
 
 **Control**
-- Web console, native Windows app and an HTTPS API
-- [Updates from the console](docs/updates.md), from signed releases only, undone automatically if the new version does not start
+- Web console with search across everything, native Windows app and an HTTPS API
+- Automatic retries, a speed limit for working hours, and restore points you can keep for good
+- Email or webhook notices, a daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
+- [Updates from the console](docs/updates.md), published only after every check passes, undone automatically if the new version does not start
 - Optional two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
 
 | Restore points for one VM | Choosing how to restore |

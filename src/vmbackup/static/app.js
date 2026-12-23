@@ -22,6 +22,7 @@ const PATHS = {
   vms: "M4 5h16v10H4zM9 19h6M12 15v4", jobs: "M12 7v5l3.5 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z", activity: "M3 12h4l3-8 4 16 3-8h4", live: "M4 12a8 8 0 1 1 2.5 5.8M4 20v-4.5h4.5M10 9l5 3-5 3z",
   agents: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4", repos: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", files: "M4 5h6l2 3h8v11H4z", play: "M7 4l12 8-12 8z", copy: "M8 8h12v12H8zM16 8V4H4v12h4", back: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3", disk: "M4 14h16v6H4zM6 14l2-9h8l2 9M16.5 17h.01",
+  search: "M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13zM15.3 15.3L20 20", user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c.8-3.700 3.800-5.500 7.500-5.500s6.700 1.800 7.500 5.500",
   check: "M5 12.5l4.5 4.5L19 7.5", warn: "M12 4L2.5 20h19zM12 10v5M12 17.5v.01", cross: "M6 6l12 12M18 6L6 18", lock: "M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3", shield: "M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
 };
 const icon = (n, cls = "") => svg("svg", { viewBox: "0 0 24 24", class: `ico ${cls}`, "aria-hidden": "true" }, svg("path", { d: PATHS[n] }));
@@ -120,7 +121,7 @@ const PROOF = () => [
 ];
 const takeProof = (v) => { const proof = { password: v.p_pw, code: v.p_code || "" }; delete v.p_pw; delete v.p_code; return { ...v, proof }; };
 
-function ask({ title, intro, fields = [], values, label = "Save", danger, proof, submit, extra }) {
+function ask({ title, intro, fields = [], values, label = "Save", danger, proof, submit, extra, focus }) {
   return new Promise((done) => {
     const f = form([...fields, ...(proof ? PROOF() : [])], values);
     const err = h("p.bad", { role: "alert" });
@@ -136,6 +137,7 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
     h("footer", null, err, h("button", { type: "button", onclick: () => d.close() }, "Cancel"), ok)));
     d.addEventListener("close", () => { d.remove(); done(null); });
     document.body.append(d); d.showModal();
+    const at = f.inputs[focus]?.el; if (at) { at.focus(); at.closest(".f,.chk").classList.add("here"); at.scrollIntoView({ block: "center" }); }
   });
 }
 function show(title, ...kids) {
@@ -189,6 +191,7 @@ function codes(list) {
 const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["settings", "Settings", "admin"]];
 function frame() {
   $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, h("img", { src: "/static/icon.svg", alt: "", width: 30, height: 30 }), h("span", null, "VMware Backup")),
+    h("button.find", { type: "button", onclick: openSearch, "aria-keyshortcuts": "Control+K /" }, icon("search"), "Search", h("kbd", null, "Ctrl K")),
     PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => { if (id === "settings" && me.update) tab = "updates"; go(id); } }, icon(id), label, id === "settings" && me.update && h("span.new", { title: `Version ${me.update} is available` }, "Update"))),
     h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), h("span.links", null, btn("Account", () => go("account"), "link"), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link")))), h("main", { id: "main", tabindex: "-1" })));
   for (const b of document.querySelectorAll(".who .link")) b.style.color = "inherit";
@@ -290,34 +293,42 @@ VIEWS.point = async (key, vm) => {
   const mine = jobs.filter((j) => j.enabled && (j.select === "all" ? !j.vms.includes(key) : j.vms.includes(key))), next = mine.map((j) => j.next_run).filter(Boolean).sort()[0];
   const stored = pts.reduce((a, p) => a + (p.stored || 0), 0), locked = pts.filter((p) => p.immutable_until > Date.now() / 1000).length;
   const name = vm?.name || pts[0]?.vm_name || "Virtual machine";
-  const ref = (p) => ({ repo: p.repo, vm_key: p.vm_key, point: p.id });
   return [h("p", null, btn("All virtual machines", () => go("vms"), "link")),
-    top(name, [vm && [vm.guest, vm.disks && plural(vm.disks, "disk"), vm.vcenter_name].filter(Boolean).join(", "), pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet"].filter(Boolean).join(". ")),
+    top(name, [vm && [vm.guest, vm.disks && plural(vm.disks, "disk"), vm.vcenter_name].filter(Boolean).join(", "), pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet"].filter(Boolean).join(". "), vm && !vm.excluded && can("run") && btn("Back up now", () => backupNow(vm), pts.length ? "" : "main")),
     h("dl.facts", null, fact("Newest backup", pts.length ? ago(pts[0].created) : "Never", pts.length && CONSISTENT[pts[0].consistency]), fact("Next backup", next ? when(next) : "None scheduled", mine.map((j) => j.name).join(", ") || "Not in any job"),
       fact("Space added", fmt(stored), "New data across all restore points"), fact("Locked against deletion", locked ? `${locked} of ${pts.length}` : "None", locked ? "Nobody can delete these yet" : "Set a lock period in the job")),
     pts.length > 0 && h("div.sheet.pad", null, h("h2", null, "Last 30 days"), h("div.big", null, volume(pts).el, strip(pts), axis())),
     table(["Taken", "Kind", "Contents", "New data", "Stored in", ""], pts.map((p) => h("tr", null,
-      td(h("b", null, p.kind === "damaged" ? p.id : when(p.created)), p.immutable_until > Date.now() / 1000 && h("div.small.quiet", null, icon("lock"), `Locked until ${new Date(p.immutable_until * 1000).toLocaleDateString()}`)),
+      td(h("b", null, p.kind === "damaged" ? p.id : when(p.created)), p.immutable_until > Date.now() / 1000 && h("div.small.quiet", null, icon("lock"), `Locked until ${new Date(p.immutable_until * 1000).toLocaleDateString()}`), p.kept != null && h("div.small", null, icon("check"), p.kept ? `Kept: ${p.kept}` : "Kept until you let it go")),
       td(p.kind === "damaged" ? h("span.bad", null, p.error) : [CONSISTENT[p.consistency], h("div.small.quiet", null, p.incremental ? "Changed blocks only" : "Everything read")]),
       td(p.kind === "files" ? `${plural(p.files, "file")}, ${fmt(p.size)}` : `${plural(p.disks.length, p.kind === "volumes" ? "volume" : "disk")}, ${fmt(p.disks.reduce((a, d) => a + d.capacity, 0))}`),
       td(fmt(p.stored)), td(p.repo_name),
-      h("td.act", null, can("restore") && p.kind !== "damaged" && btn("Restore", () => restoreMenu(p, ref(p), vm), "main"), " ", can("run") && btn("More", () => moreMenu(p, ref(p)))))),
+      h("td.act", null, can("restore") && p.kind !== "damaged" && btn("Restore", () => restoreMenu(p, pointRef(p), vm), "main"), " ", can("run") && btn("More", () => moreMenu(p, pointRef(p), vm))))),
     "Run a job that includes this VM to create its first restore point.")];
 };
+async function backupNow(vm) {
+  const jobs = (await get("/api/jobs")).filter((j) => j.vcenter === vm.vcenter && (j.select === "all" ? !j.vms.includes(vm.key) : j.select === "tag" ? vm.covered : j.vms.includes(vm.key)));
+  if (!jobs.length) throw new Error(`${vm.name} is not in any job yet. Add it to one under Jobs, then it can be backed up at any time.`);
+  const id = jobs.length === 1 ? jobs[0].id : (await ask({ title: `Back up ${vm.name} now`, intro: "It is in more than one job. The job decides where the backup goes and how long it is kept.", label: "Back up now", fields: [{ k: "id", label: "Job", type: "select", options: jobs.map((j) => [j.id, j.name]) }], submit: async (x) => x }))?.id;
+  if (id) watchRun((await post(`/api/jobs/${id}/run?vm=${encodeURIComponent(vm.key)}`)).run);
+}
+const pointRef = (p) => ({ repo: p.repo, vm_key: p.vm_key, point: p.id });
 const choice = (label, text, fn, ic = "check") => h("button.choice", { type: "button", onclick: async () => { $("dialog")?.close(); try { await fn(); } catch (e) { toast(e.message); } } }, icon(ic), h("span", null, h("b", null, label), h("span.quiet.small", null, text)));
 function restoreMenu(p, ref, vm) {
   const image = p.kind === "image";
   show(`Restore ${p.vm_name} from ${when(p.created)}`,
-    choice("Files and folders", "Open the backup and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref), "files"),
+    choice("Files and folders", "Look inside the backup, view files and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref), "files"),
     image && [choice("Start it now from the backup", "Runs the VM within a minute or so, straight from the repository. Move it to real storage later.", () => instantVM(p, ref, vm), "play"),
       choice("Restore as a new VM", "Makes a full copy and leaves the original alone.", () => newVM(p, ref, vm), "copy"),
       vm && choice("Roll this VM back", "Replaces the current disks. Everything changed since then is lost.", () => rollBack(p, ref, vm), "back"),
       choice("One disk", "Adds a disk from the backup to a VM you choose.", () => oneDisk(p, ref, vm), "disk")],
     p.kind === "volumes" && h("p", null, "To write a whole volume back, run this on the machine: ", h("code", null, `vmbackup-agent restore -point ${p.id} -volume 0 -target D:`)));
 }
-function moreMenu(p, ref) {
+function moreMenu(p, ref, vm) {
   show(`${p.vm_name}, ${when(p.created)}`, h("p.small.quiet", null, "Restore point ", h("code", null, p.id)),
     p.kind !== "damaged" && choice("Check every block", "Reads and decrypts the whole restore point to prove it is intact.", async () => { const r = await post("/api/points/verify", ref); watchRun(r.run); }, "shield"),
+    p.kind !== "damaged" && (p.kept != null ? choice("Let it expire", "The job's rules decide again when it goes.", async () => { await post("/api/points/keep", { ...ref, keep: false }); toast("It expires with the others again"); go("point", p.vm_key, vm); })
+      : choice("Keep this one", "It stays until you let it go, whatever the job's rules say. Good before an upgrade.", async () => { if (await ask({ title: "Keep this restore point?", label: "Keep it", fields: [{ k: "note", label: "Note", ph: "Before the upgrade to version 9" }], submit: (v) => post("/api/points/keep", { ...ref, keep: true, note: v.note }) })) { toast("Kept"); go("point", p.vm_key, vm); } }, "lock")),
     can("admin") && choice("Delete this restore point", "Other restore points keep working.", async () => { await ask({ title: "Delete this restore point?", intro: `${p.vm_name} from ${when(p.created)} cannot be brought back.`, label: "Delete restore point", danger: true, proof: true, submit: (v) => post("/api/points/delete", { ...ref, ...v }) }); go("vms"); }, "trash"));
 }
 async function places(vm) {
@@ -382,14 +393,37 @@ async function openFiles(p, ref) {
   const draw = async () => {
     const rows = await get(`/api/browse/${id}/ls?volume=${encodeURIComponent(vol)}&path=${encodeURIComponent(path)}`);
     const parts = path.split("/").filter(Boolean), open = (x) => { path = x; draw().catch((e) => toast(e.message)); };
+    const files = h("tbody", null, rows.map((e) => {
+      const full = (path === "/" ? "" : path) + "/" + e.p, at = `volume=${encodeURIComponent(vol)}&path=${encodeURIComponent(full)}`;
+      return h("tr", { "data-n": e.p.toLowerCase() }, td(h("input", { type: "checkbox", "aria-label": `Choose ${e.p}`, checked: picked.has(full), onchange: (x) => { x.target.checked ? picked.add(full) : picked.delete(full); count(); } })),
+        td(e.k === "d" ? btn(e.p + "/", async () => open(full), "link") : e.k === "o" ? e.p : btn(e.p, () => viewFile(id, at, e), "link")), td(e.t ? h("span.small.quiet", null, new Date(e.t / 1e6).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })) : ""), td(e.k === "f" ? h("span.small.quiet", null, e.s < 1000 ? `${e.s} B` : fmt(e.s)) : ""),
+        h("td.act", null, e.k === "f" && h("a", { href: `/api/browse/${id}/file?${at}`, download: e.p, "aria-label": `Download ${e.p}` }, "Download")));
+    }));
     body.replaceChildren(
       s.volumes.length > 1 && h("div.f", null, h("select", { "aria-label": "Volume", onchange: (e) => { vol = s.volumes[e.target.selectedIndex].id; path = "/"; picked.clear(); open("/"); } }, s.volumes.map((v) => h("option", { selected: v.id === vol }, label(v))))) || "",
       h("div.row.crumbs", null, btn("Top", async () => open("/"), "link"), parts.map((x, i) => ["/", btn(x, async () => open("/" + parts.slice(0, i + 1).join("/")), "link")])),
-      h("div.list", null, rows.length ? rows.map((e) => { const full = (path === "/" ? "" : path) + "/" + e.p; return h("div.chk", null, h("input", { type: "checkbox", "aria-label": `Choose ${e.p}`, checked: picked.has(full), onchange: (x) => { x.target.checked ? picked.add(full) : picked.delete(full); count(); } }),
-        e.k === "d" ? btn(e.p + "/", async () => open(full), "link") : h("span", null, e.p, h("span.quiet.small", null, `  ${fmt(e.s)}`))); }) : h("p.quiet", null, "This folder is empty")), sel, acts); count();
+      rows.length > 12 && h("input", { type: "search", placeholder: "Find in this folder", "aria-label": "Find in this folder", oninput: (e) => { for (const r of files.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } }) || "",
+      rows.length ? h("div.files", null, h("table", null, h("thead", null, h("tr", null, h("th"), ["Name", "Changed", "Size", ""].map((x) => h("th", { scope: "col" }, x)))), files)) : h("p.quiet", null, "This folder is empty"), sel, acts); count();
   };
   const sel = h("p.quiet.small"), count = () => { sel.textContent = picked.size ? `${plural(picked.size, "item")} chosen` : "Nothing chosen yet"; };
   await draw();
+}
+// Shows a file from a backup. What is in it is untrusted: text is placed as text, and only plain picture formats are shown.
+async function viewFile(id, at, e) {
+  const body = h("div", null, h("p", null, "Reading the file...")), d = show(e.p, body);
+  d.classList.add("wide");
+  $("footer", d).prepend(h("a.button", { href: `/api/browse/${id}/file?${at}`, download: e.p }, "Download"));
+  const load = async (tail) => {
+    const v = await get(`/api/browse/${id}/view?${at}${tail ? "&tail=true" : ""}`), size = v.size < 1000 ? `${v.size} bytes` : fmt(v.size);
+    if (v.kind === "image") { const img = h("img.preview", { src: `/api/browse/${id}/image?${at}`, alt: e.p, onerror: () => body.replaceChildren(h("p.bad", null, "This picture is damaged or cannot be shown here. Download it instead.")) }); body.replaceChildren(h("p.quiet.small", null, size), img); return; }
+    if (v.kind === "large-image") { body.replaceChildren(h("p", null, `This picture is ${size}, too large to show here. Download it instead.`)); return; }
+    if (!v.size) { body.replaceChildren(h("p", null, "This file is empty.")); return; }
+    const part = v.shown < v.size, text = h("pre.log.view", { tabindex: "0", "aria-label": `Contents of ${e.p}` }, v.text);
+    body.replaceChildren(h("div.row", null, h("p.quiet.small", null, v.kind === "binary" ? `Not a text file (${size}). ${part ? "The first part of its" : "Its"} raw contents:` : part ? `The ${v.tail ? "last" : "first"} ${fmt(v.shown)} of ${size}.` : size),
+      v.kind === "text" && part && btn(v.tail ? "Show the start" : "Show the end", () => load(!v.tail), "link")), text);
+    if (v.tail) text.scrollTop = text.scrollHeight;
+  };
+  try { await load(false); } catch (x) { body.replaceChildren(h("p.bad", null, x.message)); }
 }
 async function guestTarget() {
   const [vms, creds] = await Promise.all([get("/api/vms"), get("/api/creds")]);
@@ -456,6 +490,7 @@ async function editJob(j) {
     { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type },
     { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_days", label: "Days", type: "many", options: DAYS.map((d, i) => [i, d]), value: s.days, hint: "Leave all unticked for every day.", show: (v) => v.s_type === "daily" },
     { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" },
+    { k: "retries", label: "If a VM fails, try again this many times", type: "number", min: 0, max: 5, value: j ? 0 : 2 }, { k: "retry_minutes", label: "Minutes before trying again", type: "number", min: 1, max: 120, value: 10, show: (v) => v.retries > 0 },
     { k: "g4", group: "Where, and for how long" },
     { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." },
     { k: "r_last", label: "Newest restore points to keep", type: "number", min: 1, value: r.last }, { k: "r_daily", label: "Daily, for this many days", type: "number", min: 0, value: r.daily }, { k: "r_weekly", label: "Weekly, for this many weeks", type: "number", min: 0, value: r.weekly }, { k: "r_monthly", label: "Monthly, for this many months", type: "number", min: 0, value: r.monthly }, { k: "r_yearly", label: "Yearly, for this many years", type: "number", min: 0, value: r.yearly },
@@ -465,7 +500,7 @@ async function editJob(j) {
     { k: "bt", label: "Boot each backup to prove it works", type: "check", hint: "Starts it with no network, waits for VMware Tools, then removes it.", show: img }, { k: "bt_host", label: "Test on host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.bt }, { k: "bt_min", label: "Minutes to wait", type: "number", min: 1, value: 10, show: (v) => img(v) && v.bt },
     { k: "rp", label: "Keep a powered-off replica ready", type: "check", show: img }, { k: "rp_host", label: "Replica host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.rp }, { k: "rp_ds", label: "Replica datastore", type: "select", options: opt(t.datastores), show: (v) => img(v) && v.rp }, { k: "rp_net", label: "Replica network", type: "select", options: [[null, "None"], ...opt(t.networks)], show: (v) => img(v) && v.rp }],
   submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => v.vms.includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
-    guest: { mode: v.g_mode, vss: v.g_vss, creds: v.g_creds, pre: v.g_creds ? v.g_pre : "", post: v.g_creds ? v.g_post : "" }, retention: { last: v.r_last, daily: v.r_daily, weekly: v.r_weekly, monthly: v.r_monthly, yearly: v.r_yearly }, schedule: { type: v.s_type, time: v.s_time || "01:00", days: v.s_days.sort(), hours: v.s_hours || 24 }, immutable_days: v.immutable_days, full_every_days: v.full_every_days, parallel: j?.parallel || 1, workers: j?.workers || 4,
+    guest: { mode: v.g_mode, vss: v.g_vss, creds: v.g_creds, pre: v.g_creds ? v.g_pre : "", post: v.g_creds ? v.g_post : "" }, retention: { last: v.r_last, daily: v.r_daily, weekly: v.r_weekly, monthly: v.r_monthly, yearly: v.r_yearly }, schedule: { type: v.s_type, time: v.s_time || "01:00", days: v.s_days.sort(), hours: v.s_hours || 24 }, immutable_days: v.immutable_days, full_every_days: v.full_every_days, retries: v.retries, retry_minutes: v.retry_minutes || 10, parallel: j?.parallel || 1, workers: j?.workers || 4,
     boot_test: v.bt && img(v) ? { host: v.bt_host, minutes: v.bt_min } : null, replica: v.rp && img(v) ? { host: v.rp_host, datastore: v.rp_ds, network: v.rp_net } : null }; return j ? api("PUT", `/api/jobs/${j.id}`, body) : post("/api/jobs", body); } });
   if (res) { toast(j ? "Job saved" : "Job created"); go("jobs"); }
 }
@@ -504,9 +539,22 @@ async function watchRun(id) {
 
 // ---------------------------------------------------------------- recovery: running from backup, and replicas
 VIEWS.live = async () => {
-  const [run, reps] = await Promise.all([get("/api/instant"), get("/api/replicas")]);
-  if (run.length) again(8000);
-  return [top("Recovery", "VMs running straight from a backup, and standby replicas."), h("h2", null, "Running from a backup"), h("p.quiet", null, "To start one, open a VM and choose Restore."),
+  // Without vCenter you can still get files out, so its list of VMs may be missing here.
+  const [run, reps, points, vms, repos, runs] = await Promise.all([get("/api/instant"), get("/api/replicas"), get("/api/points"), get("/api/vms").catch(() => null), get("/api/repos"), get("/api/runs?limit=60")]);
+  if (run.length || runs.some((r) => ["running", "queued"].includes(r.status))) again(8000);
+  const away = repos.filter((r) => r.error), latest = runs.find((r) => r.kind === "backup");
+  const rows = [...Map.groupBy(points, (p) => p.vm_key)].map(([key, pts]) => { const vm = vms?.find((v) => v.key === key) || null; return { key, pts, vm, name: vm?.name || pts[0].vm_name, good: pts.find((p) => p.kind !== "damaged") }; }).sort((a, b) => a.name.localeCompare(b.name));
+  const body = h("tbody", null, rows.map((r) => h("tr.pick", { tabindex: "0", "data-n": r.name.toLowerCase(), onclick: () => go("point", r.key, r.vm), onkeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && go("point", r.key, r.vm) },
+    td(h("b", null, r.name), h("div.small.quiet", null, r.key.startsWith("agent-") ? "Guest agent" : !vms ? "" : r.vm ? r.vm.guest : "No longer in vCenter")), td(when(r.pts[0].created), h("div.small.quiet", null, CONSISTENT[r.pts[0].consistency])), td(plural(r.pts.length, "restore point")), td([...new Set(r.pts.map((p) => p.repo_name))].join(", ")),
+    h("td.act", null, can("restore") && r.good && [btn("Restore", () => restoreMenu(r.good, pointRef(r.good), r.vm), "main"), " ", btn("Files", () => openFiles(r.good, pointRef(r.good)))], " ", btn("Choose a date", () => go("point", r.key, r.vm))))));
+  const why = latest?.status === "running" || latest?.status === "queued" ? ["The first backup is still running. Its VMs appear here when it finishes. ", btn("Show progress", async () => watchRun(latest.id), "link")]
+    : latest?.status === "failed" || latest?.status === "cancelled" ? ["No backup has finished yet, so there is nothing to restore. ", btn(`Why ${latest.title} ${latest.status === "failed" ? "failed" : "stopped"}`, async () => watchRun(latest.id), "link")] : ["No backups yet. Run a job to create the first ones. ", btn("Go to Jobs", () => go("jobs"), "link")];
+  return [top("Recovery", "Get back a VM, a disk or a single file.", rows.length > 8 && h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
+    away.length > 0 && h("div.note.bad", null, h("b", null, "This list may be incomplete. "), away.map((r) => `${r.name}: ${r.error}`).join(" ")),
+    !vms && h("div.note", null, "vCenter does not answer. You can still take files out of a backup. Restoring a whole VM needs a vCenter."),
+    h("h2", null, "Restore from a backup"), h("p.quiet", null, "Files opens the newest backup to look inside. Restore uses it too. To go further back, choose a date."),
+    rows.length ? h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, ["Virtual machine", "Newest backup", "Kept", "Stored in", ""].map((x) => h("th", { scope: "col" }, x)))), body)) : !away.length && h("div.sheet.pad", null, h("p", null, why)),
+    h("h2", null, "Running from a backup"), h("p.quiet", null, "To start one, choose Restore above, then Start it now from the backup."),
     table(["Virtual machine", "From", "State", "Started", ""], run.map((s) => h("tr", null, td(h("b", null, s.vm_name)), td(s.source), td(s.state === "running" ? "Running" : s.state === "moving" ? "Moving to storage" : "Starting"), td(ago(s.started)), h("td.act", null, can("restore") && s.state === "running" && [btn("Move to storage", async () => {
       const t = await get(`/api/vcenters/${s.vcenter}/targets`); const r = await ask({ title: `Move ${s.vm_name} to permanent storage`, intro: "It keeps running while its disks are copied.", label: "Move VM", fields: [{ k: "datastore", label: "Datastore", type: "select", options: opt(t.datastores.filter((d) => !d.name.startsWith("vmbackup-"))) }], submit: (v) => post(`/api/instant/${s.name}/finalize`, v) }); if (r) watchRun(r.run); }, "main"), " ",
     btn("Discard", async () => { const r = await ask({ title: `Discard ${s.vm_name}?`, intro: "The temporary VM is deleted, with everything written since it started. The backup is not affected.", label: "Discard VM", danger: true, proof: true, submit: (v) => post(`/api/instant/${s.name}/discard`, v) }); if (r) watchRun(r.run); }, "danger")]))), "Nothing is running from a backup."),
@@ -536,7 +584,7 @@ VIEWS.repos = async () => {
   const repos = await get("/api/repos");
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
     repos.map((r) => { const bar = h("i"); if (r.total) bar.style.width = `${100 * (1 - r.free / r.total)}%`; return h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, r.share ? `${r.share.host}${r.share.kind === "nfs" ? ":" : "/"}${r.share.share}/${r.share.folder}` : r.path)), h("div.row", null, can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.offsite.enabled && can("run") && btn("Copy offsite now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), r.offsite.enabled && can("run") && btn("Check offsite copy", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run)), can("admin") && btn(r.offsite.enabled ? "Offsite settings" : "Set up offsite copy", () => offsite(r)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
-      r.error ? h("p.bad", null, r.error) : [!r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder can read these backups, so this server's settings and passwords are not copied here."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), `of ${fmt(r.total)}`), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
+      r.error ? h("p.bad", null, r.error) : [!r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder can read these backups, so this server's settings and passwords are not copied here."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), h("div.meter", { role: "img", "aria-label": `${Math.round(100 * (1 - r.free / r.total))}% full` }, bar), h("dl.facts.in", null, fact("Free", fmt(r.free), [`of ${fmt(r.total)}`, r.days_left != null && h(r.days_left <= 30 ? "span.warn" : "span", null, `. Full in about ${plural(r.days_left, "day")} at this pace`)]), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", !r.offsite.enabled ? "Off" : r.offsite.last && !r.offsite.last.ended ? "Copying now" : r.offsite.last?.status === "failed" ? mark("bad", "Failed") : r.offsite.done ? mark("good", ago(r.offsite.done)) : "Not run yet", r.offsite.enabled && (r.offsite.last?.error || `${r.offsite.kind === "ssh" ? r.offsite.host + ":" : ""}${r.offsite.path}`))), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)); }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
 };
 const NAS_HELP = {
   nfs: () => [h("p", null, "Share a folder over NFS and let this server's address open it. Then map all users of the share to one account that owns the folder."), h("p", null, "In TrueNAS: Shares, Unix Shares (NFS), Add. Choose the dataset, add this server under Hosts, and under Advanced Options set Mapall User and Mapall Group. Turn on the NFS service.")],
@@ -620,16 +668,28 @@ async function offsite(r) {
 let tab = "checkup";
 const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
+const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
+  { k: "sp", group: "Speed limit", hint: "Holds all backups together to one reading speed. Restores always run at full speed." }, { k: "speed_mb", label: "MB per second, or 0 for no limit", type: "number", min: 0 },
+  { k: "speed_from", label: "Only from this hour", type: "number", min: 0, max: 23, show: (v) => v.speed_mb > 0 }, { k: "speed_to", label: "Until this hour", type: "number", min: 0, max: 23, hint: "The same hour twice means all day.", show: (v) => v.speed_mb > 0 },
+  { k: "n", group: "Tell me when something fails" }, { k: "webhook", label: "Webhook", ph: "https://" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from" }, { k: "smtp_host", label: "Mail server" }, { k: "smtp_port", label: "Port", type: "number" }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", hint: "Leave empty to keep the current one." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
+  { k: "report", label: "Send a summary", type: "select", options: [["off", "Never"], ["daily", "Every day"], ["weekly", "Every Monday"]], hint: "What is protected, what failed, and how much space is left." }, { k: "report_hour", label: "At this hour", type: "number", min: 0, max: 23, show: (v) => v.report !== "off" },
+  { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }];
+function monitorAddress(s) {
+  const box = h("div"), draw = (t) => box.replaceChildren(...(t ? [h("p", null, "Add this address to Uptime Kuma or another monitor, as an HTTP(s) monitor that expects status 200:"), command(`${location.origin}/health/${t}`).el, h("p.quiet", null, "It answers 200 when all is well and 503 when a backup is late or failed, a repository is missing or filling up, or vCenter cannot be read. It names no machines. This server's certificate is its own, so tell the monitor to accept it.")]
+    : [h("p", null, "A monitor can then ask this server whether backups are healthy, and tell you when they are not, or when the server itself is down.")]), btn(t ? "Make a new address" : "Create the address", async () => draw((await post("/api/settings/monitor")).token), t ? "" : "main"));
+  draw(s.monitor); show("Connect an uptime monitor", box);
+}
+async function editGeneral(s, vms, focus) {
+  if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, focus, fields: generalFields(vms), submit: (v) => api("PUT", "/api/settings", v) })) { toast("Settings saved"); go("settings"); }
+}
 const SET = {
   async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
   async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("How to make the account", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const u = await get("/api/users"), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 10 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main")),
     table(["User", "Role", "Two-factor", "Status", ""], u.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.role), td(x.mfa ? "On" : "Off"), td(x.disabled ? "Disabled" : "Active"), h("td.act", null, btn("Edit", async () => { if (await ask({ title: `Edit ${x.name}`, label: "Save user", proof: true, values: x, fields: [{ k: "role", label: "Role", type: "select", options: roles }, { k: "disabled", label: "Disable this account", type: "check" }, { k: "password", label: "New temporary password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." }, { k: "reset_mfa", label: "Reset two-factor sign-in", type: "check", hint: "For a lost phone. They can sign in with only their password until they turn it on again." }], submit: (v) => api("PATCH", `/api/users/${x.id}`, { ...v, disabled: !!v.disabled, password: v.password || null }) })) go("settings"); }), " ", x.name !== me.name && btn("Delete", async () => { await ask({ title: `Delete ${x.name}?`, label: "Delete user", danger: true, proof: true, submit: (v) => post(`/api/users/${x.id}/delete`, v) }); go("settings"); })))), "")]; },
-  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", async () => { if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, fields: [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
-      { k: "n", group: "Tell me when something fails" }, { k: "webhook", label: "Webhook", ph: "https://" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from" }, { k: "smtp_host", label: "Mail server" }, { k: "smtp_port", label: "Port", type: "number" }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", hint: "Leave empty to keep the current one." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
-      { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }], submit: (v) => api("PUT", "/api/settings", v) })) { toast("Settings saved"); go("settings"); } }, "main")),
-    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Failure notices", [s.mail_to, s.webhook && "webhook"].filter(Boolean).join(", ") || "Off"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
+  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main"), " ", btn("Send a test message", async () => { const r = await post("/api/settings/test-notice"); toast(`Sent to ${r.sent.join(" and ")}`); }), " ", btn("Connect an uptime monitor", () => monitorAddress(s))),
+    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Failure notices", [s.mail_to, s.webhook && "webhook"].filter(Boolean).join(", ") || "Off"], ["Summary", s.report === "off" ? "Off" : `${s.report === "daily" ? "Every day" : "Every Monday"} at ${String(s.report_hour).padStart(2, "0")}:00`], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
   async updates() {
     const u = await get("/api/update"), a = u.available;
     if (u.state === "installing") { updating(u.version); return []; }
@@ -640,13 +700,13 @@ const SET = {
       u.state === "failed" && u.error && h("div.note.bad", { role: "alert" }, h("b", null, `The update to ${u.version} did not work. `), u.error[0].toUpperCase() + u.error.slice(1), " ", u.log?.length > 0 && btn("Show details", () => show("What the installer said", h("pre.log", null, u.log.join("\n"))), "link")),
       u.state === "done" && u.finished > Date.now() / 1000 - 86400 && h("div.note.good", null, `Updated from ${u.previous} to ${u.current} ${ago(u.finished)}.`),
       !u.installed && h("div.note", null, "The updater is not installed on this server. Run deploy/install.sh once more to add it."),
-      u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "This server does not know whose releases to trust yet. On the server, run ", h("code", null, "sudo vmbackup-update trust 'YOUR PUBLIC KEY'"), ". docs/updates.md explains how to make the key."),
+      u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "To let this server install what your GitHub repository publishes, sign in to it over SSH and run this once: ", h("code.cmd", null, "sudo vmbackup-update allow-unsigned"), "Anyone who gets into that GitHub account could then publish code for this server, so protect the account with a passkey. If you sign releases with your own key, docs/updates.md has the other command."),
       u.problem && h("div.note", null, u.problem), (u.refused || []).map((r) => h("div.note.bad", null, `Not offered: ${r}.`)),
-      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "This release is not signed, because signatures are turned off on this server."), lines(a.notes),
+      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "Published by GitHub after every check passed."), lines(a.notes),
         u.busy.length > 0 && h("p.warn", null, `Wait for this first: ${u.busy.join(", ")}`), btn(`Update to ${a.version}`, install, "main"))
         : h("div.sheet.pad", null, h("h2", null, `Version ${u.current}`), h("p", null, u.checked && !u.problem && u.ready ? "This is the newest version." : "No newer version is known.")),
       h("p.row", null, btn("Check now", async () => { try { await post("/api/update/check"); } finally { me = await get("/api/me"); frame(); } }), h("span.quiet.small", null, u.checked ? `Last checked ${ago(u.checked)}. It also checks by itself every day.` : "It checks by itself every day.")),
-      table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Signatures", u.signed ? "Required" : h("span.warn", null, "Off")], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server. Get it from the project's Releases page."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
+      table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Accepts", u.signed ? "Only releases signed with your key" : "Every version your repository publishes"], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server yet. It arrives with the next check, if this version was published on GitHub."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
     ];
   },
   async approvals() { const a = await get("/api/approvals"), act = (x, d) => btn(d === "approve" ? "Approve" : "Reject", async () => { if (await ask({ title: `${d === "approve" ? "Approve" : "Reject"} this request?`, intro: `${x.user} asked to ${x.action}: ${x.title}`, label: d === "approve" ? "Approve" : "Reject", danger: d === "approve", proof: true, submit: (v) => post(`/api/approvals/${x.id}/${d}`, v) })) go("settings"); }); return table(["Request", "Asked by", "When", "Status", ""], a.map((x) => h("tr", null, td(h("b", null, x.action), h("div.small.quiet", null, x.title)), td(x.user), td(when(x.ts)), td(x.status === "waiting" ? "Waiting" : `${x.status} by ${x.decided_by}`), h("td.act", null, x.status === "waiting" && [x.user !== me.name && act(x, "approve"), " ", act(x, "reject")]))), "No requests. When a second administrator is required, deletions wait here."); },
@@ -717,4 +777,71 @@ async function editVC(x) {
 }
 
 window.addEventListener("hashchange", () => { const id = location.hash.slice(1); if (me && id && id !== page && page !== "point") go(id); });
+// ---------------------------------------------------------------- search
+// Everything a person might look for, as {label, sub, type, icon, words, run}. "words" are matched but not shown.
+const FIELD_WORDS = { require_mfa: "2fa mfa totp authenticator login", four_eyes: "approval second person delete", maintenance_hour: "schedule retention purge", exclusions: "skip exclude ignore", nfs_address: "ip instant recovery", speed_mb: "throttle bandwidth limit slow", report: "daily weekly report email digest", webhook: "alert notification slack teams discord", mail_to: "alert notification mail", smtp_host: "mail server smtp", syslog_host: "log siem audit" };
+const TAB_WORDS = { checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", users: "people roles admin operator viewer", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
+async function searchItems() {
+  const some = (path, admin) => !admin || can("admin") ? get(path).catch(() => []) : [];
+  const [vms, points, jobs, repos, agents, runs, vcs, users, creds, settings] = await Promise.all([some("/api/vms"), some("/api/points"), some("/api/jobs"), some("/api/repos"), some("/api/agents"), some("/api/runs?limit=60"), some("/api/vcenters", true), some("/api/users", true), some("/api/creds", true), some("/api/settings", true)]);
+  const by = Map.groupBy(points, (p) => p.vm_key), setting = (id) => () => { tab = id; go("settings"); }, admin = can("admin");
+  const known = new Map(vms.map((v) => [v.key, v]));
+  const machines = [...new Set([...known.keys(), ...by.keys()])].map((k) => ({ k, vm: known.get(k) || null, pts: by.get(k) || [], name: known.get(k)?.name || by.get(k)[0].vm_name }));
+  return [
+    ...machines.map((m) => ({ type: "VM", icon: "vms", label: m.name, sub: [m.vm?.guest || (!m.k.startsWith("agent-") && !m.vm && vms.length ? "No longer in vCenter" : ""), m.pts.length ? `${plural(m.pts.length, "restore point")}, newest ${ago(m.pts[0].created)}` : "No backup yet"].filter(Boolean).join(". "), words: `virtual machine ${m.vm?.path || ""} ${m.vm?.vcenter_name || ""}`, run: () => go("point", m.k, m.vm) })),
+    ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "back", label: `Restore ${m.name}`, sub: `From ${when(m.good.created)}`, words: "recover roll back files", late: true, run: () => restoreMenu(m.good, pointRef(m.good), m.vm) })),
+    ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "files", label: `Files in ${m.name}`, sub: `From ${when(m.good.created)}`, words: "browse view open folder download restore file", late: true, run: () => openFiles(m.good, pointRef(m.good)) })),
+    ...(can("run") ? machines : []).filter((m) => m.vm && !m.vm.excluded).map((m) => ({ type: "Action", icon: "play", label: `Back up ${m.name} now`, words: "run start quick", late: true, run: () => backupNow(m.vm) })),
+    ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
+    { type: "Page", icon: "user", label: "Account", sub: "Your password and two-factor sign-in", words: "2fa mfa change password profile", run: () => go("account") },
+    ...jobs.map((j) => ({ type: "Job", icon: "jobs", label: j.name, sub: `${scheduleText(j.schedule)}${j.enabled ? "" : ", paused"}`, words: `backup ${j.vms.map((k) => known.get(k)?.name || "").join(" ")}`, run: () => admin ? go("jobs").then(() => editJob(j)) : go("jobs") })),
+    ...repos.map((r) => ({ type: "Repository", icon: "repos", label: r.name, sub: r.error ? "Not available" : `${fmt(r.free)} free`, words: `storage ${r.path} ${r.share ? `${r.share.host} ${r.share.share} ${r.share.kind} nas` : ""}`, run: () => go("repos") })),
+    ...agents.map((a) => ({ type: "Agent", icon: "agents", label: a.name, sub: a.info.os || "Not enrolled yet", words: "guest physical", run: () => go("agents") })),
+    ...(admin ? [["New job", "jobs", "create add backup schedule", () => editJob()], ["Add repository", "repos", "create new nas nfs smb share storage", () => addRepo()], ["Add vCenter", "settings", "connect esxi", () => { setting("vcenter")(); return editVC(); }], ["Check for updates", "settings", "upgrade version", setting("updates")], ["Connect an uptime monitor", "settings", "uptime kuma health check prometheus", async () => { setting("general")(); monitorAddress(settings); }], ["Send a test message", "settings", "email webhook notification", async () => { const r = await post("/api/settings/test-notice"); toast(`Sent to ${r.sent.join(" and ")}`); }]] : []).map(([label, ic, words, run]) => ({ type: "Action", icon: ic, label, words, run })),
+    ...(admin ? TABS.map(([id, label]) => ({ type: "Settings", icon: "settings", label, words: TAB_WORDS[id] || "", run: setting(id) })) : []),
+    ...(admin && !Array.isArray(settings) ? (() => { let group = ""; return generalFields(vms).flatMap((f) => { if (f.group) { group = f.group; return []; } return [{ type: "Setting", icon: "settings", label: f.label, sub: group || "General", words: `${FIELD_WORDS[f.k] || ""} ${f.hint || ""}`, run: async () => { setting("general")(); await editGeneral(settings, vms, f.k); } }]; }); })() : []),
+    ...(admin ? [["Restore points to keep", "retention days weekly monthly gfs"], ["Lock restore points against deletion", "immutable immutability ransomware worm"], ["When backups run", "schedule time daily interval"]].map(([label, words]) => ({ type: "Setting", icon: "jobs", label, sub: "Set in each job", words, run: () => go("jobs") })) : []),
+    ...vcs.map((v) => ({ type: "vCenter", icon: "settings", label: v.name, sub: v.host, words: `vsphere ${v.user}`, run: setting("vcenter") })),
+    ...users.map((u) => ({ type: "User", icon: "user", label: u.name, sub: u.role, words: "account person", run: setting("users") })),
+    ...creds.map((c) => ({ type: "Guest account", icon: "user", label: c.name, sub: c.user, words: "credential", run: setting("guest") })),
+    ...runs.map((r) => ({ type: "Activity", icon: "activity", label: r.title, sub: `${STATE[r.status]?.[0] || r.status}, ${ago(r.started)}`, words: `run ${r.kind} ${r.status}`, late: true, run: () => watchRun(r.id) })),
+  ];
+}
+// Every word typed must appear. What starts with it comes first, then a word that starts with it, then hidden words.
+function findItems(items, text) {
+  const want = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const score = (x) => {
+    const label = x.label.toLowerCase(), all = `${label} ${x.type} ${x.sub || ""} ${x.words || ""}`.toLowerCase();
+    if (!want.every((w) => all.includes(w))) return 0;
+    return (label.startsWith(want.join(" ")) ? 8 : 0) + (want.every((w) => label.split(/[^a-z0-9]+/).some((l) => l.startsWith(w))) ? 4 : 0) + (want.every((w) => label.includes(w)) ? 2 : 0) + (x.late ? 0 : 1) + 1;
+  };
+  return items.map((x, i) => [score(x), i, x]).filter((x) => x[0]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).map((x) => x[2]);
+}
+function openSearch() {
+  if (!me || $("dialog[open]") || !$("#main")) return;
+  let items = null, found = [], at = 0;
+  const list = h("div.found-list", { role: "listbox", id: "found", "aria-label": "Results" }), note = h("p.quiet.small", { role: "status" }, "Loading...");
+  const move = (n) => { at = Math.max(0, Math.min(found.length - 1, n)); [...list.children].forEach((o, i) => o.setAttribute("aria-selected", String(i === at))); if (found.length) { list.children[at].scrollIntoView({ block: "nearest" }); box.setAttribute("aria-activedescendant", `hit-${at}`); } else box.removeAttribute("aria-activedescendant"); };
+  const open = async (x) => { d.close(); try { await x.run(); } catch (e) { toast(e.message); } };
+  const draw = () => {
+    if (!items) return;
+    const text = box.value.trim(), hits = text ? findItems(items, text) : items.filter((x) => x.type === "Page" || (x.type === "Action" && !x.late));
+    found = hits.slice(0, 40);
+    note.textContent = !found.length ? `Nothing matches "${text}".` : hits.length > 40 ? `The first 40 of ${hits.length}. Type more to narrow it down.` : text ? plural(hits.length, "result") : "Type a name, a setting or what you want to do.";
+    list.replaceChildren(...found.map((x, i) => h("div.hit", { role: "option", id: `hit-${i}`, onclick: () => open(x), onmousemove: () => at !== i && move(i) }, icon(x.icon), h("span", null, h("b", null, x.label), x.sub && h("span.small.quiet", null, x.sub)), h("span.kind.small.quiet", null, x.type))));
+    move(0);
+  };
+  const box = h("input", { type: "search", role: "combobox", "aria-expanded": "true", "aria-controls": "found", "aria-label": "Search", placeholder: "Search VMs, jobs, settings and more", autocomplete: "off", spellcheck: "false", oninput: draw, onkeydown: (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[e.key];
+    if (step) { e.preventDefault(); move(at + step); } else if (e.key === "Enter") { e.preventDefault(); if (found[at]) open(found[at]); }
+  } });
+  const d = h("dialog.finder", { "aria-label": "Search", onclick: (e) => e.target === d && d.close() }, h("div.finder-in", null, box, note, list));
+  d.addEventListener("close", () => d.remove()); document.body.append(d); d.showModal(); box.focus();
+  searchItems().then((x) => { items = x; draw(); }, (e) => { note.textContent = e.message; });
+}
+document.addEventListener("keydown", (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+  if (((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") || (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)) { if (me && $("#main") && !$("dialog[open]")) { e.preventDefault(); openSearch(); } }
+});
+
 start().catch((e) => gate(h("div.box", null, h("h1", null, "Cannot reach the server"), h("p", null, e.message))));

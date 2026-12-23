@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import time
 import zipfile
@@ -7,6 +8,7 @@ import pytest
 from pyVmomi import vim
 
 from vmbackup.engine import EngineError
+from vmbackup.guestfs import GuestFSError
 from vmbackup.repository import BLOCK_SIZE as MB
 from vmbackup.repository import DiskReader
 from vmbackup.vsphere import VCenter, VSphereError
@@ -184,6 +186,12 @@ def test_browse_and_download(env):
     body = secrets.token_bytes(2 * MB + 77)
     (src / "docs" / "report.bin").write_bytes(body)
     (src / "docs" / "note.txt").write_text("hello")
+    log = "".join(f"line {i}\n" for i in range(300_000))
+    (src / "logs").mkdir()
+    (src / "logs" / "big.log").write_text(log)
+    (src / "logs" / "link").symlink_to("big.log")
+    (src / "logs" / "empty").touch()
+    os.mkfifo(src / "logs" / "pipe")
     img = e.storage.path(e.disk.file)
     subprocess.run(["mkfs.ext4", "-q", "-F", "-d", str(src), str(img)], check=True)
     e.storage.writes.setdefault(e.disk.file, []).append((e.storage.epoch.get(e.disk.file, 0), 0, e.disk.capacity))
@@ -206,7 +214,25 @@ def test_browse_and_download(env):
             assert z.read("docs/report.bin") == body and z.read("docs/note.txt") == b"hello"
         e.engine.close_browser(sid)
 
+    def look(p):
+        """Read parts of files, as the viewer does."""
+        sid = e.engine.browse(1, e.vm.instance_uuid, p["id"], "t")
+        b = e.engine.browser(sid, "t")
+        while b["state"] == "opening":
+            time.sleep(0.1)
+        fs, out = b["fs"], e.engine.spool / "part"
+        vol, part = fs.volumes[0]["id"], lambda *a: (fs.part(fs.volumes[0]["id"], *a), out.read_bytes())
+        assert part("/logs/big.log", out, 1000) == (len(log), log[:1000].encode())
+        assert part("/logs/big.log", out, 1_500_000, True) == (len(log), log[-1_500_000:].encode())
+        assert part("/docs/note.txt", out, 1000, True) == (5, b"hello")
+        assert part("/logs/empty", out, 1000) == (0, b"")
+        for bad in ("/logs/pipe", "/logs", "/logs/none"):
+            with pytest.raises(GuestFSError):
+                fs.part(vol, bad, out, 10)
+        e.engine.close_browser(sid)
+
     pull(latest(e), "/docs")
+    look(latest(e))
 
     # The same data as a file-level backup job, reading only one folder.
     j = job(e, type="files", paths=["/docs"])
@@ -216,6 +242,8 @@ def test_browse_and_download(env):
     pull(p, "/docs")
     r = json.loads(e.wait(e.engine.run_job(j, "t"))["stats"])
     assert r["read"] == 0, "unchanged files are not read again"
+    e.wait(e.engine.run_job(job(e, type="files", paths=["/docs", "/logs"]), "t"))
+    look(latest(e))
 
 
 def test_certificate_pin_is_enforced(env):
@@ -224,3 +252,47 @@ def test_certificate_pin_is_enforced(env):
         _ = VCenter("127.0.0.1", "u", "p", "00" * 32, port).si
     with pytest.raises(VSphereError, match="not trusted"):
         _ = VCenter("127.0.0.1", "u", "p", "", e_port).si
+
+
+def test_a_failed_vm_is_tried_again(env, monkeypatch):
+    e, tries = env, []
+    real = e.engine._backup_vm
+
+    def flaky(*a, **k):
+        tries.append(1)
+        if len(tries) < 3:
+            raise EngineError("the host was busy")
+        return real(*a, **k)
+
+    monkeypatch.setattr(e.engine, "_backup_vm", flaky)
+    r = e.wait(e.engine.run_job(job(e, retries=1, retry_minutes=0), "t"), ok=("failed",))
+    items = json.loads(r["stats"])["items"]
+    assert len(tries) == 2 and [i["status"] for i in items] == ["failed"], "one entry for the VM, whatever the number of tries"
+    r = e.wait(e.engine.run_job(job(e, retries=3, retry_minutes=0), "t"))
+    assert len(tries) == 3 and [i["status"] for i in json.loads(r["stats"])["items"]] == ["success"]
+
+
+def test_one_vm_of_a_job(env):
+    e = env
+    everyone = job(e, select="all", vms=[])
+    r = e.wait(e.engine.run_job(everyone, "t", e.vm.instance_uuid))
+    items = json.loads(r["stats"])["items"]
+    assert [i["name"] for i in items] == [e.vm.name] and e.vm.name in r["title"]
+    with pytest.raises(EngineError, match="does not back up this VM"):
+        e.engine.run_job(everyone, "t", "unknown")
+
+
+def test_kept_points_do_not_expire(env):
+    e = env
+    j = job(e, retention={"last": 2})
+    e.wait(e.engine.run_job(j, "t"))
+    first = latest(e)["id"]
+    e.db.set_setting("kept", {f"1/{e.vm.instance_uuid}/{first}": "before the upgrade"})
+    for i in range(4):
+        fill(e, i * MB, MB)
+        e.wait(e.engine.run_job(j, "t"))
+    left = [p["id"] for p in e.engine.repo(1).list_points(e.vm.instance_uuid)]
+    assert first in left and len(left) == 3, "the kept one does not use up a place"
+    e.db.set_setting("kept", {})
+    e.wait(e.engine.run_job(j, "t"))
+    assert first not in [p["id"] for p in e.engine.repo(1).list_points(e.vm.instance_uuid)]
