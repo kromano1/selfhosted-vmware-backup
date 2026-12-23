@@ -45,7 +45,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 **Control**
 - Web console, native Windows app and an HTTPS API
 - [Updates from the console](docs/updates.md), from signed releases only, undone automatically if the new version does not start
-- Two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
+- Optional two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
 
 | Restore points for one VM | Choosing how to restore |
 |---|---|

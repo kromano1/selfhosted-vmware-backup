@@ -204,7 +204,7 @@ def self_check(engine) -> list[dict]:
         out.append({"name": name, "ok": bool(ok), "advice": "" if ok else advice})
 
     users = db.q("SELECT role,mfa,disabled,name FROM users WHERE disabled=0")
-    rule("Every account uses two-factor sign-in", all(u["mfa"] for u in users), "Finish setup for each user.")
+    rule("Every account uses two-factor sign-in", all(u["mfa"] for u in users), "Each user can turn it on under Account.")
     rule("No more than three administrators", sum(u["role"] == "admin" for u in users) <= 3, "Give others smaller roles.")
     rule("A second person must approve deletions", db.setting("four_eyes", False),
          "Turn on approvals in Settings once two administrators exist.")  # fmt: skip

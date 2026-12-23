@@ -75,8 +75,28 @@ def add_user(world, name, role):
     return c
 
 
-def test_mfa_is_required_and_codes_work_once(world):
+def test_mfa_is_optional(world):
     app, db, _, a, _ = world
+    a("GET", "/api/jobs")
+    me = a("GET", "/api/me")
+    assert not me["mfa"] and not me["need_mfa"] and not me["mfa_required"]
+    assert a("GET", "/api/settings")["require_mfa"] is False
+    a("PUT", "/api/settings", {"proof": {"password": "wrong"}}, 403)  # sensitive changes still ask for the password
+    a("PUT", "/api/settings", {"proof": {"password": PW}})
+    a.enrol()
+    a("PUT", "/api/settings", {"proof": {"password": PW}}, 403)  # and for a code from those who use one
+    a("POST", "/api/me/mfa/off", {"proof": {"password": PW}}, 403)
+    a("POST", "/api/me/mfa/off", {"proof": a.proof(db)})
+    b = Client(app)
+    b("POST", "/api/login", {"name": "alex", "password": PW})
+    a.enrol()
+    a("PUT", "/api/settings", {"proof": a.proof(db), "require_mfa": True})
+    a("POST", "/api/me/mfa/off", {"proof": a.proof(db)}, 409)
+
+
+def test_mfa_can_be_required_and_codes_work_once(world):
+    app, db, _, a, _ = world
+    db.set_setting("require_mfa", True)
     assert a("GET", "/api/jobs", status=403)["code"] == "need_mfa"
     recovery = a.enrol()
     a("GET", "/api/jobs")

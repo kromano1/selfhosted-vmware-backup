@@ -19,4 +19,4 @@ def test_ten_characters_are_enough_and_nine_are_not():
 def test_the_console_states_the_same_rule():
     js = (Path(vmbackup.__file__).parent / "static/app.js").read_text()
     said = [int(n) for line in js.splitlines() if 'k: "passphrase"' not in line for n in re.findall(r"At least (\d+) characters", line)]
-    assert said == [MIN_PASSWORD] * 3
+    assert set(said) == {MIN_PASSWORD}

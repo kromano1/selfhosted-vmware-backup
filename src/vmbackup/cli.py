@@ -195,7 +195,7 @@ def admin(a) -> int:
         print("User not found", file=sys.stderr)
         return 1
     if a.action == "reset-mfa":
-        db.x("UPDATE users SET mfa=0, totp=NULL, recovery='[]' WHERE id=?", u["id"])
+        db.x("UPDATE users SET mfa=0, totp=NULL, totp_last=0, recovery='[]' WHERE id=?", u["id"])
     else:
         try:
             Auth(db).set_password(u["id"], getpass.getpass("New password: "), must_change=True)

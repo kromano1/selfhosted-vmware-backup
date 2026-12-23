@@ -243,7 +243,7 @@ class DeletePoint(PointRef):
 
 
 class SettingsIn(M):
-    require_mfa: bool = True
+    require_mfa: bool = False
     four_eyes: bool = False
     maintenance_hour: Annotated[int, Field(ge=0, le=23)] = 12
     exclusions: list[str] = []
@@ -361,7 +361,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if not partial:
             if u["must_change"]:
                 raise AuthError("Choose a new password first", 403, "must_change")
-            if not u["mfa"] and db.setting("require_mfa", True):
+            if not u["mfa"] and db.setting("require_mfa", False):
                 raise AuthError("Set up two-factor sign-in first", 403, "need_mfa")
         return u
 
@@ -489,8 +489,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/me")
     def me(u: dict = Depends(partial)):
+        required = bool(db.setting("require_mfa", False))
         return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "must_change": bool(u["must_change"]),
-                "need_mfa": not u["mfa"] and db.setting("require_mfa", True), "can": sorted(ROLES[u["role"]]),
+                "mfa_required": required, "need_mfa": required and not u["mfa"], "can": sorted(ROLES[u["role"]]),
                 "version": __version__, "fingerprint": fingerprint,
                 "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
 
@@ -514,6 +515,15 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         codes = auth.finish_totp(u["id"], code)
         log(req, u, "two-factor turned on")
         return {"recovery": codes}
+
+    @app.post("/api/me/mfa/off")
+    def mfa_off(b: Only, req: Request, u: dict = Depends(partial)):
+        prove(req, u, b.proof, "two-factor off")
+        if db.setting("require_mfa", False):
+            raise AuthError("This server requires two-factor sign-in. An administrator can change that in Settings.", 409)
+        auth.stop_totp(u["id"])
+        log(req, u, "two-factor turned off")
+        return {"ok": True}
 
     # ------------------------------------------------------------------ users
 
@@ -548,7 +558,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if b.password:
             auth.set_password(uid, b.password, must_change=True)
         if b.reset_mfa:
-            db.x("UPDATE users SET mfa=0, totp=NULL, recovery='[]' WHERE id=?", uid)
+            auth.stop_totp(uid)
         db.x("DELETE FROM sessions WHERE user=? AND token<>?", uid, u["key"])
         done = [k for k in ("role", "disabled", "password", "reset_mfa") if getattr(b, k) not in (None, False)]
         log(req, u, "user changed", f"{t['name']}: {', '.join(done)}")
@@ -989,7 +999,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def settings(u=Admin):
         n, s = db.setting("notify", {}), db.setting("syslog", {})
         n = {k: v for k, v in n.items() if k != "smtp_password"}
-        return {"require_mfa": db.setting("require_mfa", True), "four_eyes": db.setting("four_eyes", False),
+        return {"require_mfa": db.setting("require_mfa", False), "four_eyes": db.setting("four_eyes", False),
                 "maintenance_hour": db.setting("maintenance_hour", 12), "exclusions": db.setting("exclusions", []),
                 "nfs_address": db.setting("nfs_address", ""), "syslog_host": s.get("host", ""),
                 "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"), **n}  # fmt: skip

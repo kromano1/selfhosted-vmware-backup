@@ -111,7 +111,7 @@ function form(fields, values = {}) {
     host.append(wraps[f.k]);
   }
   refresh();
-  return { box, read, inputs };
+  return { box, read, inputs, refresh };
 }
 const PROOF = () => [
   { k: "proof", group: "Confirm it is you" },
@@ -144,10 +144,10 @@ function show(title, ...kids) {
 
 // ---------------------------------------------------------------- signing in
 function gate(...kids) { clearTimeout(timer); $("#app").replaceChildren(h("div.gate", null, kids)); $(".gate input")?.focus(); }
-function gateForm(title, intro, fields, label, submit) {
+function gateForm(title, intro, fields, label, submit, extra) {
   const f = form(fields), err = h("p.bad", { role: "alert" });
   const el = h("form", { onsubmit: async (e) => { e.preventDefault(); err.textContent = ""; try { await submit(f.read(), f); } catch (x) { err.textContent = x.message; } } },
-    h("h1", null, title), intro && h("p.quiet", null, intro), f.box, err, h("button.main", { type: "submit" }, label));
+    h("h1", null, title), intro && h("p.quiet", null, intro), f.box, err, h("button.main", { type: "submit" }, label), " ", extra);
   gate(el);
 }
 async function start() {
@@ -157,22 +157,27 @@ async function start() {
     { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters. A few random words work well." }],
   "Create administrator", async (v) => { await post("/api/setup", v); await post("/api/login", { name: v.name, password: v.password }); start(); });
   try { me = await get("/api/me"); } catch { me = null; }
+  let askCode = false; // only people who turned it on see the code box
   if (!me) return gateForm("Sign in to VMware Backup", "", [
     { k: "name", label: "User name", auto: "username" }, { k: "password", label: "Password", type: "password", auto: "current-password" },
-    { k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "Leave empty the first time. A recovery code works here too." }],
-  "Sign in", async (v, f) => { try { await post("/api/login", v); } catch (e) { if (e.code === "need_code") f.inputs.code.el.focus(); throw e; } start(); });
+    { k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "From your authenticator app. A recovery code works here too.", show: () => askCode }],
+  "Sign in", async (v, f) => { try { await post("/api/login", { ...v, code: v.code || "" }); } catch (e) { if (e.code === "need_code") { askCode = true; f.refresh(); f.inputs.code.el.focus(); return; } throw e; } start(); });
   if (me.must_change) return gateForm("Choose your own password", "The one you were given works only once.", [
     { k: "old", label: "Current password", type: "password", auto: "current-password" }, { k: "new", label: "New password", type: "password", auto: "new-password", hint: "At least 10 characters." }],
   "Change password", async (v) => { await post("/api/me/password", v); start(); });
-  if (me.need_mfa) return gateForm("Turn on two-factor sign-in", "This server controls every backup, so a password alone is not enough.", [
+  if (me.need_mfa) return turnOnMfa("This server requires a six-digit code from your phone as well as your password.");
+  frame();
+}
+function turnOnMfa(why, back) {
+  const cancel = () => back && btn("Cancel", start);
+  gateForm("Turn on two-factor sign-in", why, [
     { k: "password", label: "Your password", type: "password", auto: "current-password" }], "Continue", async (v) => {
     const m = await post("/api/me/mfa/begin", { proof: { password: v.password } });
     const f = form([{ k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric" }]), err = h("p.bad", { role: "alert" });
     gate(h("form", { onsubmit: async (e) => { e.preventDefault(); try { const r = await post("/api/me/mfa/finish", f.read()); codes(r.recovery); } catch (x) { err.textContent = x.message; } } },
       h("h1", null, "Scan this code"), h("p.quiet", null, "Use any authenticator app, then enter the code it shows."), h("img.qr", { src: m.qr, alt: "QR code for your authenticator app" }),
-      h("p.small", null, "Or type this key: ", h("code", null, m.secret)), f.box, err, h("button.main", { type: "submit" }, "Turn on")));
-  });
-  frame();
+      h("p.small", null, "Or type this key: ", h("code", null, m.secret)), f.box, err, h("button.main", { type: "submit" }, "Turn on"), " ", cancel()));
+  }, cancel());
 }
 function codes(list) {
   gate(h("div.box", null, h("h1", null, "Save your recovery codes"), h("p", null, "Each one signs you in once if you lose your phone. They are not shown again."),
@@ -184,8 +189,8 @@ const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["activity", "Acti
 function frame() {
   $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, h("img", { src: "/static/icon.svg", alt: "", width: 30, height: 30 }), h("span", null, "VMware Backup")),
     PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => { if (id === "settings" && me.update) tab = "updates"; go(id); } }, icon(id), label, id === "settings" && me.update && h("span.new", { title: `Version ${me.update} is available` }, "Update"))),
-    h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link"))), h("main", { id: "main", tabindex: "-1" })));
-  $(".who .link").style.color = "inherit";
+    h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), h("span.links", null, btn("Account", () => go("account"), "link"), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link")))), h("main", { id: "main", tabindex: "-1" })));
+  for (const b of document.querySelectorAll(".who .link")) b.style.color = "inherit";
   go(location.hash.slice(1) || "vms");
 }
 async function go(id, ...args) {
@@ -210,6 +215,19 @@ function strip(points) {
     h(`i${s ? "." + s : ""}${i === 29 ? ".now" : ""}`, { title: `${new Date(today - (29 - i) * day).toLocaleDateString([], { month: "short", day: "numeric" })}: ${n[i] ? plural(n[i], "restore point") : "none"}` })));
 }
 const VIEWS = {};
+VIEWS.account = async () => {
+  me = await get("/api/me");
+  const forced = me.mfa_required, password = () => ask({ title: "Change your password", label: "Change password", fields: [
+    { k: "old", label: "Current password", type: "password", auto: "current-password" },
+    { k: "new", label: "New password", type: "password", auto: "new-password", hint: "At least 10 characters. Your other sessions are signed out." },
+    ...(me.mfa ? [{ k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric" }] : [])], submit: async (v) => { await post("/api/me/password", v); toast("Password changed"); } });
+  const off = async () => { if (await ask({ title: "Turn off two-factor sign-in?", intro: "Your password alone will then open this server and all its backups.", label: "Turn off", danger: true, proof: true, submit: (v) => post("/api/me/mfa/off", v) })) { toast("Two-factor sign-in is off"); go("account"); } };
+  return [top("Account", `Signed in as ${me.name}, ${me.role}.`),
+    h("div.sheet.pad", null, h("h2", null, "Password"), btn("Change password", password)),
+    h("div.sheet.pad", null, h("h2", null, `Two-factor sign-in is ${me.mfa ? "on" : "off"}`),
+      h("p", null, me.mfa ? "You sign in with your password and a code from your phone." : "Optional. It asks for a code from your phone as well, so a stolen password is not enough to delete your backups."),
+      me.mfa ? forced ? h("p.quiet", null, "An administrator requires it for everyone.") : btn("Turn off", off) : btn("Turn on", () => turnOnMfa("You need an authenticator app on your phone.", true)))];
+};
 const dayIndex = (t) => 29 - Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t * 1000).setHours(0, 0, 0, 0)) / 86400e3);
 const dayName = (i) => new Date(new Date().setHours(12, 0, 0, 0) - (29 - i) * 86400e3).toLocaleDateString([], { month: "short", day: "numeric" });
 const axis = () => h("div.axis", { "aria-hidden": "true" }, [0, 8, 16, 29].map((i) => { const e = h("span", null, i === 29 ? "Today" : dayName(i)); e.style.gridColumn = i === 29 ? "25 / 31" : `${i + 1} / span 6`; return e; }));
@@ -539,8 +557,8 @@ const SET = {
   async vcenter() { const v = await get("/api/vcenters"); return [h("p", null, btn("Add vCenter", () => editVC(), "main")), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const u = await get("/api/users"), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 10 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main")),
-    table(["User", "Role", "Two-factor", "Status", ""], u.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.role), td(x.mfa ? "On" : h("span.warn", null, "Not set up")), td(x.disabled ? "Disabled" : "Active"), h("td.act", null, btn("Edit", async () => { if (await ask({ title: `Edit ${x.name}`, label: "Save user", proof: true, values: x, fields: [{ k: "role", label: "Role", type: "select", options: roles }, { k: "disabled", label: "Disable this account", type: "check" }, { k: "password", label: "New temporary password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." }, { k: "reset_mfa", label: "Reset two-factor sign-in", type: "check", hint: "For a lost phone. They set it up again next time." }], submit: (v) => api("PATCH", `/api/users/${x.id}`, { ...v, disabled: !!v.disabled, password: v.password || null }) })) go("settings"); }), " ", x.name !== me.name && btn("Delete", async () => { await ask({ title: `Delete ${x.name}?`, label: "Delete user", danger: true, proof: true, submit: (v) => post(`/api/users/${x.id}/delete`, v) }); go("settings"); })))), "")]; },
-  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", async () => { if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, fields: [{ k: "require_mfa", label: "Require two-factor sign-in", type: "check" }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
+    table(["User", "Role", "Two-factor", "Status", ""], u.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.role), td(x.mfa ? "On" : "Off"), td(x.disabled ? "Disabled" : "Active"), h("td.act", null, btn("Edit", async () => { if (await ask({ title: `Edit ${x.name}`, label: "Save user", proof: true, values: x, fields: [{ k: "role", label: "Role", type: "select", options: roles }, { k: "disabled", label: "Disable this account", type: "check" }, { k: "password", label: "New temporary password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." }, { k: "reset_mfa", label: "Reset two-factor sign-in", type: "check", hint: "For a lost phone. They can sign in with only their password until they turn it on again." }], submit: (v) => api("PATCH", `/api/users/${x.id}`, { ...v, disabled: !!v.disabled, password: v.password || null }) })) go("settings"); }), " ", x.name !== me.name && btn("Delete", async () => { await ask({ title: `Delete ${x.name}?`, label: "Delete user", danger: true, proof: true, submit: (v) => post(`/api/users/${x.id}/delete`, v) }); go("settings"); })))), "")]; },
+  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", async () => { if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, fields: [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
       { k: "n", group: "Tell me when something fails" }, { k: "webhook", label: "Webhook", ph: "https://" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from" }, { k: "smtp_host", label: "Mail server" }, { k: "smtp_port", label: "Port", type: "number" }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", hint: "Leave empty to keep the current one." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
       { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }], submit: (v) => api("PUT", "/api/settings", v) })) { toast("Settings saved"); go("settings"); } }, "main")),
     table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Failure notices", [s.mail_to, s.webhook && "webhook"].filter(Boolean).join(", ") || "Off"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },

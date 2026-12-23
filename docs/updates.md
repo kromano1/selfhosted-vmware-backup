@@ -4,7 +4,7 @@
 
 ## What the button does
 
-1. Asks for your password and a six-digit code. Only administrators can update.
+1. Asks for your password again, and a six-digit code if you use two-factor sign-in. Only administrators can update.
 2. Refuses while a job runs or a VM is running from a backup. No new job starts until the update ends. Jobs that came due start right after.
 3. Checks the release's signature.
 4. Installs the new version beside the old one, while the console keeps working. This takes a few minutes.
