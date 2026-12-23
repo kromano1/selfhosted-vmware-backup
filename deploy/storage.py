@@ -117,7 +117,7 @@ def mounted(where: Path) -> bool:
 def own_address(host: str) -> str:
     with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect((host, 9))
-        return s.getsockname()[0]
+        return f"the address {s.getsockname()[0]}"
     return "this server"
 
 
@@ -150,7 +150,7 @@ def explain(s: dict, said: str) -> str:
     if s["kind"] == "smb" and ("(13)" in low or "permission denied" in low or "logon_failure" in low or "access_denied" in low):
         return "The NAS refused the user name or password, or this user may not open that share."
     if "access denied" in low or "not permitted" in low or "permission denied" in low:
-        return (f"The NAS does not let this server open {s['share']}. On the NAS, allow the address {own_address(s['host'])} "
+        return (f"The NAS does not let this server open {s['share']}. On the NAS, allow {own_address(s['host'])} "
                 "for that share, and check the path.")  # fmt: skip
     if "no such file" in low or "(2)" in low or "bad_network_name" in low:
         return f"{s['host']} has no share called {s['share']}."

@@ -145,7 +145,7 @@ def test_connect_keep_and_remove(nas):
 
 
 @pytest.mark.parametrize(("said", "clear"), [
-    ("mount.nfs: access denied by server while mounting", "allow the address"),
+    ("mount.nfs: access denied by server while mounting", "On the NAS, allow"),
     ("mount.nfs: Connection refused", "does not answer"),
     ("mount.nfs: Failed to resolve server x: Name or service not known", "was not found"),
     ("mount: unknown filesystem type 'nfs'.", "linux-generic"),
