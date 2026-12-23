@@ -166,6 +166,20 @@ class FilesView:
             for c in e.get("c", []):
                 f.write(self.repo.get(bytes.fromhex(c)))
 
+    def part(self, volume: str, path: str, dest: Path, limit: int, tail: bool = False) -> int:
+        self.used = time.monotonic()
+        e = self.files.get(clean_path(path))
+        if not e or e["k"] != "f":
+            raise GuestFSError("That is not a file")
+        have = b""
+        for c in reversed(e.get("c", [])) if tail else e.get("c", []):
+            block = self.repo.get(bytes.fromhex(c))
+            have = block + have if tail else have + block
+            if len(have) >= limit:
+                break
+        dest.write_bytes(have[-limit:] if tail else have[:limit])
+        return e["s"]
+
     def close(self) -> None:
         self.children.clear()
         self.files.clear()

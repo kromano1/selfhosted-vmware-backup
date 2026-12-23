@@ -311,7 +311,7 @@ const choice = (label, text, fn, ic = "check") => h("button.choice", { type: "bu
 function restoreMenu(p, ref, vm) {
   const image = p.kind === "image";
   show(`Restore ${p.vm_name} from ${when(p.created)}`,
-    choice("Files and folders", "Open the backup and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref), "files"),
+    choice("Files and folders", "Look inside the backup, view files and take out what you need. Also where SQL Server and Exchange restores start.", () => openFiles(p, ref), "files"),
     image && [choice("Start it now from the backup", "Runs the VM within a minute or so, straight from the repository. Move it to real storage later.", () => instantVM(p, ref, vm), "play"),
       choice("Restore as a new VM", "Makes a full copy and leaves the original alone.", () => newVM(p, ref, vm), "copy"),
       vm && choice("Roll this VM back", "Replaces the current disks. Everything changed since then is lost.", () => rollBack(p, ref, vm), "back"),
@@ -385,14 +385,37 @@ async function openFiles(p, ref) {
   const draw = async () => {
     const rows = await get(`/api/browse/${id}/ls?volume=${encodeURIComponent(vol)}&path=${encodeURIComponent(path)}`);
     const parts = path.split("/").filter(Boolean), open = (x) => { path = x; draw().catch((e) => toast(e.message)); };
+    const files = h("tbody", null, rows.map((e) => {
+      const full = (path === "/" ? "" : path) + "/" + e.p, at = `volume=${encodeURIComponent(vol)}&path=${encodeURIComponent(full)}`;
+      return h("tr", { "data-n": e.p.toLowerCase() }, td(h("input", { type: "checkbox", "aria-label": `Choose ${e.p}`, checked: picked.has(full), onchange: (x) => { x.target.checked ? picked.add(full) : picked.delete(full); count(); } })),
+        td(e.k === "d" ? btn(e.p + "/", async () => open(full), "link") : e.k === "o" ? e.p : btn(e.p, () => viewFile(id, at, e), "link")), td(e.t ? h("span.small.quiet", null, new Date(e.t / 1e6).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })) : ""), td(e.k === "f" ? h("span.small.quiet", null, e.s < 1000 ? `${e.s} B` : fmt(e.s)) : ""),
+        h("td.act", null, e.k === "f" && h("a", { href: `/api/browse/${id}/file?${at}`, download: e.p, "aria-label": `Download ${e.p}` }, "Download")));
+    }));
     body.replaceChildren(
       s.volumes.length > 1 && h("div.f", null, h("select", { "aria-label": "Volume", onchange: (e) => { vol = s.volumes[e.target.selectedIndex].id; path = "/"; picked.clear(); open("/"); } }, s.volumes.map((v) => h("option", { selected: v.id === vol }, label(v))))) || "",
       h("div.row.crumbs", null, btn("Top", async () => open("/"), "link"), parts.map((x, i) => ["/", btn(x, async () => open("/" + parts.slice(0, i + 1).join("/")), "link")])),
-      h("div.list", null, rows.length ? rows.map((e) => { const full = (path === "/" ? "" : path) + "/" + e.p; return h("div.chk", null, h("input", { type: "checkbox", "aria-label": `Choose ${e.p}`, checked: picked.has(full), onchange: (x) => { x.target.checked ? picked.add(full) : picked.delete(full); count(); } }),
-        e.k === "d" ? btn(e.p + "/", async () => open(full), "link") : h("span", null, e.p, h("span.quiet.small", null, `  ${fmt(e.s)}`))); }) : h("p.quiet", null, "This folder is empty")), sel, acts); count();
+      rows.length > 12 && h("input", { type: "search", placeholder: "Find in this folder", "aria-label": "Find in this folder", oninput: (e) => { for (const r of files.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } }) || "",
+      rows.length ? h("div.files", null, h("table", null, h("thead", null, h("tr", null, h("th"), ["Name", "Changed", "Size", ""].map((x) => h("th", { scope: "col" }, x)))), files)) : h("p.quiet", null, "This folder is empty"), sel, acts); count();
   };
   const sel = h("p.quiet.small"), count = () => { sel.textContent = picked.size ? `${plural(picked.size, "item")} chosen` : "Nothing chosen yet"; };
   await draw();
+}
+// Shows a file from a backup. What is in it is untrusted: text is placed as text, and only plain picture formats are shown.
+async function viewFile(id, at, e) {
+  const body = h("div", null, h("p", null, "Reading the file...")), d = show(e.p, body);
+  d.classList.add("wide");
+  $("footer", d).prepend(h("a.button", { href: `/api/browse/${id}/file?${at}`, download: e.p }, "Download"));
+  const load = async (tail) => {
+    const v = await get(`/api/browse/${id}/view?${at}${tail ? "&tail=true" : ""}`), size = v.size < 1000 ? `${v.size} bytes` : fmt(v.size);
+    if (v.kind === "image") { const img = h("img.preview", { src: `/api/browse/${id}/image?${at}`, alt: e.p, onerror: () => body.replaceChildren(h("p.bad", null, "This picture is damaged or cannot be shown here. Download it instead.")) }); body.replaceChildren(h("p.quiet.small", null, size), img); return; }
+    if (v.kind === "large-image") { body.replaceChildren(h("p", null, `This picture is ${size}, too large to show here. Download it instead.`)); return; }
+    if (!v.size) { body.replaceChildren(h("p", null, "This file is empty.")); return; }
+    const part = v.shown < v.size, text = h("pre.log.view", { tabindex: "0", "aria-label": `Contents of ${e.p}` }, v.text);
+    body.replaceChildren(h("div.row", null, h("p.quiet.small", null, v.kind === "binary" ? `Not a text file (${size}). ${part ? "The first part of its" : "Its"} raw contents:` : part ? `The ${v.tail ? "last" : "first"} ${fmt(v.shown)} of ${size}.` : size),
+      v.kind === "text" && part && btn(v.tail ? "Show the start" : "Show the end", () => load(!v.tail), "link")), text);
+    if (v.tail) text.scrollTop = text.scrollHeight;
+  };
+  try { await load(false); } catch (x) { body.replaceChildren(h("p.bad", null, x.message)); }
 }
 async function guestTarget() {
   const [vms, creds] = await Promise.all([get("/api/vms"), get("/api/creds")]);
@@ -514,13 +537,13 @@ VIEWS.live = async () => {
   const rows = [...Map.groupBy(points, (p) => p.vm_key)].map(([key, pts]) => { const vm = vms?.find((v) => v.key === key) || null; return { key, pts, vm, name: vm?.name || pts[0].vm_name, good: pts.find((p) => p.kind !== "damaged") }; }).sort((a, b) => a.name.localeCompare(b.name));
   const body = h("tbody", null, rows.map((r) => h("tr.pick", { tabindex: "0", "data-n": r.name.toLowerCase(), onclick: () => go("point", r.key, r.vm), onkeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && go("point", r.key, r.vm) },
     td(h("b", null, r.name), h("div.small.quiet", null, r.key.startsWith("agent-") ? "Guest agent" : !vms ? "" : r.vm ? r.vm.guest : "No longer in vCenter")), td(when(r.pts[0].created), h("div.small.quiet", null, CONSISTENT[r.pts[0].consistency])), td(plural(r.pts.length, "restore point")), td([...new Set(r.pts.map((p) => p.repo_name))].join(", ")),
-    h("td.act", null, can("restore") && r.good && btn("Restore", () => restoreMenu(r.good, pointRef(r.good), r.vm), "main"), " ", btn("Choose a date", () => go("point", r.key, r.vm))))));
+    h("td.act", null, can("restore") && r.good && [btn("Restore", () => restoreMenu(r.good, pointRef(r.good), r.vm), "main"), " ", btn("Files", () => openFiles(r.good, pointRef(r.good)))], " ", btn("Choose a date", () => go("point", r.key, r.vm))))));
   const why = latest?.status === "running" || latest?.status === "queued" ? ["The first backup is still running. Its VMs appear here when it finishes. ", btn("Show progress", async () => watchRun(latest.id), "link")]
     : latest?.status === "failed" || latest?.status === "cancelled" ? ["No backup has finished yet, so there is nothing to restore. ", btn(`Why ${latest.title} ${latest.status === "failed" ? "failed" : "stopped"}`, async () => watchRun(latest.id), "link")] : ["No backups yet. Run a job to create the first ones. ", btn("Go to Jobs", () => go("jobs"), "link")];
   return [top("Recovery", "Get back a VM, a disk or a single file.", rows.length > 8 && h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
     away.length > 0 && h("div.note.bad", null, h("b", null, "This list may be incomplete. "), away.map((r) => `${r.name}: ${r.error}`).join(" ")),
     !vms && h("div.note", null, "vCenter does not answer. You can still take files out of a backup. Restoring a whole VM needs a vCenter."),
-    h("h2", null, "Restore from a backup"), h("p.quiet", null, "Restore uses the newest backup. To go further back, choose a date."),
+    h("h2", null, "Restore from a backup"), h("p.quiet", null, "Files opens the newest backup to look inside. Restore uses it too. To go further back, choose a date."),
     rows.length ? h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, ["Virtual machine", "Newest backup", "Kept", "Stored in", ""].map((x) => h("th", { scope: "col" }, x)))), body)) : !away.length && h("div.sheet.pad", null, h("p", null, why)),
     h("h2", null, "Running from a backup"), h("p.quiet", null, "To start one, choose Restore above, then Start it now from the backup."),
     table(["Virtual machine", "From", "State", "Started", ""], run.map((s) => h("tr", null, td(h("b", null, s.vm_name)), td(s.source), td(s.state === "running" ? "Running" : s.state === "moving" ? "Moving to storage" : "Starting"), td(ago(s.started)), h("td.act", null, can("restore") && s.state === "running" && [btn("Move to storage", async () => {
@@ -750,6 +773,7 @@ async function searchItems() {
   return [
     ...machines.map((m) => ({ type: "VM", icon: "vms", label: m.name, sub: [m.vm?.guest || (!m.k.startsWith("agent-") && !m.vm && vms.length ? "No longer in vCenter" : ""), m.pts.length ? `${plural(m.pts.length, "restore point")}, newest ${ago(m.pts[0].created)}` : "No backup yet"].filter(Boolean).join(". "), words: `virtual machine ${m.vm?.path || ""} ${m.vm?.vcenter_name || ""}`, run: () => go("point", m.k, m.vm) })),
     ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "back", label: `Restore ${m.name}`, sub: `From ${when(m.good.created)}`, words: "recover roll back files", late: true, run: () => restoreMenu(m.good, pointRef(m.good), m.vm) })),
+    ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "files", label: `Files in ${m.name}`, sub: `From ${when(m.good.created)}`, words: "browse view open folder download restore file", late: true, run: () => openFiles(m.good, pointRef(m.good)) })),
     ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
     { type: "Page", icon: "user", label: "Account", sub: "Your password and two-factor sign-in", words: "2fa mfa change password profile", run: () => go("account") },
     ...jobs.map((j) => ({ type: "Job", icon: "jobs", label: j.name, sub: `${scheduleText(j.schedule)}${j.enabled ? "" : ", paused"}`, words: `backup ${j.vms.map((k) => known.get(k)?.name || "").join(" ")}`, run: () => admin ? go("jobs").then(() => editJob(j)) : go("jobs") })),

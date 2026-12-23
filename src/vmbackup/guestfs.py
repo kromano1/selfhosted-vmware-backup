@@ -121,6 +121,10 @@ class GuestFS:
     def download(self, volume: str, path: str, dest: Path) -> None:
         self._call("download", timeout=6 * 3600, volume=self._vol(volume), path=clean_path(path), out=str(dest))
 
+    def part(self, volume: str, path: str, dest: Path, limit: int, tail: bool = False) -> int:
+        """Put the first (or last) ``limit`` bytes of a file into ``dest``. Returns the size of the whole file."""
+        return self._call("part", timeout=300, volume=self._vol(volume), path=clean_path(path), out=str(dest), limit=limit, tail=tail)
+
     def close(self) -> None:
         if self.proc:
             try:

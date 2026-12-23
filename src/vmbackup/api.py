@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, storage, update, vcenter_role, watch
+from . import __version__, apps, instant, offsite, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -1119,6 +1119,27 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         log(req, u, "file downloaded", path)
         return FileResponse(tmp, filename=path.rsplit("/", 1)[-1], media_type="application/octet-stream",
                             background=BackgroundTask(lambda: tmp.unlink(missing_ok=True)))  # fmt: skip
+
+    def _part(sid: str, u: dict, volume: str, path: str, limit: int, tail: bool) -> tuple[bytes, int]:
+        tmp = engine.spool / f"part-{secrets.token_hex(8)}"
+        try:
+            size = _fs(sid, u).part(volume, path, tmp, limit, tail)
+            return tmp.read_bytes(), size
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @app.get("/api/browse/{sid}/view")
+    def view_file(sid: str, volume: str, path: str, req: Request, tail: bool = False, u=Restore):
+        data, size = _part(sid, u, volume, path, viewer.TEXT_LIMIT, tail)
+        log(req, u, "file viewed", path)
+        return viewer.describe(data, size, tail)
+
+    @app.get("/api/browse/{sid}/image")
+    def view_image(sid: str, volume: str, path: str, u=Restore):
+        data, size = _part(sid, u, volume, path, viewer.IMAGE_LIMIT, False)
+        if size > viewer.IMAGE_LIMIT or not (kind := viewer.image_type(data[:16])):
+            raise EngineError("This picture cannot be shown here. Download it instead.")
+        return Response(data, media_type=kind, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/browse/{sid}/archive")
     def archive(sid: str, b: Files, req: Request, u=Restore):

@@ -138,7 +138,21 @@ def do_download(volume, path, out):
     return True
 
 
-OPS = {"open": do_open, "ls": do_ls, "walk": do_walk, "download": do_download}
+def do_part(volume, path, out, limit, tail):
+    """The first or last bytes of an ordinary file. A pipe or device in the guest would block for ever."""
+    use(volume)
+    if not g.is_file(path, followsymlinks=True):
+        raise RuntimeError("That is not a file")
+    size = g.statns(path)["st_size"]
+    n = min(size, limit)
+    if n:
+        g.download_offset(path, out, size - n if tail else 0, n)
+    else:
+        open(out, "w").close()
+    return size
+
+
+OPS = {"open": do_open, "ls": do_ls, "walk": do_walk, "download": do_download, "part": do_part}
 
 for line in sys.stdin:
     req = json.loads(line)
