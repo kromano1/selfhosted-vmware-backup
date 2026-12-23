@@ -140,7 +140,7 @@ def test_every_route_needs_sign_in(world):
     seen = 0
     for r in app.routes:
         path = getattr(r, "path", "")
-        if path in open_routes or path.startswith("/static"):
+        if path in open_routes or path.startswith(("/static", "/health/")):
             continue
         for m in getattr(r, "methods", None) or ():
             if m == "HEAD":
@@ -554,3 +554,59 @@ def test_offsite_settings_cannot_inject_options(change):
     check_config(good)
     with pytest.raises(OffsiteError):
         check_config({**good, **change})
+
+
+def test_health_address_for_a_monitor(world):
+    app, db, _, a, _ = world
+    a.enrol()
+    anyone = Client(app)
+    assert anyone.c.get("/health/").status_code == 404 and anyone.c.get("/health/x").status_code == 404, "off until it is asked for"
+    token = a("POST", "/api/settings/monitor")["token"]
+    r = anyone.c.get(f"/health/{token}")
+    assert r.status_code == 200 and r.json() == {"ok": True, "problems": 0}
+    db.x("INSERT INTO runs(kind,title,status,started,ended,user) VALUES('backup','Secret name','failed',1,2,'t')")
+    r = anyone.c.get(f"/health/{token}")
+    assert r.status_code == 503 and r.json()["problems"] == 1 and "Secret" not in r.text
+    new = a("POST", "/api/settings/monitor")["token"]
+    assert new != token and anyone.c.get(f"/health/{token}").status_code == 404
+    for _ in range(9):
+        anyone.c.get("/health/guess")
+    assert anyone.c.get("/health/guess").status_code == 429
+
+
+def test_a_kept_restore_point_cannot_be_deleted(world):
+    from vmbackup.repository import Session
+
+    _, db, eng, a, tmp = world
+    a.enrol()
+    rid = a("POST", "/api/repos", {"name": "r", "path": str(tmp / "r"), "passphrase": ""})["id"]
+    repo = eng.repo(rid)
+    with Session(repo):
+        repo.save_point({"id": "p1", "vm_key": "v", "vm_name": "vm", "kind": "image", "created": 5, "disks": [], "config": {}})
+    ref = {"repo": rid, "vm_key": "v", "point": "p1"}
+    a("POST", "/api/points/keep", {**ref, "keep": True, "note": "Before the upgrade"})
+    assert a("GET", "/api/points")[0]["kept"] == "Before the upgrade"
+    assert "marked to be kept" in a("POST", "/api/points/delete", {**ref, "proof": a.proof(db)}, 409)["error"]
+    a("POST", "/api/points/keep", {**ref, "keep": False})
+    assert a("GET", "/api/points")[0]["kept"] is None
+    a("POST", "/api/points/delete", {**ref, "proof": a.proof(db)})
+    assert a("GET", "/api/points") == []
+
+
+def test_a_test_message_says_what_is_wrong(world):
+    _, db, _, a, _ = world
+    a.enrol()
+    assert "Enter a webhook" in a("POST", "/api/settings/test-notice", status=409)["error"]
+    db.set_setting("notify", {"webhook": "http://127.0.0.1:9/none"})
+    assert "was not sent" in a("POST", "/api/settings/test-notice", status=409)["error"]
+
+
+def test_settings_can_be_saved_as_they_come_on_a_new_server(world):
+    _, db, _, a, _ = world
+    a.enrol()
+    s = a("GET", "/api/settings")
+    assert s["smtp_port"] == 587 and s["smtp_tls"] is True
+    del s["monitor"]
+    a("PUT", "/api/settings", {**s, "speed_mb": 50, "speed_from": 8, "speed_to": 18, "report": "weekly", "proof": a.proof(db)})
+    t = a("GET", "/api/settings")
+    assert (t["speed_mb"], t["speed_from"], t["speed_to"], t["report"], t["report_hour"]) == (50, 8, 18, "weekly", 8)

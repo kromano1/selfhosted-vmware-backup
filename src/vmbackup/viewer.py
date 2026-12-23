@@ -61,4 +61,6 @@ def describe(data: bytes, size: int, tail: bool) -> dict:
         return {"kind": "image" if size <= IMAGE_LIMIT else "large-image", "type": kind, "size": size}
     if (text := decode(data, cut_front=start > 0)) is None:
         return {"kind": "binary", "size": size, "shown": min(len(data), 4096), "text": hexdump(data[:4096])}
+    if start and "\n" in text[:10000]:
+        text = text.split("\n", 1)[1]  # begin with a whole line
     return {"kind": "text", "size": size, "shown": len(data), "tail": tail, "text": text}

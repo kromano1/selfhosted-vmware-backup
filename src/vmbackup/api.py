@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import shlex
+import threading
 import time
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, storage, update, vcenter_role, viewer, watch
+from . import __version__, apps, instant, offsite, report, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -182,6 +183,8 @@ class JobIn(M):
     immutable_days: Annotated[int, Field(ge=0, le=3650)] = 0
     parallel: Annotated[int, Field(ge=1, le=4)] = 1
     workers: Annotated[int, Field(ge=1, le=16)] = 4
+    retries: Annotated[int, Field(ge=0, le=5)] = 0
+    retry_minutes: Annotated[int, Field(ge=1, le=120)] = 10
     boot_test: BootTest | None = None
     replica: Replica | None = None
 
@@ -197,6 +200,11 @@ class PointRef(M):
     repo: int
     vm_key: str
     point: str
+
+
+class KeepPoint(PointRef):
+    keep: bool
+    note: Annotated[str, Field(max_length=200, pattern=r"^[^\x00-\x1f]*$")] = ""
 
 
 class RestoreVM(PointRef):
@@ -283,6 +291,11 @@ class SettingsIn(M):
     mail_from: Annotated[str, Field(max_length=200, pattern=r"^[^\r\n]*$")] = ""
     mail_to: Annotated[str, Field(max_length=500, pattern=r"^[^\r\n]*$")] = ""
     on_success: bool = False
+    report: Literal["off", "daily", "weekly"] = "off"
+    report_hour: Annotated[int, Field(ge=0, le=23)] = 8
+    speed_mb: Annotated[int, Field(ge=0, le=100000)] = 0
+    speed_from: Annotated[int, Field(ge=0, le=23)] = 0
+    speed_to: Annotated[int, Field(ge=0, le=23)] = 0
     syslog_host: Annotated[str, Field(max_length=253)] = ""
     syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
     syslog_proto: Literal["udp", "tcp"] = "udp"
@@ -750,7 +763,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             try:
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
                 out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own,
-                            "protected": engine.repo(r["id"]).protected})  # fmt: skip
+                            "protected": engine.repo(r["id"]).protected,
+                            "days_left": report.days_left(db.setting(f"space:{r['id']}", []), time.time())})  # fmt: skip
             except (EngineError, RepositoryError, OSError) as e:
                 out.append({**r, "error": str(e)})
         return out
@@ -955,9 +969,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return guarded(req, u, "delete job", j["name"] if j else str(jid), {"id": jid})
 
     @app.post("/api/jobs/{jid}/run")
-    def run_job(jid: int, req: Request, u=Run):
-        rid = engine.run_job(jid, u["name"])
-        log(req, u, "job started", str(jid))
+    def run_job(jid: int, req: Request, u=Run, vm: Annotated[str | None, Field(max_length=64)] = None):
+        rid = engine.run_job(jid, u["name"], vm)
+        log(req, u, "job started", f"{jid} {vm or ''}".strip())
         return {"run": rid}
 
     @app.get("/api/runs")
@@ -995,12 +1009,15 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     # ------------------------------------------------------------------ restore points
 
+    keeping = threading.Lock()
+
     @app.get("/api/points")
     def points(u=View):
-        out = []
+        out, kept = [], db.setting("kept", {})
         for r in db.q("SELECT id,name FROM repos"):
             try:
-                out += [{**p, "repo_name": r["name"]} for p in engine.points(r["id"])]
+                out += [{**p, "repo_name": r["name"], "kept": kept.get(f"{r['id']}/{p['vm_key']}/{p['id']}")}
+                        for p in engine.points(r["id"])]  # fmt: skip
             except (EngineError, RepositoryError, OSError):
                 continue
         return sorted(out, key=lambda p: -p["created"])
@@ -1009,12 +1026,26 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def verify_point(b: PointRef, req: Request, u=Run):
         return {"run": engine.verify(b.repo, b.vm_key, b.point, u["name"])}
 
+    @app.post("/api/points/keep")
+    def keep_point(b: KeepPoint, req: Request, u=Run):
+        p = engine.repo(b.repo).load_point(b.vm_key, b.point)
+        with keeping:
+            kept, k = db.setting("kept", {}), f"{b.repo}/{b.vm_key}/{b.point}"
+            kept.pop(k, None)
+            if b.keep:
+                kept[k] = b.note
+            db.set_setting("kept", kept)
+        log(req, u, "restore point kept" if b.keep else "restore point may expire", f"{p['vm_name']} {b.point}")
+        return {"ok": True}
+
     @app.post("/api/points/delete")
     def delete_point(b: DeletePoint, req: Request, u=Admin):
         prove(req, u, b.proof, f"delete {b.point}")
         p = engine.repo(b.repo).load_point(b.vm_key, b.point)
         if p.get("immutable_until", 0) > time.time():
             raise EngineError("This restore point is locked until its immutability period ends")
+        if f"{b.repo}/{b.vm_key}/{b.point}" in db.setting("kept", {}):
+            raise EngineError("This restore point is marked to be kept. Let it expire first, then delete it.")
         return guarded(req, u, "delete restore point", f"{p['vm_name']} {b.point}", b.model_dump(exclude={"proof"}))
 
     @app.post("/api/restore/vm")
@@ -1170,12 +1201,15 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/settings")
     def settings(u=Admin):
-        n, s = db.setting("notify", {}), db.setting("syslog", {})
+        n, s, speed = db.setting("notify", {}), db.setting("syslog", {}), db.setting("speed", {})
         n = {k: v for k, v in n.items() if k != "smtp_password"}
         return {"require_mfa": db.setting("require_mfa", False), "four_eyes": db.setting("four_eyes", False),
                 "maintenance_hour": db.setting("maintenance_hour", 12), "exclusions": db.setting("exclusions", []),
-                "nfs_address": db.setting("nfs_address", ""), "syslog_host": s.get("host", ""),
-                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"), **n}  # fmt: skip
+                "nfs_address": db.setting("nfs_address", ""), "report": db.setting("report", "off"),
+                "report_hour": db.setting("report_hour", 8), **{f"speed_{k}": speed.get(k, 0) for k in ("mb", "from", "to")},
+                "monitor": report.monitor_token(engine), "syslog_host": s.get("host", ""),
+                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"),
+                "smtp_port": 587, "smtp_tls": True, **n}  # fmt: skip
 
     @app.put("/api/settings")
     def save_settings(b: SettingsIn, req: Request, u=Admin):
@@ -1188,13 +1222,41 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         n["smtp_password"] = db.seal(b.smtp_password, "smtp").hex() if b.smtp_password else old.get("smtp_password", "")
         db.set_setting("notify", n)
         db.set_setting("syslog", {"host": b.syslog_host, "port": b.syslog_port, "proto": b.syslog_proto})
-        for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address"):
+        db.set_setting("speed", {"mb": b.speed_mb, "from": b.speed_from, "to": b.speed_to})
+        for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address", "report", "report_hour"):
             db.set_setting(k, getattr(b, k))
         log(req, u, "settings changed", f"require_mfa={b.require_mfa} four_eyes={b.four_eyes}")
         if db.setting("four_eyes", False) and not b.four_eyes:
             return guarded(req, u, "turn off approvals", "Second-person approval", {})
         db.set_setting("four_eyes", b.four_eyes)
         return {"ok": True}
+
+    @app.post("/api/settings/test-notice")
+    def test_notice(u=Admin):
+        title, text = report.summary(engine, 1)
+        try:
+            sent = engine.send(title, "test", f"This is a test from the backup server.\n\n{text}")
+        except Exception as e:  # noqa: BLE001 - the reason is the answer
+            raise EngineError(f"The message was not sent: {msg(e)}") from None
+        if not sent:
+            raise EngineError("Enter a webhook or an email address and mail server first")
+        return {"sent": sent}
+
+    @app.post("/api/settings/monitor")
+    def new_monitor(req: Request, u=Admin):
+        log(req, u, "monitor address", "created")
+        return {"token": report.monitor_token(engine, new=True)}
+
+    @app.get("/health/{token}")
+    def health(token: str, req: Request):
+        """For an uptime monitor. It answers 200 when all is well and 503 when somebody should look."""
+        want = report.monitor_token(engine)
+        auth._check_throttle(f"health:{ip(req)}")
+        if not want or not secrets.compare_digest(want.encode(), token.encode()):
+            auth._fail(f"health:{ip(req)}")
+            raise HTTPException(404)
+        ok, body = report.monitor(engine)
+        return JSONResponse(body, 200 if ok else 503)
 
     @app.get("/api/audit")
     def audit(u=Admin, before: int = 1 << 60, limit: int = 200):

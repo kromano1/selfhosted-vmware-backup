@@ -3,7 +3,8 @@
 **Automatically, on every change**
 - Repository: encryption, deduplication, corruption, tampering, clean-up, interrupted writes, index rebuild, copies
 - Engine against a simulated vCenter with the real VMware client library: full and incremental backups, retention, failures, crash clean-up, new-VM restore, roll-back, single disk, replicas, and starting a VM from a backup
-- File browsing and file-level backup on a real ext4 filesystem
+- File browsing, viewing and file-level backup on a real ext4 filesystem
+- Publishing a version and a server picking it up with its Windows app, between real git repositories
 - The NFS server, with an independent NFS client library and mounted by the Linux kernel
 - Sign-in, roles, approvals and the audit log, plus a check that every API route needs a session
 - Offsite copies to a folder and over a real SSH connection: resuming order, held-back deletions, damage repair, a changed host key
@@ -12,13 +13,12 @@
 - On real Ubuntu 24.04 and 26.04 machines, with real NFS and SMB servers: finding, testing, connecting and removing shares through the console, backing up, reading back and cleaning up data on each, and reconnecting by itself
 - On real Ubuntu 24.04 and 26.04 machines: the installer, an update started from the console's API, a broken version being undone with its settings, and the updater refusing unsigned, forged, renamed and older releases
 
+**Seen working on a real vSphere 8 with TrueNAS, once**
+- Connecting vCenter, a TrueNAS share over NFS, a filesystem-consistent snapshot, turning on change tracking, hot-adding a disk and reading it
+
 **Not tested anywhere yet**
-- The first release published to GitHub, and the Windows app fetching itself from one
-- A TrueNAS or other NAS product. The NFS and SMB servers in the tests are the ones that come with Ubuntu
-- The vCenter role script and the permission test. They are tested in real PowerShell against stand-ins, and against the simulator
-- Real vCenter and ESXi 7 or 8. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
-- The installer turning on `disk.EnableUUID`, and the restart that applies it. It is tested against the simulator.
-- Hot-adding a disk, and Linux finding it
+- Any restore on real ESXi hosts. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
+- ESXi 7
 - Real VSS quiescing through VMware Tools
 - ESXi mounting the NFS datastore, and Storage vMotion from it
 - SQL Server and Exchange restores, encrypted VMs, and new virtual TPMs

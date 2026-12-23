@@ -2,10 +2,18 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
-## 0.4.0
+## 1.0.0
 
+- Back up one VM at any time: open it and choose Back up now.
+- Keep a restore point for as long as you like, with a note, for example before an upgrade. Choose More next to it.
+- A VM that fails is tried again by itself. New jobs do this twice; set it in each job.
+- A speed limit for backups, all day or between the hours you choose, under Settings, General.
+- A daily or weekly summary by email or webhook, and a button to send a test message.
+- Repositories say when they will be full at the present pace, and the summary warns a month ahead.
+- An address for Uptime Kuma or another monitor, which tells you when backups need attention or the server is down.
 - Recovery lists every VM that has a backup, each with a Restore button. It also works while vCenter is away, and says so when a repository cannot be reached.
 - Look inside a backup and view its files without downloading them: text, logs, configuration files and pictures. Choose Files next to a VM in Recovery.
+- Fixed: General settings could not be saved on a new server without filling in a mail port.
 - Search everything from any page: VMs, restores, jobs, repositories, settings, users and past runs. Press Ctrl+K or /, or choose Search in the menu.
 - New versions are published by themselves once every check on GitHub has passed. You no longer need a signing key, though you can still use one.
 - The Windows app updates itself from this server, also when the GitHub repository is private.
