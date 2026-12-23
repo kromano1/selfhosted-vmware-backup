@@ -21,7 +21,7 @@ ROLES = {
 }
 IDLE = 30 * 60
 ABSOLUTE = 12 * 3600
-MIN_PASSWORD = 14
+MIN_PASSWORD = 10
 _ph = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
 _DUMMY = _ph.hash(secrets.token_hex(16))
 

@@ -54,6 +54,7 @@ def world(tmp_path):
     a = Client(app)
     a("POST", "/api/setup", {"token": "wrong", "name": "alex", "password": PW}, 403)
     a("POST", "/api/setup", {"token": "setupsetup", "name": "alex", "password": "short"}, 400)
+    a("POST", "/api/setup", {"token": "setupsetup", "name": "alex", "password": "q7-Lw2xVz"}, 400)  # nine characters
     a("POST", "/api/setup", {"token": "setupsetup", "name": "alex", "password": PW})
     a("POST", "/api/setup", {"token": "setupsetup", "name": "x", "password": PW}, 409)
     a("POST", "/api/login", {"name": "alex", "password": PW})
