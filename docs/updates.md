@@ -49,7 +49,7 @@ Give the key a passphrase, and keep a copy somewhere safe. With a key in `deploy
 ## Publishing a version
 
 1. Raise the version in the five places that hold it, and describe it in `CHANGELOG.md`. A test fails if they disagree.
-2. Push to `main`. When the checks pass, GitHub makes the tag and the release page (`deploy/publish.sh`). A push without a new version publishes nothing.
+2. Push to `main`. When the checks pass, GitHub makes the tag and the release page (`deploy/publish.sh`). A push without a new version publishes nothing. It runs only the main tests, about 7 minutes. A new version runs all of them, about 30, which matters because a private repository has 2,000 free minutes a month.
 
 If you sign releases yourself, wait for the checks, then run `./deploy/release.sh` on your own computer. It lists every commit since the last release, asks you to confirm, signs the version and publishes it with the Windows app.
 

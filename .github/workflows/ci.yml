@@ -1,28 +1,48 @@
 name: CI
+# Minutes on GitHub are limited for private repositories, so the long tests run only when they decide something:
+#   a push to main without a new version: the main tests once (about 7 minutes)
+#   a push to main with a new version:    everything (about 30 minutes), and it is published only if all of it passes
+#   changes to the documentation:         nothing
+# Pull requests are not tested by themselves. Run it by hand under Actions, CI, Run workflow, or let main do it.
 on:
   push:
     branches: [main]
-  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+    inputs:
+      everything: {description: "Run every test, as for a new version", type: boolean, default: false}
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 jobs:
   server:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, python: "3.12"}
-          - {os: ubuntu-26.04, python: "3.14"}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    outputs:
+      everything: ${{ steps.what.outputs.everything }}
+      agent: ${{ steps.what.outputs.agent }}
+    env: {PYTHON: "3.14"}
+    steps: &server_steps
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 0}
+      - name: Is this a new version?
+        id: what
+        env: {ASKED: "${{ inputs.everything }}"}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          if [[ "$ASKED" == true ]] || ! git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "everything=yes" >>"$GITHUB_OUTPUT"
+            # The guest agent takes two more machines. Its version number changes with every release, which is no reason to test it.
+            if [[ "$ASKED" == true || -z "$last" || -n "$(git diff -I'^\s*(const |var )?version *=' "$last" HEAD -- agent deploy/install-agent.sh deploy/install-agent.ps1)" ]]; then
+              echo "agent=yes" >>"$GITHUB_OUTPUT"
+            fi
+          fi
+          cat "$GITHUB_OUTPUT"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: {python-version: "${{ matrix.python }}"}
+        with: {python-version: "${{ env.PYTHON }}"}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with: {go-version: stable, cache: false}
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
@@ -57,7 +77,16 @@ jobs:
         run: sudo env "PATH=$PATH" "$(command -v python)" -m pytest -q -rs -k "ssh or kernel_client" -p no:cacheprovider
       - name: Windows client library
         run: dotnet build clients/windows/Smoke -c Release
+  server-older-ubuntu:
+    needs: server
+    if: needs.server.outputs.everything
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: {PYTHON: "3.12"}
+    steps: *server_steps
   install:
+    needs: server
+    if: needs.server.outputs.everything
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +109,8 @@ jobs:
           sudo dmesg | tail -20
           sudo tail -60 /var/lib/vmbackup-update/install.log
   agent:
+    needs: server
+    if: needs.server.outputs.agent
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +160,8 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: "agent-${{ runner.os }}", path: out, if-no-files-found: error}
   windows-app:
+    needs: server
+    if: needs.server.outputs.everything
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -156,9 +189,12 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: windows-app, path: out/VMwareBackup.exe, if-no-files-found: error}
   publish:
-    # A new version on main goes out by itself once everything above has passed.
-    needs: [server, install, agent, windows-app]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # A new version on main goes out by itself once everything above has passed. Only the agent may have been left out.
+    needs: [server, server-older-ubuntu, install, agent, windows-app]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.server.outputs.everything
+      && needs.server.result == 'success' && needs.server-older-ubuntu.result == 'success' && needs.install.result == 'success'
+      && needs.windows-app.result == 'success' && (needs.agent.result == 'success' || needs.agent.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

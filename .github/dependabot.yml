@@ -1,5 +1,7 @@
 version: 2
+# One pull request a month for each kind, instead of one for every package. They run no tests: main does, when you merge.
+# Security updates still come at once.
 updates:
-  - {package-ecosystem: pip, directory: /, schedule: {interval: weekly}}
-  - {package-ecosystem: github-actions, directory: /, schedule: {interval: weekly}}
-  - {package-ecosystem: gomod, directory: /agent, schedule: {interval: weekly}}
+  - {package-ecosystem: pip, directory: /, schedule: {interval: monthly}, groups: {python: {patterns: ["*"]}}, rebase-strategy: disabled}
+  - {package-ecosystem: github-actions, directory: /, schedule: {interval: monthly}, groups: {actions: {patterns: ["*"]}}, rebase-strategy: disabled}
+  - {package-ecosystem: gomod, directory: /agent, schedule: {interval: monthly}, groups: {go: {patterns: ["*"]}}, rebase-strategy: disabled}
