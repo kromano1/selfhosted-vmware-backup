@@ -1,12 +1,12 @@
 # When the backup server is gone
 
-You need two things: the repository folder, and its passphrase.
+You need the repository folder, and its passphrase if it has one.
 
 ## Rebuild the server
 
 1. Install the new server, and create an administrator.
 2. In the console, choose **Repositories > Add repository**, enter the NAS and the folder, and open the repository found there with its passphrase. If you only need a VM back, you can stop here: connect vCenter and restore.
-3. To bring back jobs, users and settings, find the newest settings file and load it:
+3. A repository without a passphrase holds no copy of the settings, because that copy contains passwords. Make the jobs again. Otherwise, to bring back jobs, users and settings, find the newest settings file and load it:
 
    ```bash
    sudo ls /mnt/vmbackup/*/*/settings

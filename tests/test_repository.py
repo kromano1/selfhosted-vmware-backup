@@ -14,6 +14,7 @@ from vmbackup.repository import (
     RepositoryError,
     Session,
     copy_point,
+    needs_passphrase,
 )
 
 PW = "correct horse battery"
@@ -42,6 +43,25 @@ def make_point(repo, data: bytes, pid="p1", **kw):
 def disk_bytes(repo, p):
     r = DiskReader(repo, p["disks"][0])
     return r.pread(r.size, 0)
+
+
+def test_a_repository_without_a_passphrase(tmp_path):
+    r = Repository.create(tmp_path / "r", "", tmp_path / "c")
+    data = secrets.token_bytes(BLOCK_SIZE + 5 * 512)
+    make_point(r, data)
+    r.close()
+    with pytest.raises(RepositoryError, match="has no passphrase"):
+        Repository.open(tmp_path / "r", PW, tmp_path / "c")  # a swapped repository must not pass for the protected one
+    r = Repository.open(tmp_path / "r", "", tmp_path / "c2")
+    assert not r.protected and disk_bytes(r, r.load_point("vm", "p1")) == data
+    r.close()
+    p = Repository.create(tmp_path / "p", PW, tmp_path / "c")
+    assert p.protected and needs_passphrase(tmp_path / "p") and not needs_passphrase(tmp_path / "r")
+    p.close()
+    with pytest.raises(RepositoryError, match="needs its passphrase"):
+        Repository.open(tmp_path / "p", "", tmp_path / "c")
+    with pytest.raises(RepositoryError, match="at least"):
+        Repository.create(tmp_path / "q", "short", tmp_path / "c")
 
 
 def packs(repo):
