@@ -192,6 +192,27 @@ def test_repository_secrets_and_step_up(world):
     assert (tmp / "r" / "vmbackup-repo.json").exists(), "removing a repository never deletes its data"
 
 
+def test_the_nas_can_be_left_to_compress(world):
+    _, db, engine, a, tmp = world
+    a.enrol()
+    rid = a("POST", "/api/repos", {"name": "r", "path": str(tmp / "r"), "passphrase": "x" * 20})["id"]
+    asked = "Backups are encrypted before they reach the storage"
+    ok = lambda: next(r["ok"] for r in a("GET", "/api/checkup") if r["name"] == asked)  # noqa: E731
+    assert a("GET", "/api/repos")[0]["nas"] is False, "this server does it, unless it is told not to"
+    assert ok()
+    a("PUT", f"/api/repos/{rid}/nas", {"on": True, "proof": {"password": "wrong", "code": ""}}, 403)
+    assert not engine.repo(rid).plain
+    a("PUT", f"/api/repos/{rid}/nas", {"on": True, "proof": a.proof(db)})
+    engine.close_repo(rid)
+    assert engine.repo(rid).plain and a("GET", "/api/repos")[0]["nas"] and not ok()
+    a("PUT", f"/api/repos/{rid}/nas", {"on": False})
+    assert not engine.repo(rid).plain and ok()
+    new = a("POST", "/api/repos", {"name": "n", "path": str(tmp / "n"), "nas": True})["id"]
+    assert engine.repo(new).plain
+    a("POST", f"/api/repos/{new}/delete", {"proof": a.proof(db)})
+    assert db.setting(f"nas:{new}") is None, "a later repository must not inherit it"
+
+
 def test_two_person_approval(world):
     _, db, _, a, tmp = world
     a.enrol()
@@ -536,8 +557,9 @@ def test_offsite_folder_copy(world, monkeypatch):
     assert "not ready" in r["error"]
 
 
+@pytest.mark.parametrize("plain", [False, True])
 @pytest.mark.parametrize("locked", [False, True])
-def test_offsite_copy_over_ssh(world, locked):
+def test_offsite_copy_over_ssh(world, locked, plain):
     import getpass
     import os
     import shutil
@@ -547,6 +569,7 @@ def test_offsite_copy_over_ssh(world, locked):
     if not sshd or os.geteuid() != 0:
         pytest.skip("needs root and an SSH server")
     db, engine, a, tmp, rid, repo, add = seeded(world)
+    engine.let_nas(rid, plain)
     data = add("p1")
     os.makedirs("/run/sshd", exist_ok=True)
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp / "hk")], check=True)

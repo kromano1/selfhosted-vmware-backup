@@ -146,6 +146,8 @@ class Target:
                 raise OffsiteError("The server's state folder cannot contain spaces")
             self.base += ["-e", " ".join(ssh)]
             root = f"{cfg['user']}@{cfg['host']}:{root}"
+        if cfg["kind"] in ("link", "ssh") and any(r.id == repo_id and r.plain for r in list(engine._repos.values())):
+            self.base.append("--compress")  # the files are stored as they are, and the line is the slow part
         self.root = root
         self.dest = f"{root}/{repo_id}"
 

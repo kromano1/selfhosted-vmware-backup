@@ -73,6 +73,13 @@ jobs:
           python tests/fix_vcsim.py "$RUNNER_TEMP/govmomi"
           (cd "$RUNNER_TEMP/govmomi/vcsim" && go build -o "$RUNNER_TEMP/vcsim" .)
           cd agent && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/vmbackup-agent" .
+      - name: A ZFS pool, as on TrueNAS
+        run: |
+          sudo apt-get install -yq --no-install-recommends zfsutils-linux
+          sudo modprobe zfs
+          truncate -s 3G "$RUNNER_TEMP/zfs.img"
+          sudo zpool create -O compression=lz4 -O dedup=on -O recordsize=1M vmbtest "$RUNNER_TEMP/zfs.img"
+          echo VMBACKUP_ZPOOL=vmbtest >>"$GITHUB_ENV"
       - name: Tests
         run: VCSIM="$RUNNER_TEMP/vcsim" VMBACKUP_AGENT="$RUNNER_TEMP/vmbackup-agent" pytest -q -rs
       - name: Tests that need root (SSH server, and mounting the NFS datastore with the Linux kernel, and WireGuard)

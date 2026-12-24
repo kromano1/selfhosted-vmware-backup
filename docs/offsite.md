@@ -78,12 +78,12 @@ Choose the NAS and the share, and this server connects it, the same way as for a
 
 ## What it does
 
-- Sends only new files, already compressed and encrypted.
+- Sends only new files, already compressed and encrypted. If you let the NAS compress a repository, its files are neither. They are then compressed for the way over a link or SSH, but lie unencrypted on the other NAS.
 - Sends four files at once, because one connection alone cannot fill a long line.
 - Tries again by itself after a dropped connection, for up to an hour without any progress, and carries on where it stopped.
 - Copies data first and restore points last, so the other side never lists a backup it cannot restore.
 - Refuses to run if a share is not connected, instead of filling this server's disk.
-- Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase.
+- Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase and does not leave compression to the NAS.
 
 ### How fast it is
 

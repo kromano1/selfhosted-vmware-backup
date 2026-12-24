@@ -179,3 +179,51 @@ def test_path_traversal_blocked(repo, bad):
         repo.load_point("vm", bad)
     with pytest.raises(RepositoryError):
         repo.load_point(bad, "p1")
+
+
+def test_a_repository_that_leaves_shrinking_to_the_nas(repo, tmp_path):
+    text = (b"the same words again and again " * 40000)[:BLOCK_SIZE]
+    before = secrets.token_bytes(BLOCK_SIZE)
+    make_point(repo, before + text, pid="sealed")
+    assert not any(text in f.read_bytes() for f in packs(repo))
+    repo.plain = True
+    old = set(packs(repo))
+    data = before + text[::-1] + bytes(BLOCK_SIZE) + secrets.token_bytes(BLOCK_SIZE) + b"tail" * 100
+    p, s = make_point(repo, data, pid="open")
+    assert disk_bytes(repo, p)[: len(data)] == data
+    (new,) = set(packs(repo)) - old
+    raw = new.read_bytes()
+    at = raw.index(text[::-1])
+    assert at % BLOCK_SIZE == 0 and before not in raw, "lined up for the NAS, and what is here already is not sent again"
+    assert len(raw) < 3 * BLOCK_SIZE + 4096, "small pieces fill the hole that lining up leaves"
+    assert repo.verify_point(p)["errors"] == []
+
+    repo.plain = False  # both kinds live side by side, whatever is chosen now
+    make_point(repo, data[::-1], pid="again")
+    ids = {q["id"] for q in repo.list_points()}
+    repo.close()
+    other = Repository.open(repo.path, PW, tmp_path / "elsewhere", read_only=True)
+    assert ids == {"sealed", "open", "again"}
+    assert all(other.verify_point(q)["errors"] == [] for q in other.list_points())
+    other.close()
+
+
+def test_changed_data_is_noticed_without_encryption(repo):
+    repo.plain = True
+    p, _ = make_point(repo, secrets.token_bytes(2 * BLOCK_SIZE))
+    (f,) = packs(repo)
+    raw = bytearray(f.read_bytes())
+    raw[BLOCK_SIZE + 5] ^= 1
+    f.write_bytes(raw)
+    assert "damaged" in repo.verify_point(p)["errors"][0]
+
+
+def test_clean_up_of_plain_packs(repo):
+    repo.plain = True
+    a, b = secrets.token_bytes(4 * BLOCK_SIZE), secrets.token_bytes(BLOCK_SIZE)
+    make_point(repo, a + b, pid="p1")
+    p2, _ = make_point(repo, b, pid="p2")
+    repo.delete_point("vm", "p1")
+    r = repo.collect_garbage()
+    assert r["packs_rewritten"] and r["freed"] > 3 * BLOCK_SIZE
+    assert disk_bytes(repo, p2)[: len(b)] == b and b in b"".join(f.read_bytes() for f in packs(repo))

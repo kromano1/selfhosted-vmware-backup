@@ -7,7 +7,7 @@
 3. Your *before* script runs in the guest, then VMware Tools quiesces it and vCenter takes a snapshot. Your *after* script runs straight away, so the application is held only for seconds.
 4. vCenter says which areas changed since the last backup.
 5. The snapshot's disks are hot-added to the backup server, read-only in effect, and the changed 1 MB blocks are read.
-6. Each block is hashed. New ones are compressed, encrypted and stored. All-zero blocks take no space.
+6. Each block is hashed. New ones are compressed, encrypted and stored, unless you [leave that to the NAS](#compression-deduplication-and-encryption). All-zero blocks take no space.
 7. The disks are detached, **then** the snapshot is removed. That order matters: the other way round leaves the VM needing consolidation.
 8. The manifest is written last, after everything it refers to is safely on disk.
 
@@ -34,6 +34,23 @@ settings/<date>.json    an encrypted copy of the server's own settings
 ```
 
 Files are created or deleted, never changed. Clean-up refuses to delete anything if a single manifest cannot be read.
+
+## Compression, deduplication and encryption
+
+This server does all three by itself, for every backup. A block that is already in the repository, from any VM, job or date, is not stored again. New blocks are compressed with zstd and then encrypted. That is the right choice for nearly every NAS, and other backup products start the same way.
+
+### Letting the NAS do it
+
+Some prefer to leave this to the storage, such as ZFS on TrueNAS. Encrypted data can be neither compressed nor deduplicated, so the NAS has to get the blocks unencrypted. Under **Repositories**, choose **Compression** and tick **Let the NAS deduplicate and compress**. You can also tick it when you add a repository.
+
+- New blocks are then stored as they are, each at a whole multiple of 1 MB in its file, so that the filesystem can line them up.
+- **Whoever can read the share, its snapshots or the offsite copy can read your VMs.** Use an encrypted dataset, here and on the other NAS. The lists of restore points stay encrypted, and changed data is still noticed.
+- A block that is already in the repository is still not sent again, because incremental backups are built on that. So deduplication on the NAS finds only what several repositories, or other data, have in common. Most of the gain is from its compression.
+- The amounts in this console are from before the NAS compresses. It shows its own.
+- More data goes over your network. An offsite copy over a link or SSH is compressed on the way.
+- You can switch at any time. It counts for data stored from then on, and clean-up converts older data when it rewrites it.
+
+On TrueNAS, set the dataset's **Compression level** to LZ4 or ZSTD and its **Record size** to 1M. **ZFS deduplication** is optional. Its table needs roughly 3 GB of memory for every 10 TB at that record size, and about eight times as much at the usual 128K. Turning it off later does not undo it for data that is already there.
 
 ## Starting a VM from a backup
 

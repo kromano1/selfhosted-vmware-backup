@@ -15,6 +15,9 @@ Design rules that keep it safe:
 * A chunk id is a keyed BLAKE2b of the plaintext. It is the GCM associated data and is
   recomputed on read, so swapped, truncated or corrupted chunks are always detected.
 * The chunk index is a disposable local cache; it is rebuilt from pack footers.
+* In a repository that leaves shrinking to the NAS, new chunks are stored as they are: neither compressed
+  nor encrypted, and full blocks at whole multiples of BLOCK_SIZE, so that a filesystem can compress and
+  deduplicate them. Footers and manifests stay encrypted, and the keyed chunk id still reveals any change.
 """
 
 from __future__ import annotations
@@ -49,6 +52,7 @@ MAGIC = b"VMBKPCK1"
 HEADER = len(MAGIC) + 16
 FOOTER_NONCE = b"\xff" * 12
 ENTRY = struct.Struct(">32sQIIB")
+PACKED, PLAIN = 1, 2  # flags of a chunk: compressed, and stored without encryption
 HOLE = b"\0" * 32
 ZEROS = bytes(BLOCK_SIZE)
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -171,6 +175,7 @@ class Repository:
         self.protected = protected
         self.id = repo_id
         self.read_only = read_only
+        self.plain = False  # leave compression, and with it encryption, to the NAS for what is written from now on
         self.lock = RWLock()
         self._id_key = _hkdf(master, None, b"vmbackup chunk id")
         self._pack_root = _hkdf(master, None, b"vmbackup pack root")
@@ -335,8 +340,8 @@ class Repository:
                 with open(self._pack_path(pack), "rb") as f:
                     f.seek(off)
                     blob = f.read(clen)
-                data = self._pack_cipher(pack).decrypt(seq.to_bytes(12, "big"), blob, cid)
-                if flags & 1:
+                data = blob if flags & PLAIN else self._pack_cipher(pack).decrypt(seq.to_bytes(12, "big"), blob, cid)
+                if flags & PACKED:
                     data = zstandard.ZstdDecompressor().decompress(data, max_output_size=rlen)
                 if len(data) != rlen or self.chunk_id(data) != cid:
                     raise IntegrityError("content hash mismatch")
@@ -557,19 +562,30 @@ class _Pack:
         self.f = os.fdopen(os.open(self.tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
         self.f.write(MAGIC + self.id)
         self.off = HEADER
+        self.gap = (0, 0)  # the largest hole that lining up a plain block left behind
         self.entries: list[tuple] = []
 
     def append(self, cid: bytes, body: bytes, rlen: int, flags: int) -> int:
         seq = len(self.entries)
-        blob = self.cipher.encrypt(seq.to_bytes(12, "big"), body, cid)
+        blob = body if flags & PLAIN else self.cipher.encrypt(seq.to_bytes(12, "big"), body, cid)
+        at, n = self.off, len(blob)
+        if flags & PLAIN and n == BLOCK_SIZE:
+            at = -(-at // BLOCK_SIZE) * BLOCK_SIZE
+            if at - self.off > self.gap[1] - self.gap[0]:
+                self.gap = (self.off, at)
+        elif n <= self.gap[1] - self.gap[0]:
+            at = self.gap[0]
+            self.gap = (at + n, self.gap[1])
+        self.f.seek(at)
         self.f.write(blob)
-        self.entries.append((cid, self.off, len(blob), rlen, flags, seq))
-        self.off += len(blob)
-        return len(blob)
+        self.entries.append((cid, at, n, rlen, flags, seq))
+        self.off = max(self.off, at + n)
+        return n
 
     def finish(self) -> None:
         raw = b"".join(ENTRY.pack(*e[:5]) for e in self.entries)
         foot = self.cipher.encrypt(FOOTER_NONCE, raw, b"footer")
+        self.f.seek(self.off)
         self.f.write(foot + struct.pack(">I", len(foot)))
         self.f.flush()
         os.fsync(self.f.fileno())
@@ -630,12 +646,15 @@ class Session:
             if cid in self._mine:
                 return cid
             self._mine.add(cid)
-        c = getattr(self._tls, "z", None)
-        if c is None:
-            c = self._tls.z = zstandard.ZstdCompressor(level=self.level)
-        packed = c.compress(data)
-        flags = 1 if len(packed) < len(data) * 0.97 else 0
-        body = packed if flags else bytes(data)
+        if self.repo.plain:
+            flags, body = PLAIN, bytes(data)
+        else:
+            c = getattr(self._tls, "z", None)
+            if c is None:
+                c = self._tls.z = zstandard.ZstdCompressor(level=self.level)
+            packed = c.compress(data)
+            flags = PACKED if len(packed) < len(data) * 0.97 else 0
+            body = packed if flags else bytes(data)
         with self._slots:
             with self._m:
                 pack = self._free.pop() if self._free else None

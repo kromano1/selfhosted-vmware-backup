@@ -2,6 +2,11 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.7.0
+
+- Each repository can now let the NAS deduplicate and compress, such as TrueNAS with ZFS. It is off to begin with, and this server goes on deduplicating, compressing and encrypting by itself. Find it under Repositories, Compression, or when you add a repository.
+- With it on, new backups are stored unencrypted, because a NAS cannot make encrypted data smaller. The console says so before you confirm with your password. Use an encrypted dataset.
+
 ## 1.6.0
 
 - Pause, resume and cancel a running job, right on the Jobs page, in the window about the run and in the Windows app. A paused job goes on where it was, and does so by itself after 4 hours, because the snapshot of the VM grows while it waits.

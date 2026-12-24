@@ -5,7 +5,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <NoWarn>CA1001;CA1303;CA1716;CA1724;CA1848;CA1873;CA2007</NoWarn>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
     <Product>Selfhosted VMware Backup</Product>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>

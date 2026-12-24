@@ -2,6 +2,7 @@
 
 **Automatically, on every change**
 - Repository: encryption, deduplication, corruption, tampering, clean-up, interrupted writes, index rebuild, copies
+- Leaving compression and deduplication to the NAS, on a real ZFS pool
 - Engine against a simulated vCenter with the real VMware client library: full and incremental backups, retention, failures, crash clean-up, restore somewhere else with other settings, restore in place of a VM that exists and of one that was deleted, single disk, replicas, and starting a VM from a backup
 - Alerts: what each service is sent, its size limits, retries, and that a token never goes to another server or into an error
 - File browsing, viewing and file-level backup on a real ext4 filesystem

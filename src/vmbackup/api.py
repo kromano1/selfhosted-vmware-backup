@@ -163,6 +163,12 @@ class RepoIn(M):
     share: Share | None = None
     passphrase: Secret = ""
     create: bool = True
+    nas: bool = False
+
+
+class NasIn(M):
+    on: bool
+    proof: Proof = Proof()
 
 
 class CredIn(M):
@@ -551,7 +557,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if s := db.setting(f"share:{a['id']}"):
             storage.ask("remove", name=s["name"])
         _forget(a["id"], db.setting(f"offsite:{a['id']}") or {})
-        for k in ("offsite", "offsite_next", "offsite_state", "share"):
+        for k in ("offsite", "offsite_next", "offsite_state", "share", "nas"):
             db.x("DELETE FROM settings WHERE k=?", f"{k}:{a['id']}")
 
     def _delete_job(a: dict) -> None:
@@ -917,7 +923,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             try:
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
                 out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own,
-                            "protected": engine.repo(r["id"]).protected,
+                            "protected": engine.repo(r["id"]).protected, "nas": engine.repo(r["id"]).plain,
                             "days_left": report.days_left(db.setting(f"space:{r['id']}", []), time.time())})  # fmt: skip
             except (EngineError, RepositoryError, OSError) as e:
                 out.append({**r, "error": str(e)})
@@ -1001,6 +1007,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                        "If that fails on a NAS share, give the share to one account on the NAS.")  # fmt: skip
             raise EngineError(why) from e
         rid = db.x("INSERT INTO repos(name,path,passphrase) VALUES(?,?,?)", b.name, path, db.seal(b.passphrase, f"repo:{path}"))
+        if b.nas and b.create:
+            engine.let_nas(rid, True)
+            log(req, u, "repository leaves encryption to the NAS", b.name)
         log(req, u, "repository added", f"{path} on {b.share.host} {b.share.share}" if b.share else path)
         return rid
 
@@ -1011,6 +1020,17 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             raise EngineError("Delete the jobs that use this repository first")
         r = db.one("SELECT name FROM repos WHERE id=?", rid)
         return guarded(req, u, "remove repository", r["name"] if r else str(rid), {"id": rid})
+
+    @app.put("/api/repos/{rid}/nas")
+    def set_nas(rid: int, b: NasIn, req: Request, u=Admin):
+        r = db.one("SELECT name FROM repos WHERE id=?", rid)
+        if not r:
+            raise EngineError("Repository not found")
+        if b.on:
+            prove(req, u, b.proof, "turn off encryption")
+        engine.let_nas(rid, b.on)
+        log(req, u, "repository leaves encryption to the NAS" if b.on else "repository encrypts again", r["name"])
+        return {"ok": True}
 
     @app.post("/api/repos/{rid}/maintain")
     def maintain(rid: int, req: Request, u=Admin):

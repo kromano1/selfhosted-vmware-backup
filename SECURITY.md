@@ -6,7 +6,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 
 | Risk | Control |
 |---|---|
-| Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. **This needs a passphrase, which is optional.** Without one the key lies beside the backups, and whoever can read the folder can read them. |
+| Someone copies the repository | Every chunk, block map and manifest is AES-256-GCM encrypted. The key is wrapped with Argon2id over your passphrase. Only file sizes and dates are visible. **This needs a passphrase, which is optional.** Without one the key lies beside the backups, and whoever can read the folder can read them. The same goes for a repository that you set to [let the NAS compress](docs/how-it-works.md#compression-deduplication-and-encryption), whose blocks are stored without encryption. It is off unless an administrator confirms it with their password. |
 | Someone alters the repository | Each piece is authenticated and bound to its identity, so changed, swapped or truncated data fails to restore instead of restoring wrongly. |
 | Stolen console password | Two-factor sign-in is available to every user, and an administrator can require it for everyone. It is off by default. Codes work once. Repeated failures are slowed per account and per address. |
 | A stolen session | Destructive actions ask for the password and a code again. Sessions end after 30 minutes idle or 12 hours. Cookies are `HttpOnly`, `Secure` and `SameSite=Strict`. |

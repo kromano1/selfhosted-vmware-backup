@@ -237,6 +237,9 @@ def self_check(engine) -> list[dict]:
     open_ = [r["name"] for r in db.q("SELECT * FROM repos") if not db.unseal(r["passphrase"], f"repo:{r['path']}")]
     rule("Every repository has a passphrase", not open_,
          f"Anyone who can read the storage can read these backups: {', '.join(open_)}. Only a new repository can have one.")  # fmt: skip
+    bare = [r["name"] for r in db.q("SELECT id,name FROM repos") if db.setting(f"nas:{r['id']}")]
+    rule("Backups are encrypted before they reach the storage", not bare,
+         f"Left to the NAS for {', '.join(bare)}. Use an encrypted dataset, or change it under Repositories.", "repos")  # fmt: skip
     vcs = db.q("SELECT name,fingerprint,user FROM vcenters")
     builtin = any(v["user"].lower().startswith("administrator@") for v in vcs)
     rule("vCenter does not use a built-in administrator", not builtin,

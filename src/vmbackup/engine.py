@@ -380,10 +380,18 @@ class Engine:
                     raise EngineError("Repository not found")
                 pw = self.db.unseal(r["passphrase"], f"repo:{r['path']}")
                 self._repos[rid] = Repository.open(r["path"], pw, self.state / "cache")
+                self._repos[rid].plain = bool(self.db.setting(f"nas:{rid}"))
             repo = self._repos[rid]
             if not (repo.path / "vmbackup-repo.json").exists():
                 raise EngineError(f"Repository folder {repo.path} is not available. Is the share mounted?")
             return repo
+
+    def let_nas(self, rid: int, on: bool) -> None:
+        """Leave compression, deduplication and encryption of new backups to the NAS, or do them here again."""
+        with self._m:
+            self.db.set_setting(f"nas:{rid}", on)
+            if rid in self._repos:
+                self._repos[rid].plain = on
 
     def close_repo(self, rid: int) -> None:
         with self._m:
