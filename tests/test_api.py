@@ -466,6 +466,10 @@ def test_offsite_folder_copy(world, monkeypatch):
     copy = far / repo.id
     finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
     assert read_copy(copy, tmp, "p1") == one and read_copy(copy, tmp, "p2") == two
+    done = json.loads(db.one("SELECT stats FROM runs ORDER BY id DESC LIMIT 1")["stats"])
+    assert done["done"] == done["total"] > len(one), "the progress bar gets to the end, with any version of rsync"
+    for line in ("  2,097,152 100%    1.00MB/s", "  2,097,152B 100%    1.00MB/s", "        2097152  50%  1.00MB/s"):
+        assert offsite.PROGRESS.match(line)[1].replace(",", "") == "2097152"
     finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/check")["run"])
 
     # What is deleted here stays there, and can still be restored from there.

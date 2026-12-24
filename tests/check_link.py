@@ -95,6 +95,7 @@ def main(call, proof):
         assert s["space"][1] > 1e9, s
         log = call("GET", f"/api/runs/{s['last']['id']}")["log"]
         print("   ", log[-1]["msg"], flush=True)
+        assert "402.7 MB sent at" in log[-1]["msg"], "what was sent is counted"
         dev, theirs = f"vmb-r{rid}", json.loads(Path(f"/etc/vmbackup/links/r{rid}.json").read_text())
         print("    ", sh(f"ip route show {theirs['theirs']}", stdout=subprocess.PIPE).strip(), flush=True)
         if side == "here":

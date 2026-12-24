@@ -2,6 +2,10 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.5.1
+
+- Fixed: on Ubuntu 26.04 an offsite copy showed no progress and said that 0 MB was sent, although everything was copied.
+
 ## 1.5.0
 
 - Copy your backups to another NAS over the internet without a VPN of your own. Open one port on either router, or none with a free Tailscale account, and paste one text into the other NAS. The console makes the keys, shows when the other NAS makes contact, and starts the first copy.

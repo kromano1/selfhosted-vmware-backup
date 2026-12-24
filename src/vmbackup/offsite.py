@@ -40,7 +40,7 @@ LISTED = re.compile(r"^-\S+\s+([\d,.]+) (\d{4}/\d\d/\d\d) \d\d:\d\d:\d\d (.+)$")
 PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,300}$")
 HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$", re.I)
-PROGRESS = re.compile(r"^\s*([\d,]+)\s+\d+%")
+PROGRESS = re.compile(r"^\s*([\d,]+)B?\s+\d+%")  # rsync 3.5 writes a B after the number
 
 
 class OffsiteError(Exception):
@@ -117,7 +117,7 @@ class Target:
         check_config(cfg)
         self.cfg = cfg
         # No --protect-args: rrsync refuses it, and PATH already limits what a path can contain.
-        self.base = [_tool("rsync"), "--timeout=120"]
+        self.base = [_tool("rsync"), "--timeout=120", "--no-human-readable"]
         self.env = None
         root = cfg["path"].rstrip("/")
         if cfg["kind"] == "link":
