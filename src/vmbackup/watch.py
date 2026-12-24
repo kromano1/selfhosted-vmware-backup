@@ -170,7 +170,8 @@ def coverage(engine) -> list[dict]:
                     newest[p["vm_key"]] = p
         except Exception as e:  # noqa: BLE001 - one offline repository must not hide the report
             print(f"Coverage: {e}", flush=True)
-    jobs = [{**json.loads(j["spec"]), "id": j["id"]} for j in engine.db.q("SELECT id,spec FROM jobs WHERE enabled=1")]
+    rows = engine.db.q("SELECT id,name,spec FROM jobs WHERE enabled=1")
+    jobs = [{**json.loads(j["spec"]), "id": j["id"], "name": j["name"]} for j in rows]
     from . import goals  # it needs this module too
 
     aims, now = goals.load(engine.db), time.time()
@@ -197,12 +198,17 @@ def coverage(engine) -> list[dict]:
             aim = goals.for_vm(aims, its)
             seconds = p.get("seconds") or 0 if p else 0
             own = same_uuid(v.uuid, vc["proxy_uuid"])
-            skip = "This backup server" if own else "Replica" if v.instance_uuid in standby else (
-                "Running from a backup" if v.moref in temporary else "Excluded" if v.instance_uuid in never else "")
+            by = [j["name"] for j in mine if j.get("select") == "all" and v.instance_uuid in j.get("vms", [])]
+            kind, skip = (
+                ("self", "This backup server, which cannot back itself up") if own else
+                ("replica", "A replica that this server keeps ready") if v.instance_uuid in standby else
+                ("temporary", "Runs from a backup right now") if v.moref in temporary else
+                ("never", "Set to never be backed up, under Settings, General") if v.instance_uuid in never else
+                ("job", f"Left out in the job {' and '.join(by)}") if by and not its else ("", ""))  # fmt: skip
             out.append({
                 "vcenter": vc["id"], "vcenter_name": vc["name"], "moref": v.moref, "name": v.name, "path": v.path,
                 "key": v.instance_uuid, "uuid": v.uuid, "power": v.power, "guest": v.guest, "tools": v.tools,
-                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "covered": bool(its),
+                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "skip": kind, "covered": bool(its),
                 "last": p["created"] if p else None, "consistency": p.get("consistency") if p else None,
                 "kind": p["kind"] if p else None, "seconds": seconds, "jobs": [j["id"] for j in its], **aim,
                 "late": goals.late(p["created"] if p else None, aim["rpo_hours"] if aims["set"] else None, seconds, now),

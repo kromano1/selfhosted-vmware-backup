@@ -86,9 +86,10 @@ function form(fields, values = {}) {
   const box = h("div");
   let host = box;
   const read = () => Object.fromEntries(Object.entries(inputs).map(([k, f]) => [k, f.get()]));
-  const refresh = () => { const v = read(); for (const f of fields) if (f.show && wraps[f.k]) wraps[f.k].hidden = !f.show(v); };
+  const refresh = () => { const v = read(); for (const f of fields) { if (f.show && wraps[f.k]) wraps[f.k].hidden = !f.show(v); if (f.live) wraps[f.k].replaceChildren(...[f.live(v)].flat().filter(Boolean)); } };
   for (const f of fields) {
-    if (f.group) { host = h("fieldset", null, h("legend", null, f.group), f.hint && h("p.quiet.small", null, f.hint)); wraps[f.k] = host; box.append(host); continue; }
+    if (f.group) { host = f.fold ? h("details.fold", null, h("summary", null, f.group)) : h("fieldset", null, h("legend", null, f.group), f.hint && h("p.quiet.small", null, f.hint)); wraps[f.k] = host; box.append(host); continue; }
+    if (f.live) { host.append(wraps[f.k] = h("div.sum", { role: "status" })); continue; }
     if (f.note) { host.append(wraps[f.k] = f.note); continue; }
     const id = `f-${f.k}-${Math.random().toString(36).slice(2, 7)}`, v = values[f.k] ?? f.value;
     let el, get;
@@ -114,7 +115,8 @@ function form(fields, values = {}) {
         el = h("input", { id, type: f.type || "text", autocomplete: f.auto || "off", min: f.min, max: f.max, step: f.step, inputmode: f.mode, placeholder: f.ph, spellcheck: "false" }); el.value = v ?? "";
         get = () => f.type === "number" ? Number(el.value) : f.type === "password" ? el.value : el.value.trim();
       }
-      wraps[f.k] = h("div.f", null, h("label", { for: id }, f.label), el, f.hint && h("p.hint", null, f.hint));
+      if (f.unit) el.setAttribute("aria-label", `${f.label}, in ${f.unit}`);
+      wraps[f.k] = f.unit ? h("div.f.say", null, h("label", { for: id }, f.label), el, h("span", null, f.unit), f.hint && h("p.hint", null, f.hint)) : h("div.f", null, h("label", { for: id }, f.label), el, f.hint && h("p.hint", null, f.hint));
     }
     el?.addEventListener("input", () => { f.change?.(read(), inputs); refresh(); });
     inputs[f.k] = { get, el };
@@ -324,11 +326,11 @@ VIEWS.vms = async () => {
   const row = (v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
     td(h("b", null, v.name), h("div.small.quiet", null, [v.guest || "Unknown guest", v.size && fmt(v.size)].filter(Boolean).join(", "))), td(strip(by.get(v.key) || [])),
     td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(by.get(v.key)?.length ? plural(by.get(v.key).length, "point") : "None"),
-    td(v.excluded ? h("span.quiet", null, v.why) : !v.covered ? mark("bad", "No job") : late(v) ? mark("warn", "Overdue") : mark("good", "Protected")));
-  const body = h("tbody", null, vms.map(row));
+    td(!v.covered ? mark("bad", "No job") : late(v) ? mark("warn", "Overdue") : mark("good", "Protected")));
+  const body = h("tbody", null, vms.filter((v) => !v.excluded).map(row)), out = vms.filter((v) => v.excluded);
   return [
     top(open.length || stale.length ? `${good} of ${inScope.length} virtual machines are protected` : `All ${inScope.length} virtual machines are protected`,
-      [open.length && `${open.length} not in any job`, stale.length && `${stale.length} without a recent enough backup`].filter(Boolean).join(", ") || "Every VM in scope has a recent enough backup.",
+      [open.length && `${open.length} not in any job`, stale.length && `${stale.length} without a recent enough backup`, out.length && `${out.length} excluded: ${some(out.map((v) => v.name))}`].filter(Boolean).join(", ") || "Every VM has a recent enough backup.",
       h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
     h("dl.facts", null,
       live ? fact("Running now", btn(live.title, async () => watchRun(live.id), "link"), mini(live.stats) || "Starting") : fact("Last run", last ? state(last.status) : "Not yet", last && `${last.title}, ${ago(last.ended)}`),
@@ -338,6 +340,9 @@ VIEWS.vms = async () => {
     h("div.sheet", null, h("table.timeline", null, h("thead", null, h("tr", null, ["Virtual machine", "Last 30 days", "Newest backup", "Kept", "Status"].map((x) => h("th", { scope: "col" }, x)))),
       h("tbody.sum", null, h("tr", null, td(h("b", null, "New data stored"), h("div.small.quiet", null, `${fmt(vol.total)} in 30 days`)), td(vol.el, axis()), h("td", { colspan: 3 }, h("div.small.quiet", null, `Busiest day: ${fmt(vol.max)}`)))), body)),
     h("div.legend", null, h("span", null, h("i.k1"), "Application- or filesystem-consistent"), h("span", null, h("i.k2"), "Crash-consistent"), h("span", null, h("i.k3"), "No restore point")),
+    out.length > 0 && [h("h2", null, `Excluded VMs, which are not backed up (${out.length})`), h("p.quiet", null, "Left out on purpose, so they do not count above and cause no warnings."),
+      table(["Virtual machine", "Why", "Newest backup", ""], out.map((v) => h("tr", null, td(btn(v.name, () => go("point", v.key, v), "link")), td(v.why), td(v.last ? ago(v.last) : "Never"),
+        h("td.act", null, can("admin") && v.skip === "job" && btn("Change the job", () => editJob(jobs.find((j) => j.select === "all" && j.vms.includes(v.key)))), can("admin") && v.skip === "never" && btn("Change the setting", () => { tab = "general"; go("settings"); })))), "")],
     gone.length > 0 && [h("h2", null, "Deleted or missing VMs with backups"), h("p.quiet", null, "These are no longer in vCenter, but you can still restore them."),
       table(["Virtual machine", "Last 30 days", "Newest backup"], gone.map((k) => { const p = by.get(k)[0]; return h("tr.pick", { tabindex: "0", onclick: () => go("point", k, null), onkeydown: (e) => e.key === "Enter" && go("point", k, null) }, td(h("b", null, p.vm_name)), td(strip(by.get(k))), td(ago(p.created))); }), "")],
   ];
@@ -350,7 +355,7 @@ VIEWS.point = async (key, vm) => {
   const stored = pts.reduce((a, p) => a + (p.stored || 0), 0), locked = pts.filter((p) => p.immutable_until > Date.now() / 1000).length;
   const name = vm?.name || pts[0]?.vm_name || "Virtual machine";
   return [h("p", null, btn("All virtual machines", () => go("vms"), "link")),
-    top(name, [vm && [vm.guest, vm.disks && plural(vm.disks, "disk"), vm.vcenter_name].filter(Boolean).join(", "), pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet"].filter(Boolean).join(". "), vm && !vm.excluded && can("run") && btn("Back up now", () => backupNow(vm), pts.length ? "" : "main")),
+    top(name, [vm && [vm.guest, vm.disks && plural(vm.disks, "disk"), vm.vcenter_name].filter(Boolean).join(", "), pts.length ? `${plural(pts.length, "restore point")}, back to ${when(pts.at(-1).created)}` : "No restore points yet", vm?.excluded && `Not backed up: ${vm.why[0].toLowerCase()}${vm.why.slice(1)}`].filter(Boolean).join(". "), vm && !vm.excluded && can("run") && btn("Back up now", () => backupNow(vm), pts.length ? "" : "main")),
     h("dl.facts", null, fact("Newest backup", pts.length ? ago(pts[0].created) : "Never", pts.length && CONSISTENT[pts[0].consistency]), fact("Next backup", next ? when(next) : "None scheduled", mine.map((j) => j.name).join(", ") || "Not in any job"),
       fact("Space added", fmt(stored), "New data across all restore points"), fact("Locked against deletion", locked ? `${locked} of ${pts.length}` : "None", locked ? "Nobody can delete these yet" : "Set a lock period in the job")),
     pts.length > 0 && h("div.sheet.pad", null, h("h2", null, "Last 30 days"), h("div.big", null, volume(pts).el, strip(pts), axis())),
@@ -550,13 +555,37 @@ async function exchange(id, files) {
 
 // ---------------------------------------------------------------- jobs
 const scheduleText = (s) => s.type === "manual" ? "Only when started" : s.type === "interval" ? `Every ${plural(s.hours, "hour")}` : `${!s.days?.length || s.days.length === 7 ? "Every day" : s.days.map((d) => DAYS[d]).join(", ")} at ${s.time}`;
+// Which VMs a job does not back up, and why. Said by name wherever a job is shown.
+const some = (l, n = 6) => l.length > n + 1 ? `${l.slice(0, n).join(", ")} and ${l.length - n} more` : l.join(", ");
+const FIXED = ["self", "replica", "temporary", "never"];
+function leftOut(vms, spec, id) {
+  const here = vms.filter((v) => v.vcenter === spec.vcenter).sort((a, b) => a.name.localeCompare(b.name)), set = new Set(spec.vms), out = [];
+  for (const v of here) {
+    if (FIXED.includes(v.skip)) out.push([v, v.skip]);
+    else if (spec.select === "all" ? set.has(v.key) : spec.select === "list" ? !set.has(v.key) : id && !v.jobs.includes(id)) out.push([v, "here"]);
+  }
+  return { all: here.length, out };
+}
+const HERE = { all: "Left out in this job", list: "Not chosen in this job", tag: "Without the tag" };
+function whoIsLeftOut(vms, spec, id, n = 40) {
+  const { all, out } = leftOut(vms, spec, id), pick = (k) => out.filter((x) => x[1] === k).map((x) => x[0]);
+  const here = pick("here"), other = here.filter((v) => v.jobs.some((x) => x !== id)), none = here.filter((v) => !other.includes(v));
+  const lines = [[HERE[spec.select], none, "warn"], [`${HERE[spec.select]}, but in another job`, other], ["Never backed up, by a general setting", pick("never"), "warn"], ["This backup server, which cannot back itself up", pick("self")], ["Replicas that this server keeps", pick("replica")], ["Running from a backup right now", pick("temporary")]].filter((l) => l[1].length);
+  const known = spec.select !== "tag" || id;
+  return [h("p", null, h("b", null, known ? `Backs up ${all - out.length} of ${plural(all, "VM")}.` : "Backs up every VM that has this tag."), lines.length ? " Not backed up by this job:" : " None is left out."),
+    lines.length > 0 && h("ul", null, lines.map(([why, l, cls]) => h("li", null, h(cls ? `span.${cls}` : "span", null, `${why}: `), some(l.map((v) => v.name), n))))];
+}
 VIEWS.jobs = async () => {
-  const [jobs, vcs, repos, runs] = await Promise.all([get("/api/jobs"), get("/api/vcenters"), get("/api/repos"), get("/api/runs?limit=40")]);
+  const [jobs, vcs, repos, runs, vms] = await Promise.all([get("/api/jobs"), get("/api/vcenters"), get("/api/repos"), get("/api/runs?limit=40"), get("/api/vms").catch(() => [])]);
   if (!jobs.length && (!vcs.length || !repos.length)) return [top("Jobs", "A job says which VMs to back up, when, and how long to keep them. First:"), setupSteps(vcs, repos, jobs)];
   if (jobs.some((j) => ["running", "queued"].includes(j.last?.status))) again(4000);
+  const except = (j) => {
+    const { all, out } = leftOut(vms, j, j.enabled || j.select !== "tag" ? j.id : null), names = out.filter((x) => ["here", "never"].includes(x[1])).map((x) => x[0].name);
+    return names.length > 0 && h("div.small", null, h("span.warn", null, j.select === "all" ? "Excluded: " : "Not in this job: "), `${some(names, 3)} `, btn("Show all", () => show(`What ${j.name} leaves out`, h("div.sum", null, whoIsLeftOut(vms, j, j.id, 999).filter(Boolean))), "link"));
+  };
   return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")),
     table(["Job", "Backs up", "Schedule", "Last run", "Next run", ""], jobs.map((j) => h("tr", null, td(h("b", null, j.name), !j.enabled && h("div.small.quiet", null, "Paused")),
-      td(j.select === "all" ? "Every VM" : j.select === "tag" ? `Tag ${j.tag}` : plural(j.vms.length, "VM"), h("div.small.quiet", null, j.type === "files" ? "Files and folders" : "Whole VMs")), td(scheduleText(j.schedule)),
+      td(j.select === "all" ? "Every VM" : j.select === "tag" ? `Tag ${j.tag}` : plural(j.vms.length, "VM"), h("div.small.quiet", null, j.type === "files" ? "Files and folders" : "Whole VMs"), except(j)), td(scheduleText(j.schedule)),
       td(j.last ? [btn(STATE[j.last.status][0], async () => watchRun(j.last.id), "link"), j.last.status === "running" && runs.some((x) => x.id === j.last.id) ? mini(runs.find((x) => x.id === j.last.id).stats) : h("div.small.quiet", null, ago(j.last.started))] : "Not yet"), td(j.next_run ? when(j.next_run) : "None"),
       h("td.act", null, can("run") && btn("Run now", async () => { const r = await post(`/api/jobs/${j.id}/run`); watchRun(r.run); }), " ", can("admin") && btn("Edit", () => editJob(j)), " ", can("admin") && btn("Delete", async () => { await ask({ title: `Delete ${j.name}?`, intro: "Its restore points stay, but they no longer expire by themselves.", label: "Delete job", danger: true, proof: true, submit: (v) => post(`/api/jobs/${j.id}/delete`, v) }); go("jobs"); })))),
     can("admin") ? "No jobs yet. Create one to start protecting your VMs." : "No jobs yet.")];
@@ -570,38 +599,40 @@ async function editJob(j) {
   const t = await get(`/api/vcenters/${vid}/targets`), tags = await get(`/api/vcenters/${vid}/tags`).catch(() => ({}));
   const aim = await get("/api/goals"), g = j?.guest || { mode: aim.guest_mode }, r = j?.retention || aim.retention, s = j?.schedule || planFor(aim.rpo_hours, aim.time);
   const set = (x, v) => { if (x.el) { if (x.el.type === "checkbox") x.el.checked = v; else x.el.value = v; } };
-  const ownGoal = (l, own, all, name) => [[null, `The general goal: ${name(all)}`], ...(own && !l.some((x) => x[0] === own) ? [[own, name(own)]] : []), ...l.map((x) => [x[0], name(x[0])])];
-  const img = (v) => v.type === "image";
+  const ownGoal = (l, own, all, name) => [[null, `${name(all)}, as for all jobs`], ...(own && !l.some((x) => x[0] === own) ? [[own, name(own)]] : []), ...l.map((x) => [x[0], name(x[0])])];
+  const here = vms.filter((v) => v.vcenter === vid && !FIXED.includes(v.skip));
+  const img = (v) => v.type === "image", own = (v) => v.keep_by === "own", mine = inDays(r.follow ? aim.retention : r, perDay({ s_type: s.type, s_hours: s.hours, s_days: s.days }));
   const res = await ask({ title: j ? `Edit ${j.name}` : "New job", label: j ? "Save job" : "Create job", values: j && { ...j, g_mode: g.mode, g_vss: g.vss, g_creds: g.creds, g_pre: g.pre, g_post: g.post, bt: !!j.boot_test, bt_host: j.boot_test?.host, bt_min: j.boot_test?.minutes, rp: !!j.replica, rp_host: j.replica?.host, rp_ds: j.replica?.datastore, rp_net: j.replica?.network }, fields: [
     { k: "name", label: "Name", value: "Nightly backup" }, { k: "enabled", label: "Run on schedule", type: "check", value: true },
     { k: "g1", group: "What to back up" },
     { k: "type", label: "Back up", type: "select", options: [["image", "Whole VMs"], ["files", "Only chosen files and folders"]] },
     { k: "paths", label: "Files and folders", type: "area", hint: "One per line, such as C:\\Data or /etc. Read from a snapshot, so open files are safe.", show: (v) => v.type === "files" },
     { k: "select", label: "Virtual machines", type: "select", options: [["list", "The ones I choose"], ["tag", "Every VM with a vSphere tag"], ["all", "Every VM, including new ones"]] },
-    { k: "vms", label: "Choose VMs", type: "many", options: vms.filter((v) => v.vcenter === vid && (!v.excluded || v.why === "Excluded")).map((v) => [v.key, v.name]), show: (v) => v.select === "list" },
-    { k: "omit", label: "Leave these out", type: "many", value: j?.select === "all" ? j.vms : [], options: vms.filter((v) => v.vcenter === vid && !v.excluded).map((v) => [v.key, v.name]), show: (v) => v.select === "all" },
+    { k: "vms", label: "Choose VMs", type: "many", options: here.map((v) => [v.key, v.name]), show: (v) => v.select === "list" },
+    { k: "omit", label: "Leave these out", type: "many", value: j?.select === "all" ? j.vms : [], options: here.map((v) => [v.key, v.name]), show: (v) => v.select === "all" },
     { k: "tag", label: "Tag", type: "select", options: Object.entries(tags).map(([x, n]) => [x, `${x} (${plural(n, "VM")})`]), show: (v) => v.select === "tag" },
-    { k: "g2", group: "Inside the guest" },
+    { k: "who", live: (v) => whoIsLeftOut(vms, { vcenter: vid, select: v.select, vms: v.select === "all" ? v.omit : v.vms }, j?.select === v.select && j?.tag === v.tag ? j?.id : null) },
+    { k: "g3", group: "When" },
+    { k: "rpo_hours", label: "How much work may be lost at most? (RPO)", type: "select", options: ownGoal(RPOS, j?.rpo_hours, aim.rpo_hours, hoursText), change: (v, x) => { const p = planFor(v.rpo_hours || aim.rpo_hours, v.s_time || aim.time); set(x.s_type, p.type); set(x.s_hours, p.hours || 6); }, hint: "This sets the schedule below. You get a warning when a VM's newest backup is older than this." },
+    { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type },
+    { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_days", label: "Days", type: "many", options: DAYS.map((d, i) => [i, d]), value: s.days, hint: "Leave all unticked for every day.", show: (v) => v.s_type === "daily" },
+    { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" },
+    { k: "g4", group: "Where, and for how long" },
+    { k: "repo", label: "Store them in", type: "select", options: repos.map((x) => [x.id, x.name]) },
+    keepChoice(j && !r.follow), ...keepFields(mine, own), keepLive(aim, perDay), lockField(aim.immutable_days),
+    { k: "g5", group: "Getting a VM back fast", show: img },
+    { k: "rto_minutes", label: "How soon must a VM be back? (RTO)", type: "select", options: ownGoal(RTOS, j?.rto_minutes, aim.rto_minutes, minutesText), show: img, change: (v, x) => { const m = v.rto_minutes || aim.rto_minutes; if (m <= 60) set(x.bt, true); if (m <= 5) set(x.rp, true); }, hint: "A short time turns on what helps to reach it." },
+    { k: "bt", label: "Boot each backup to prove it works", type: "check", value: !j && aim.boot_test, hint: "Starts it with no network, waits for VMware Tools, then removes it.", show: img }, { k: "bt_host", label: "Test on host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.bt }, { k: "bt_min", label: "Minutes to wait", type: "number", min: 1, value: 10, show: (v) => img(v) && v.bt },
+    { k: "rp", label: "Keep a powered-off replica ready", type: "check", value: !j && aim.replica, hint: "The fastest way back. It takes as much space as the VM.", show: img }, { k: "rp_host", label: "Replica host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.rp }, { k: "rp_ds", label: "Replica datastore", type: "select", options: opt(t.datastores), show: (v) => img(v) && v.rp }, { k: "rp_net", label: "Replica network", type: "select", options: [[null, "None"], ...opt(t.networks)], show: (v) => img(v) && v.rp },
+    { k: "g2", group: "Databases and scripts" },
     { k: "g_mode", label: "Application-aware processing", type: "select", options: [["prefer", "Use it, and carry on with a warning if it fails"], ["require", "Require it, and fail the VM otherwise"], ["off", "Off"]], hint: "Asks the VM to finish its writes just before the snapshot, so that databases come back clean. On Windows this is VSS, which SQL Server, Exchange and Active Directory take part in. On Linux the filesystems pause for a moment. It needs VMware Tools and no agent. For MySQL or PostgreSQL on Linux, add a script below." },
     { k: "g_vss", label: "VSS backup type", type: "select", options: [["copy", "Copy: leaves other backup tools undisturbed"], ["full", "Full: tells Exchange it may clear its logs"]], show: (v) => v.g_mode !== "off" },
     { k: "g_creds", label: "Guest account for scripts", type: "select", options: [[null, "No scripts"], ...creds.map((c) => [c.id, c.name])] },
     { k: "g_pre", label: "Script before the snapshot", ph: "C:\\Scripts\\before.ps1", show: (v) => v.g_creds }, { k: "g_post", label: "Script after the snapshot", show: (v) => v.g_creds },
-    { k: "g3", group: "When" },
-    { k: "rpo_hours", label: "RPO: at most this much work may be lost", type: "select", options: ownGoal(RPOS, j?.rpo_hours, aim.rpo_hours, hoursText), change: (v, x) => { const p = planFor(v.rpo_hours || aim.rpo_hours, v.s_time || aim.time); set(x.s_type, p.type); set(x.s_hours, p.hours || 6); }, hint: "Choosing one sets the schedule below. A VM counts as overdue when its newest backup is older." },
-    { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type },
-    { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_days", label: "Days", type: "many", options: DAYS.map((d, i) => [i, d]), value: s.days, hint: "Leave all unticked for every day.", show: (v) => v.s_type === "daily" },
-    { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" },
-    { k: "retries", label: "If a VM fails, try again this many times", type: "number", min: 0, max: 5, value: j ? 0 : aim.retries }, { k: "retry_minutes", label: "Minutes before trying again", type: "number", min: 1, max: 120, value: aim.retry_minutes, show: (v) => v.retries > 0 },
-    { k: "g4", group: "Where, and for how long" },
-    { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." },
-    keepChoice(j && !r.follow, aim.retention), ...keepFields(r.follow ? aim.retention : r, (v) => v.keep_by === "own"),
-    { k: "immutable_days", label: "Lock each restore point for this many days", type: "number", min: 0, value: aim.immutable_days, hint: "Nobody can delete it through this server while it is locked." },
-    { k: "full_every_days", label: "Read everything again every this many days", type: "number", min: 0, value: aim.full_every_days, hint: "Catches changes vSphere missed. It uses almost no extra space." },
-    { k: "g5", group: "Extra protection", show: img },
-    { k: "rto_minutes", label: "RTO: a VM must be back within", type: "select", options: ownGoal(RTOS, j?.rto_minutes, aim.rto_minutes, minutesText), show: img, change: (v, x) => { const m = v.rto_minutes || aim.rto_minutes; if (m <= 60) set(x.bt, true); if (m <= 5) set(x.rp, true); }, hint: "Choosing a short one turns on what helps to reach it." },
-    { k: "bt", label: "Boot each backup to prove it works", type: "check", value: !j && aim.boot_test, hint: "Starts it with no network, waits for VMware Tools, then removes it.", show: img }, { k: "bt_host", label: "Test on host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.bt }, { k: "bt_min", label: "Minutes to wait", type: "number", min: 1, value: 10, show: (v) => img(v) && v.bt },
-    { k: "rp", label: "Keep a powered-off replica ready", type: "check", value: !j && aim.replica, hint: "The fastest way back. It takes as much space as the VM.", show: img }, { k: "rp_host", label: "Replica host", type: "select", options: opt(t.hosts), show: (v) => img(v) && v.rp }, { k: "rp_ds", label: "Replica datastore", type: "select", options: opt(t.datastores), show: (v) => img(v) && v.rp }, { k: "rp_net", label: "Replica network", type: "select", options: [[null, "None"], ...opt(t.networks)], show: (v) => img(v) && v.rp }],
-  submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => v.vms.includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
+    { k: "g6", group: "More settings, which rarely need a change", fold: true },
+    keepLeast(mine, own), fullField(aim.full_every_days), ...retryFields(j ? 0 : aim.retries, aim.retry_minutes),
+    { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." }],
+  submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => (v.select === "all" ? v.omit : v.vms).includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
     guest: { mode: v.g_mode, vss: v.g_vss, creds: v.g_creds, pre: v.g_creds ? v.g_pre : "", post: v.g_creds ? v.g_post : "" }, retention: { ...keepOf(v), follow: v.keep_by === "general" }, schedule: { type: v.s_type, time: v.s_time || "01:00", days: v.s_days.sort(), hours: v.s_hours || 24 }, immutable_days: v.immutable_days, full_every_days: v.full_every_days, retries: v.retries, retry_minutes: v.retry_minutes || 10, rpo_hours: v.rpo_hours, rto_minutes: v.rto_minutes, parallel: j?.parallel || 1, workers: j?.workers || 4,
     boot_test: v.bt && img(v) ? { host: v.bt_host, minutes: v.bt_min } : null, replica: v.rp && img(v) ? { host: v.rp_host, datastore: v.rp_ds, network: v.rp_net } : null }; return j ? api("PUT", `/api/jobs/${j.id}`, body) : post("/api/jobs", body); } });
   if (res) { toast(j ? "Job saved" : "Job created"); go("jobs"); }
@@ -614,30 +645,59 @@ const hoursText = (n) => n % 168 === 0 ? plural(n / 168, "week") : n % 24 === 0 
 const minutesText = (n) => n % 1440 === 0 ? plural(n / 1440, "day") : n % 60 === 0 ? plural(n / 60, "hour") : plural(n, "minute");
 const planFor = (rpo, time) => rpo === 24 ? { type: "daily", time, days: [] } : rpo === 168 ? { type: "daily", time, days: [5] } : { type: "interval", time, days: [], hours: rpo };
 const known = (l, n, name) => l.some((x) => x[0] === n) ? l : [...l, [n, ""]].sort((a, b) => a[0] - b[0]);
-const keepText = (r) => [r.days > 0 && `every backup for ${plural(r.days, "day")}`, `${r.days > 0 ? "at least " : ""}the newest ${r.last}`, ...["daily", "weekly", "monthly", "yearly"].map((k) => r[k] > 0 && `${r[k]} ${k}`)].filter(Boolean).join(", ");
-const LONGER = [["r_daily", "One a day, for this many days"], ["r_weekly", "One a week, for this many weeks"], ["r_monthly", "One a month, for this many months"], ["r_yearly", "One a year, for this many years"]];
-const keepFields = (r, show) => [{ k: "r_days", label: "Keep every backup for this many days", type: "number", min: 0, max: 3650, value: r.days || 0, show }, { k: "r_last", label: "Always keep at least this many of the newest", type: "number", min: 1, value: r.last, hint: "They stay however old they are, for example when a job has stopped running.", show },
-  ...LONGER.map(([k, label]) => ({ k, label, type: "number", min: 0, value: r[k.slice(2)] || 0, show }))];
-const keepOf = (v) => Object.fromEntries(["days", "last", "daily", "weekly", "monthly", "yearly"].map((k) => [k, v[`r_${k}`]]));
-const keepChoice = (own, r) => ({ k: "keep_by", label: "How long backups are kept", type: "select", options: [["general", `The general default: ${keepText(r)}`], ["own", "Its own numbers"]], value: own ? "own" : "general", hint: "The general default is on the RPO and RTO page. When it changes there, this changes too." });
+// How long backups are kept. One number says it for most people. The rest is for going back further with fewer of them.
+const SPARSE = [["daily", "One a day for", "days", 1], ["weekly", "One a week for", "weeks", 7], ["monthly", "One a month for", "months", 30.4], ["yearly", "One a year for", "years", 365]];
+const sparse = (r) => SPARSE.filter(([k, , , d]) => r[k] > 0 && r[k] * d > (r.days || 0));
+const keepText = (r) => [r.days > 0 ? `every backup for ${plural(r.days, "day")}` : `the newest ${r.last}`, ...sparse(r).map(([k, l, u]) => `${l.toLowerCase()} ${plural(r[k], u.slice(0, -1))}`)].join(", then ");
+const perDay = (v) => v.s_type === "interval" ? 24 / Math.max(1, v.s_hours || 24) : v.s_type === "manual" ? null : (v.s_days?.length || 7) / 7;
+// Older jobs count backups instead of days. Show them as the days they come to, and never as fewer.
+const inDays = (r, rate) => { if (r.days > 0) return r; const n = Math.max(1, Math.ceil((r.last || 1) / (rate || 1))), days = (rate || 1) <= 1 ? Math.max(n, r.daily || 0) : n; return { ...r, days, daily: r.daily > days ? r.daily : 0 }; };
+// The same rules as on the server, tried on a calendar, to say what they come to.
+function outcome(r, rate) {
+  const gap = 1 / rate, now = Date.now(), kept = new Set(), end = Math.max(r.days, r.last * gap, ...SPARSE.map(([k, , , d]) => (r[k] || 0) * d)) + 1;
+  for (let a = 0, n = 0; a <= Math.max(r.days, (r.last - 1) * gap) + 1e-9 && n < 50000; a = ++n * gap) if (a <= r.days || n < r.last) kept.add(Math.round(a * 1000));
+  const bucket = { daily: (d) => d.toDateString(), weekly: (d) => Math.floor((d / 864e5 + 3) / 7), monthly: (d) => d.getFullYear() * 12 + d.getMonth(), yearly: (d) => d.getFullYear() };
+  for (const [k] of SPARSE) { const seen = new Set(); for (let a = 0, n = 0; a <= end && seen.size < r[k]; a = ++n * Math.max(gap, 1)) { const b = bucket[k](new Date(now - a * 864e5)); if (!seen.has(b)) { seen.add(b); kept.add(Math.round(a * 1000)); } } }
+  return { count: kept.size, oldest: new Date(now - Math.max(...kept) * 864e2) };
+}
+function keepSummary(r, rate) {
+  const more = sparse(r), idle = SPARSE.filter(([k]) => r[k] > 0 && !more.some((m) => m[0] === k)), o = rate && outcome(r, rate);
+  const far = o && o.oldest.toLocaleDateString(undefined, Date.now() - o.oldest > 60 * 864e5 ? { month: "long", year: "numeric" } : { day: "numeric", month: "long" });
+  return [h("p", null, h("b", null, o ? `You can go back to about ${plural(o.count, "backup")} of each VM, the oldest from ${far}.` : "What you can go back to:")),
+    h("ul", null, h("li", null, r.days > 0 ? `Last ${plural(r.days, "day")}: every backup` : `The newest ${r.last}`), more.map(([k, l, u]) => h("li", null, `Last ${plural(r[k], u.slice(0, -1))}: ${l.toLowerCase().replace(" for", "")}`))),
+    idle.length > 0 && h("p.quiet.small", null, `${idle.map(([k, l, u]) => `“${l} ${plural(r[k], u.slice(0, -1))}”`).join(" and ")} ${idle.length === 1 ? "adds" : "add"} nothing, because every backup from that time is kept anyway.`)];
+}
+const keepOf = (v) => ({ days: v.r_days, last: Math.max(1, v.r_last), ...Object.fromEntries(SPARSE.map(([k]) => [k, v.r_more ? v[`r_${k}`] : 0])) });
+const keepFields = (r, show = () => true, label = "Keep every backup for") => [
+  { k: "r_days", label, unit: "days", type: "number", min: 1, max: 3650, value: r.days, show },
+  { k: "r_more", label: "Also keep a few older ones, to go back further", type: "check", value: SPARSE.some(([k]) => r[k] > 0), show },
+  ...SPARSE.map(([k, l, u]) => ({ k: `r_${k}`, label: l, unit: u, type: "number", min: 0, max: k === "yearly" ? 50 : 1000, value: r[k] || 0, show: (v) => show(v) && v.r_more }))];
+const keepLeast = (r, show) => ({ k: "r_last", label: "Always keep at least the newest", unit: "backups", type: "number", min: 1, value: r.last, show, hint: "However old they are. This matters when a job has not run for a long time." });
+const keepChoice = (own) => ({ k: "keep_by", label: "How long to keep backups", type: "select", options: [["general", "The usual time, the same for all jobs"], ["own", "A different time, just for this one"]], value: own ? "own" : "general", hint: "The usual time is set on the RPO and RTO page. When you change it there, it changes here too." });
+const keepLive = (aim, rate) => ({ k: "r_sum", live: (v) => keepSummary(v.keep_by === "general" ? aim.retention : keepOf(v), rate(v)) });
+const lockField = (value) => ({ k: "immutable_days", label: "Lock each backup for", unit: "days", type: "number", min: 0, max: 3650, value, hint: "Nobody can delete it on this server in that time, by mistake or on purpose. 0 turns this off." });
+const fullField = (value) => ({ k: "full_every_days", label: "Read each VM completely every", unit: "days", type: "number", min: 0, max: 365, value, hint: "Other runs read only what vSphere says has changed. This finds anything it missed, and needs almost no extra space." });
+const retryFields = (n, m) => [{ k: "retries", label: "If a VM fails, try again", unit: "times", type: "number", min: 0, max: 5, value: n }, { k: "retry_minutes", label: "Wait before each new try for", unit: "minutes", type: "number", min: 1, max: 120, value: m, show: (v) => v.retries > 0 }];
 const goalField = async (k) => { const g = await get("/api/goals"); go("goals"); return editGoals(g, k); };
 async function editGoals(g, focus) {
+  const planned = (v) => { const p = planFor(v.rpo_hours, v.time); return { s_type: p.type, s_hours: p.hours }; };
   const put = (x, v) => { if (x.el.type === "checkbox") x.el.checked = v; else x.el.value = v; };
   const r = await ask({ title: "RPO and RTO", label: "Save", proof: true, focus, intro: "New jobs start from these settings. The jobs you have stay as they are until you change them.", values: { ...g, ...Object.fromEntries(Object.entries(g.retention).map(([k, v]) => [`r_${k}`, v])) }, fields: [
     { k: "g1", group: "Goals" },
-    { k: "rpo_hours", label: "RPO: how much work may be lost", type: "select", options: known(RPOS, g.rpo_hours).map(([n, t]) => [n, `${hoursText(n)}${t && `: back up ${t}`}`]), hint: "The recovery point objective. After a failure you go back to the newest backup, so this is how old it may be." },
-    { k: "rto_minutes", label: "RTO: how soon a VM must be back", type: "select", options: known(RTOS, g.rto_minutes).map(([n, t]) => [n, `${minutesText(n)}${t && `: ${t}`}`]), hint: "The recovery time objective.",
+    { k: "rpo_hours", label: "How much work may be lost at most? (RPO)", type: "select", options: known(RPOS, g.rpo_hours).map(([n, t]) => [n, `${hoursText(n)}${t && `: back up ${t}`}`]), hint: "The recovery point objective. After a failure you go back to the newest backup, so this is how old it may be." },
+    { k: "rto_minutes", label: "How soon must a VM be back? (RTO)", type: "select", options: known(RTOS, g.rto_minutes).map(([n, t]) => [n, `${minutesText(n)}${t && `: ${t}`}`]), hint: "The recovery time objective.",
       change: (v, x) => { put(x.boot_test, v.rto_minutes <= 60); put(x.replica, v.rto_minutes <= 5); } },
     { k: "g3", group: "How long backups are kept", hint: "Changing these also changes every job and remote copy that follows the general default." },
-    ...keepFields(g.retention).map((f, i) => i ? f : { ...f, label: "Here, keep every backup for this many days" }),
-    { k: "remote_days", label: "On the remote copy, keep backups for this many days", type: "number", min: 1, max: 3650, hint: "Counted from the day of the backup. Whatever is still kept here stays there too, so a longer time gives you extra history on the other NAS." },
+    ...keepFields(g.retention, undefined, "Here, keep every backup for"),
+    { k: "r_sum", live: (v) => keepSummary(keepOf(v), perDay(planned(v))) },
+    { k: "remote_days", label: "On the remote copy, keep backups for", unit: "days", type: "number", min: 1, max: 3650, hint: "Counted from the day of the backup. Whatever is still kept here stays there too, so a longer time gives you extra history on the other NAS." },
     { k: "g2", group: "What a new job starts with", hint: "Some of these change along with the goals above. Adjust them as you like." },
     { k: "time", label: "Start time", type: "time", show: (v) => v.rpo_hours >= 24 },
-    { k: "immutable_days", label: "Lock each restore point for this many days", type: "number", min: 0, hint: "Nobody can delete it through this server while it is locked." }, { k: "full_every_days", label: "Read everything again every this many days", type: "number", min: 0 },
+    lockField(g.immutable_days),
     { k: "guest_mode", label: "Application-aware processing", type: "select", options: [["prefer", "Use it, and carry on with a warning if it fails"], ["require", "Require it, and fail the VM otherwise"], ["off", "Off"]] },
-    { k: "retries", label: "If a VM fails, try again this many times", type: "number", min: 0, max: 5 }, { k: "retry_minutes", label: "Minutes before trying again", type: "number", min: 1, max: 120, show: (v) => v.retries > 0 },
-    { k: "boot_test", label: "Boot each backup to prove it works", type: "check", hint: "Worth it when you count on starting VMs from their backups." }, { k: "replica", label: "Keep a powered-off replica ready", type: "check", hint: "The fastest way back. It takes as much space as the VM." }],
-  submit: (v) => { const retention = keepOf(v); for (const k in retention) delete v[`r_${k}`]; return api("PUT", "/api/goals", { ...v, time: v.time || "01:17", retention }); } });
+    { k: "boot_test", label: "Boot each backup to prove it works", type: "check", hint: "Worth it when you count on starting VMs from their backups." }, { k: "replica", label: "Keep a powered-off replica ready", type: "check", hint: "The fastest way back. It takes as much space as the VM." },
+    { k: "g4", group: "More settings, which rarely need a change", fold: true }, keepLeast(g.retention), fullField(g.full_every_days), ...retryFields(g.retries, g.retry_minutes)],
+  submit: (v) => { const retention = keepOf(v); for (const k of [...Object.keys(retention), "more"]) delete v[`r_${k}`]; return api("PUT", "/api/goals", { ...v, time: v.time || "01:17", retention }); } });
   if (!r) return;
   toast("Saved. New jobs start from these settings."); go("goals");
   const st = await get("/api/goals/status").catch(() => null);
@@ -663,7 +723,7 @@ VIEWS.goals = async () => {
     ...(v.covered ? [td(mark(v.rpo_ok ? "good" : "bad", v.last ? `${took(Date.now() / 1000 - v.last)} old` : "No backup yet"), h("div.small.quiet", null, `Goal: ${hoursText(v.rpo_hours)}`), v.too_rare && h("div.small.warn", null, v.gap ? `Its job runs only every ${hoursText(v.gap)}` : "Its job has no schedule")),
       td(v.seconds == null ? mark("warn", v.last ? "Files only" : "No backup yet") : mark(v.rto_ok ? "good" : "bad", `About ${span(v.seconds)}`), h("div.small.quiet", null, `Goal: ${minutesText(v.rto_minutes)}`)), td(HOW[v.how] || "", v.full && h("div.small.quiet", null, `A full restore takes about ${span(v.full)}`))]
       : [h("td", { colspan: 3 }, mark("bad", "Not in any job"))]));
-  const own = st.jobs.filter((j) => !j.follows), copies = st.copies || [], apart = copies.filter((c) => !c.follows), more = LONGER.map(([k]) => k.slice(2)).filter((k) => g.retention[k] > 0).map((k) => `${g.retention[k]} ${k}`).join(", ");
+  const own = st.jobs.filter((j) => !j.follows), copies = st.copies || [], apart = copies.filter((c) => !c.follows), more = sparse(g.retention).map(([k, l, u]) => `${l.toLowerCase()} ${plural(g.retention[k], u.slice(0, -1))}`).join(", then ");
   return [top("RPO and RTO", "How much work you can afford to lose, and how soon a VM must be back. Here you also set how long backups are kept, and what else new jobs start with.", admin && btn(g.set ? "Change" : "Choose your goals", () => editGoals(g), "main")),
     !g.set && h("div.note", null, h("b", null, "Not chosen yet. "), "Below is what counts until you do. A VM is overdue only after two days without a backup."), st.error && h("div.note.bad", null, st.error),
     h("dl.facts.six", null, fact("RPO: work that may be lost", hoursText(g.rpo_hours), "The newest backup may be this old"), fact("VMs within the RPO", score(okP), st.vms.length > all && `${plural(st.vms.length - all, "more VM")} in no job`), fact("RTO: time to be back", minutesText(g.rto_minutes), "From the decision to a running VM"), fact("VMs within the RTO", score(okT), "Estimated"),
@@ -795,9 +855,9 @@ VIEWS.agents = async () => {
 };
 async function editAgent(a, repos) {
   if (!repos.length) { go("repos"); throw new Error("Add a repository first. That is the folder where backups are stored."); }
-  const s = a?.schedule || { type: "daily", time: "02:23", days: [] }, aim = await get("/api/goals");
+  const s = a?.schedule || { type: "daily", time: "02:23", days: [] }, aim = await get("/api/goals"), own = (v) => v.keep_by === "own", mine = inDays(a && !a.retention?.follow ? a.retention || { last: 14 } : aim.retention, perDay({ s_type: s.type, s_hours: s.hours, s_days: s.days }));
   const r = await ask({ title: a ? `Edit ${a.name}` : "Add a guest agent", label: a ? "Save agent" : "Add agent", values: a, fields: [{ k: "name", label: "Machine name" }, { k: "repo", label: "Repository", type: "select", options: repos.map((x) => [x.id, x.name]) }, ...(a ? [{ k: "volumes", label: "Volumes", type: "many", options: (a.info.volumes || []).map((v) => [v.id, `${v.name}, ${v.fs}, ${fmt(v.size)}`]), hint: "The list comes from the machine once it is enrolled." }] : []),
-    { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type }, { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" }, keepChoice(a && !a.retention?.follow, aim.retention), ...keepFields(a && !a.retention?.follow ? a.retention || { last: 14 } : aim.retention, (v) => v.keep_by === "own"), { k: "immutable_days", label: "Lock each one for this many days", type: "number", min: 0, value: 7 }],
+    { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type }, { k: "s_time", label: "Start time", type: "time", value: s.time, show: (v) => v.s_type === "daily" }, { k: "s_hours", label: "Hours between runs", type: "number", min: 1, value: s.hours || 6, show: (v) => v.s_type === "interval" }, keepChoice(a && !a.retention?.follow), ...keepFields(mine, own), keepLive(aim, perDay), lockField(7), { k: "g1", group: "More settings, which rarely need a change", fold: true, show: own }, keepLeast(mine)],
   submit: (v) => { const b = { name: v.name, repo: v.repo, volumes: v.volumes || [], schedule: { type: v.s_type, time: v.s_time || "02:00", days: s.days || [], hours: v.s_hours || 24 }, retention: { ...keepOf(v), follow: v.keep_by === "general" }, immutable_days: v.immutable_days }; return a ? api("PUT", `/api/agents/${a.id}`, b) : post("/api/agents", b); } });
   if (r?.token) show("Enrol the machine", h("p", null, "On the machine, as an administrator, run this and paste the token when asked. The token is shown only now."), h("p.code", null, `vmbackup-agent enroll -server ${location.origin} -fingerprint ${r.fingerprint}`), h("p", null, "Token: ", h("code", null, r.token)), h("p", null, "Then come back here and choose its volumes."));
   if (r) go("agents");
@@ -924,10 +984,10 @@ async function offsiteForm(r, way) {
     { k: "when", label: "Copy", type: "select", options: [["after", "As soon as each backup job finishes"], ["daily", "At a set time"]], value: o.when, show: more }, { k: "time", label: "Start time", type: "time", value: o.time || "03:00", show: (v) => v.more && v.when === "daily" },
     { k: "only", label: "Copy only between certain hours", type: "check", value: !!o.from, show: more, hint: "What is not finished goes on the next night. A copy that you start yourself runs at once." }, { k: "from", label: "From", type: "time", value: o.from || "22:00", show: (v) => v.more && v.only }, { k: "until", label: "Until", type: "time", value: o.until || "06:00", show: (v) => v.more && v.only },
     { k: "mbit", label: "Speed limit in Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going." },
-    { k: "check_days", label: "Compare the whole copy every this many days", type: "number", min: 0, max: 365, value: o.check_days ?? 30, show: more, hint: "Reads every file on both sides and replaces what is damaged. 0 means only when you ask." },
+    { k: "check_days", label: "Compare the whole copy every", unit: "days", type: "number", min: 0, max: 365, value: o.check_days ?? 30, show: more, hint: "Reads every file on both sides and replaces what is damaged. 0 means only when you ask." },
     { k: "g2", group: "How long backups are kept there", show: more },
     { k: "keep_by", label: "Keep backups on the other NAS", type: "select", options: [["general", `As the general default says: ${plural(aim.remote_days, "day")}`], ["own", "For its own number of days"]], value: o.keep_days || o.keep_deleted_days ? "own" : "general", show: more, hint: "The general default is on the RPO and RTO page." },
-    { k: "keep_days", label: "Days to keep backups there", type: "number", min: 1, max: 3650, value: o.keep || aim.remote_days, show: (v) => v.more && v.keep_by === "own", hint: "Whatever is still kept here stays there too. What you delete here stays there for at least a week, or for this many days if that is less." }],
+    { k: "keep_days", label: "Keep backups there for", unit: "days", type: "number", min: 1, max: 3650, value: o.keep || aim.remote_days, show: (v) => v.more && v.keep_by === "own", hint: "Whatever is still kept here stays there too. What you delete here stays there for at least a week, or for this many days if that is less." }],
   submit: (v) => {
     const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", from: v.only ? v.from : "", until: v.only ? v.until : "", mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
     if (net) Object.assign(body, { side: way.id, host: v.host || "", port: v.port || 51820, path: v.path, tail_key: v.tail_key || "" });
@@ -1058,7 +1118,7 @@ async function testAlerts(id = "") {
   if (bad.length) show("Not every test was sent", bad.map((x) => h("p.bad", null, h("b", null, `${x.name}: `), x.error)), good && h("p", null, `Sent to ${good}.`)); else toast(`Sent to ${good}. Has it arrived?`);
   if (tab === "alerts" && page === "settings") go("settings");
 }
-const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
+const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", hint: "Left out of every job, whatever the job says.", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
   { k: "sp", group: "Speed limit", hint: "Holds all backups together to one reading speed. Restores always run at full speed." }, { k: "speed_mb", label: "MB per second, or 0 for no limit", type: "number", min: 0 },
   { k: "speed_from", label: "Only from this hour", type: "number", min: 0, max: 23, show: (v) => v.speed_mb > 0 }, { k: "speed_to", label: "Until this hour", type: "number", min: 0, max: 23, hint: "The same hour twice means all day.", show: (v) => v.speed_mb > 0 },
   { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }];
@@ -1090,7 +1150,7 @@ const SET = {
         h("tr", null, td(h("b", null, "Uptime monitor"), h("div.small.quiet", null, "Uptime Kuma or another monitor also notices when this server itself is down")), td(s.monitor ? "Address created" : "Off"), h("td.act", null, btn(s.monitor ? "Show address" : "Connect", () => monitorAddress(s))))], "")];
   },
   async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main")),
-    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
+    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Never backed up", s.exclusions.length ? some(s.exclusions.map((k) => vms.find((v) => v.key === k)?.name || "a VM that is gone"), 20) : "None"], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
   async updates() {
     const u = await get("/api/update"), a = u.available;
     if (u.state === "installing") { updating(u.version); return []; }

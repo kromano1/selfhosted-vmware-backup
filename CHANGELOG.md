@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.5.2
+
+- The job form is easier to read. How long backups are kept is now one number of days, and older ones to go back further are optional. A summary below it says in plain words what you can go back to, changes while you type, and points out a number that adds nothing. Settings that rarely need a change are folded away.
+- Jobs that counted backups instead of days show the days that come to the same. Nothing changes until you save the job, and the days are never fewer than what it keeps now.
+- Excluded VMs are named, with the reason, wherever it matters: in their own list on the Virtual machines page, next to each job, in the job form while you choose, in the general settings, and in the log of each run.
+- A VM that you leave out of an "every VM" job, and that no other job backs up, now counts as excluded on purpose. It no longer shows as a problem.
+
 ## 1.5.1
 
 - Fixed: on Ubuntu 26.04 an offsite copy showed no progress and said that 0 MB was sent, although everything was copied.

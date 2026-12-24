@@ -24,8 +24,8 @@ A job can have its own RPO and RTO. If a VM is in several jobs, the strictest go
 
 The same page holds two general numbers:
 
-- **Here, keep every backup for this many days** (14 to begin with). After that, one a day, a week, a month or a year can stay for longer. The newest few always stay, however old they are, so a job that has stopped running never loses its last backups.
-- **On the remote copy, keep backups for this many days** (30 to begin with). See [the offsite copy](offsite.md#how-long-backups-are-kept-there).
+- **Here, keep every backup for … days** (14 to begin with). Tick **Also keep a few older ones** to let one a day, a week, a month or a year stay for longer. The form then says how many backups of each VM that makes and how far back you can go. The newest few always stay, however old they are, so a job that has stopped running never loses its last backups.
+- **On the remote copy, keep backups for … days** (30 to begin with). See [the offsite copy](offsite.md#how-long-backups-are-kept-there).
 
 New jobs, guest agents and remote copies follow these numbers. When you change them, everything that follows them changes too, and older backups go after the next run. A job, an agent or a remote copy can have its own numbers instead.
 
@@ -39,3 +39,16 @@ Jobs from before version 1.4 keep the numbers they have. Choose **Give existing 
 You get an alert when a VM falls behind its RPO, and one when all have caught up. A VM that is new to a job first gets the time of one RPO for its first backup.
 
 A backup every hour reads only what changed, but each one makes a snapshot. Watch how long the runs take before you choose an hour for many busy VMs.
+
+## Excluded VMs
+
+The Virtual machines page lists every VM that is not backed up on purpose, with the reason:
+
+| Reason | Where to change it |
+| --- | --- |
+| Left out in a job that backs up every VM | Edit the job, **Leave these out** |
+| Never backed up, whatever the jobs say | Settings, General, **Never back up these VMs** |
+| This backup server | It cannot back itself up. See [disaster recovery](disaster-recovery.md) |
+| A replica, or a VM that runs from a backup | Nothing to change. The original VM is what counts |
+
+These do not count as unprotected and cause no warnings. A VM that is in no job at all, and that nobody left out, shows as **No job**. The Jobs page and the job form name what each job does not back up, and each run writes it in its log.

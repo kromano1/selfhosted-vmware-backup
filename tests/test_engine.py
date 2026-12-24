@@ -7,6 +7,7 @@ import zipfile
 import pytest
 from pyVmomi import vim
 
+from vmbackup import watch
 from vmbackup.engine import EngineError
 from vmbackup.guestfs import GuestFSError
 from vmbackup.repository import BLOCK_SIZE as MB
@@ -445,3 +446,23 @@ def test_kept_points_do_not_expire(env):
     e.db.set_setting("kept", {})
     e.wait(e.engine.run_job(j, "t"))
     assert first not in [p["id"] for p in e.engine.repo(1).list_points(e.vm.instance_uuid)]
+
+
+def test_what_is_left_out_is_named_with_the_reason(env):
+    e, key = env, env.vm.instance_uuid
+    row = lambda: next(v for v in watch.coverage(e.engine) if v["key"] == key)  # noqa: E731
+    others = [v.instance_uuid for v in e.vc.list_vms() if v.instance_uuid != key]
+    assert (row()["excluded"], row()["skip"]) == (False, "")
+
+    every = job(e, select="all", vms=[key, *others[1:]], schedule={"type": "manual"})
+    name = e.db.one("SELECT name FROM jobs WHERE id=?", every)["name"]
+    assert row()["skip"] == "job" and row()["why"] == f"Left out in the job {name}"
+    spec = json.loads(e.db.one("SELECT spec FROM jobs WHERE id=?", every)["spec"])
+    assert e.vm.name in e.engine.left_out(spec)
+
+    chosen = job(e, vms=[key], schedule={"type": "manual"})
+    assert not row()["excluded"], "another job backs it up"
+    e.db.set_setting("exclusions", [key])
+    assert row()["skip"] == "never" and "Settings" in row()["why"]
+    spec = json.loads(e.db.one("SELECT spec FROM jobs WHERE id=?", chosen)["spec"])
+    assert e.engine.left_out(spec) == [e.vm.name] and not e.engine.select_vms(spec)

@@ -140,3 +140,6 @@ dialog .log+.row{margin-top:.8rem}
 @media(max-width:860px){.sheet td{min-width:6.5rem;overflow-wrap:break-word}.sheet td:empty{min-width:0}.sheet .timeline td{min-width:0}}
 .command.long{align-items:flex-start}.command.long code{max-height:11rem;overflow:auto;white-space:pre;flex:1;min-width:0}
 .setup{padding-left:1.3rem;margin:0}.setup>li{padding:0 0 1.1rem .4rem}.setup>li::marker{font-weight:700}.setup h3{margin:0 0 .3rem}.setup .row{margin:.4rem 0 .6rem}[aria-pressed="true"]{border-color:var(--act);box-shadow:inset 0 0 0 1px var(--act)}
+.say{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .6rem}.say label{margin:0}.say input{width:6rem;flex:none}.say .hint{flex-basis:100%;margin-top:0}@media(max-width:600px){.say input{width:4.6rem}}
+.sum{background:var(--sunk,transparent);border:1px solid var(--line);border-left:3px solid var(--act);border-radius:4px;padding:.7rem .9rem;margin:0 0 1.1rem}.sum p{margin:0 0 .3rem}.sum p:last-child{margin-bottom:0}.sum ul{margin:.1rem 0 .3rem;padding-left:1.2rem}
+.fold{margin:1.2rem 0}.fold>summary{cursor:pointer;font-weight:700;padding:.3rem 0}.fold[open]>summary{margin-bottom:.7rem}

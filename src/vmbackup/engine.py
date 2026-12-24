@@ -538,6 +538,13 @@ class Engine:
             out = [v for v in vms if v.instance_uuid in chosen]
         return [v for v in out if v.moref != proxy._moId]
 
+    def left_out(self, spec: dict) -> list[str]:
+        """The VMs that somebody chose not to back up: in this job, or anywhere."""
+        never, chosen = set(self.db.setting("exclusions", [])), set(spec.get("vms", []))
+        kind = spec.get("select", "list")
+        gone = never & chosen if kind == "list" else never | chosen if kind == "all" else never
+        return sorted(v.name for v in self.vcenter(spec["vcenter"]).list_vms() if v.instance_uuid in gone and not v.template)
+
     def _job(self, run: Run, jid: int, name: str, spec: dict, only: str | None = None) -> None:
         repo = self.repo(spec["repo"])
         run.repo = spec["repo"]
@@ -545,8 +552,11 @@ class Engine:
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
         vms = [v for v in self.select_vms(spec) if only in (None, v.instance_uuid)]
+        never = set(self.db.setting("exclusions", []))
+        if not only and (out := self.left_out(spec)):
+            run.log(f"Left out on purpose: {', '.join(out)}")
         if spec.get("select", "list") == "list" and not only:
-            for u in set(spec["vms"]) - {v.instance_uuid for v in vms}:
+            for u in set(spec["vms"]) - {v.instance_uuid for v in vms} - never:
                 nm = spec.get("names", {}).get(u, u)
                 run.stats["items"].append({"name": nm, "status": "failed", "error": "VM not found in vCenter"})
         if not vms:
