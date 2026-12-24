@@ -51,7 +51,7 @@ Tailscale finds a way between two places that cannot open a port. The WireGuard 
 
 No other machine in your Tailscale network can connect to this server. If the server was in one already, its settings are left as they are.
 
-If you run your own Headscale, put its address, such as `https://headscale.example.net`, in `/etc/vmbackup/tailscale-server` first.
+If you run your own Headscale, put its address, such as `https://headscale.example.net`, in `/etc/vmbackup/tailscale-server` first. Keep Tailscale at the same version on both machines then: versions before and after 1.106 did not connect through Headscale 0.29 in our tests.
 
 ## Over SSH
 

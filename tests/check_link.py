@@ -33,7 +33,7 @@ def headscale(ip):
     d.mkdir(exist_ok=True)
     (d / "config.yaml").write_text(CONF.format(ip=ip))
     where = f"-v {d}:/etc/headscale:ro -v headscale:/var/lib/headscale -p 8099:8099"
-    sh(f"docker run -d --name headscale {where} headscale/headscale:0.26.1 serve")
+    sh(f"docker run -d --name headscale {where} headscale/headscale:0.29.7 serve")
     for _ in range(30):
         if subprocess.run("docker exec headscale headscale users create home", shell=True, capture_output=True).returncode == 0:
             break
@@ -82,6 +82,11 @@ def main(call, proof):
         r = call("PUT", f"/api/repos/{rid}/offsite", {"kind": "link", "side": side, "path": str(far), "proof": proof(), **extra})
         assert status()["link"]["state"] == "waiting"
         (HOME / "compose.yaml").write_text(r["setup"]["text"])
+        if side == "tail":
+            # From 1.106 on Tailscale begins with a handshake that older ones do not know. Its own service tells both sides
+            # what the other can do, and Headscale does not. The image is sometimes older than the package, so match them.
+            sh("v=$(docker run --rm tailscale/tailscale:stable tailscale version | head -1); "
+               "apt-get install -yq --allow-downgrades tailscale=$v >/dev/null; tailscale version | head -1")  # fmt: skip
         sh("docker compose up -d --quiet-pull 2>&1 | tail -5", cwd=HOME)
         wait("contact", lambda s: s["link"]["state"] == "ready", 240)
         s = wait("the first copy", copied, 240)
