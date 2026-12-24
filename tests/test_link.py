@@ -32,6 +32,7 @@ class Net:
 
     def run(self, *argv, given="", check=True, timeout=30):
         self.ran.append(argv)
+        self.conf = given if argv[:2] == ("wg", "setconf") else getattr(self, "conf", "")
         if self.fail and self.fail in " ".join(argv):
             raise root.LinkError(self.fail)
         if argv[:2] in (("wg", "genkey"), ("wg", "genpsk"), ("wg", "pubkey")):
@@ -71,9 +72,8 @@ def ask(op, **kw):
 def test_a_link_with_the_port_here(net):
     r = ask("set", name="r1", side="here", host="home.example.net", port=51820)["receiver"]
     assert net.said("nft", "-f", "-") and net.up == {"vmb-r1"}
-    made = net.said("wg", "set")[0]
-    assert "listen-port" in made and f"{r['theirs']}/32" in made
-    assert not any("genkey" in a for a in made), "keys are never on a command line"
+    assert "ListenPort = 51820" in net.conf and f"AllowedIPs = {r['theirs']}/32" in net.conf and r["shared"] in net.conf
+    assert not any("genkey0" in x or "genpsk0" in x for a in net.ran for x in a), "keys are never on a command line"
     assert not any("endpoint" in a for a in net.ran), "the other side calls"
     assert r["ours"].startswith(("198.18.", "198.19.")) and r["ours"] != r["theirs"]
     saved = json.loads((root.ETC / "r1.json").read_text())
@@ -83,7 +83,7 @@ def test_a_link_with_the_port_here(net):
     assert ask("set", name="r1", side="here", host="other.example.net", port=51821, fresh=True)["receiver"]["key"] != r["key"]
     with pytest.raises(root.LinkError, match="already uses port"):
         ask("set", name="r2", side="here", host="x.example.net", port=51821)
-    net.fail = "private-key"
+    net.fail = "setconf"
     with pytest.raises(root.LinkError):
         ask("set", name="r1", side="here", host="x", port=6000)
     net.fail = ""
@@ -96,8 +96,8 @@ def test_a_link_with_the_port_here(net):
 
 def test_a_link_with_the_port_there_follows_a_changing_address(net):
     ask("set", name="r1", side="there", host="nas.example.net", port=443)
-    assert "listen-port" not in net.said("wg", "set")[0]
-    assert net.said("wg", "set")[1][-2:] == ("endpoint", "nas.example.net:443")
+    assert "ListenPort" not in net.conf
+    assert net.said("wg", "set")[0][-2:] == ("endpoint", "nas.example.net:443")
     net.ran.clear()
     root.keep()
     assert not any("endpoint" in a for a in net.ran), "it works, so it is left alone"

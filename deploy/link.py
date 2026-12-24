@@ -145,10 +145,11 @@ def up(name: str, s: dict) -> None:
     down(name, s)
     add(dev)
     try:
-        listen = ("listen-port", str(s["port"])) if s["side"] == "here" else ()
-        with secret(s["our_key"]) as key, secret(s["shared"]) as psk:
-            run("wg", "set", dev, *listen, "private-key", key, "peer", s["their_public"], "preshared-key", psk,
-                "allowed-ips", f"{s['theirs']}/32", "persistent-keepalive", "25")  # fmt: skip
+        # Through a pipe: keys stay out of the list of processes, and Ubuntu lets wg open files in few places only.
+        listen = f"ListenPort = {s['port']}\n" if s["side"] == "here" else ""
+        run("wg", "setconf", dev, "/dev/stdin", given=(
+            f"[Interface]\nPrivateKey = {s['our_key']}\n{listen}[Peer]\nPublicKey = {s['their_public']}\nPresharedKey = {s['shared']}\n"
+            f"AllowedIPs = {s['theirs']}/32\nPersistentKeepalive = 25\n"))  # fmt: skip
         run("ip", "address", "add", f"{s['ours']}/32", "dev", dev)
         run("ip", "link", "set", dev, "mtu", str(MTU[s["side"]]), "up")
         route = ("ip", "route", "replace", f"{s['theirs']}/32", "dev", dev, "src", s["ours"])
