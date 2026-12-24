@@ -137,3 +137,4 @@ details.how{border:0;background:var(--sunk);padding:.7rem 1rem;margin-bottom:1re
 .gauge dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.2rem,1fr));gap:.7rem 1rem;margin:.8rem 0 0}.gauge dt{color:var(--quiet);font-size:.9rem}.gauge dd{margin:0;font-weight:650;font-size:1.1rem}.gauge dd .small{font-weight:400}
 .mini{min-width:9rem;max-width:18rem}.mini .meter{height:.35rem}.mini .bar.busy{height:.35rem;margin:.35rem 0}.facts .mini .small{font-size:.9rem;font-weight:400}
 dialog .log+.row{margin-top:.8rem}
+@media(max-width:860px){.sheet td{min-width:6.5rem;overflow-wrap:break-word}.sheet td:empty{min-width:0}.sheet .timeline td{min-width:0}}
