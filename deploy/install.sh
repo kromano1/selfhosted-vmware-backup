@@ -73,6 +73,11 @@ if [[ -z "${VMBACKUP_TEST_INSTALL:-}" ]]; then # The build tests this script on 
   [[ "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" == VMware* ]] || die "this must be a VM in the vCenter it protects"
 
   say "Checking the VM's settings"
+  if (( $(nproc) < 4 || $(awk '/^MemTotal/{print int($2/1048576)}' /proc/meminfo) < 7 )); then
+    echo "Note: this VM is smaller than recommended (4 CPUs and 8 GB of memory). It works, but backups are slower."
+  fi
+  [[ -e /dev/kvm ]] ||
+    echo "Note: files in backups open slowly without hardware virtualization. When convenient, shut this VM down and tick 'Expose hardware assisted virtualization to the guest OS' under CPU in vCenter."
   grep -qs '^vmw_pvscsi' /proc/modules || [[ -d /sys/bus/pci/drivers/vmw_pvscsi ]] || die "add a VMware Paravirtual SCSI controller to this VM"
   root_disk=$(lsblk -nso NAME,TYPE "$(findmnt -no SOURCE /)" | awk '$2=="disk"{gsub(/[^a-z0-9]/,"",$1); print $1; exit}')
   grep -qsi '^naa\.6000c29' "/sys/block/$root_disk/device/wwid" || turn_on_disk_ids

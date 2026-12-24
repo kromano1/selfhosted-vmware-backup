@@ -229,7 +229,13 @@ def test_browse_and_download(env):
         for bad in ("/logs/pipe", "/logs", "/logs/none"):
             with pytest.raises(GuestFSError):
                 fs.part(vol, bad, out, 10)
-        e.engine.close_browser(sid)
+        e.engine.leave_browser(sid)
+        assert e.engine.browse(1, e.vm.instance_uuid, p["id"], "t") == sid, "opened again at once"
+        assert e.engine.browse(1, e.vm.instance_uuid, p["id"], "someone-else") != sid
+        e.engine.leave_browser(sid)
+        b["left"] -= 601
+        e.engine._reap_browsers()
+        assert sid not in e.engine.browsers
 
     pull(latest(e), "/docs")
     look(latest(e))
@@ -278,6 +284,8 @@ def test_one_vm_of_a_job(env):
     r = e.wait(e.engine.run_job(everyone, "t", e.vm.instance_uuid))
     items = json.loads(r["stats"])["items"]
     assert [i["name"] for i in items] == [e.vm.name] and e.vm.name in r["title"]
+    assert items[0]["read"] == json.loads(r["stats"])["read"]
+    assert {"stored", "seconds", "size", "consistency", "incremental"} <= set(items[0])
     with pytest.raises(EngineError, match="does not back up this VM"):
         e.engine.run_job(everyone, "t", "unknown")
 

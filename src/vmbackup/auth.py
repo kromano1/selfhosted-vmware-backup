@@ -157,7 +157,8 @@ class Auth:
     def key(token: str) -> bytes:
         return hashlib.sha256(token.encode()).digest()
 
-    def session(self, token: str) -> dict | None:
+    def session(self, token: str, present: bool = True) -> dict | None:
+        """Whose session this is. ``present`` is False when a page refreshed by itself, which must not keep it open."""
         now = time.time()
         k = self.key(token)
         r = self.db.one(
@@ -169,7 +170,7 @@ class Auth:
         if r["disabled"] or now - r["seen"] > IDLE or now - r["created"] > ABSOLUTE:
             self.db.x("DELETE FROM sessions WHERE token=?", k)
             return None
-        if now - r["seen"] > 30:
+        if present and now - r["seen"] > 30:
             self.db.x("UPDATE sessions SET seen=? WHERE token=?", now, k)
         r["key"] = k
         return r

@@ -2,6 +2,17 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.1.0
+
+- Every page refreshes by itself, without losing your place or what you typed.
+- After 30 minutes without activity you are signed out, and the sign-in screen appears by itself. A window left open no longer keeps you signed in.
+- Alerts have their own tab under Settings: Discord, Slack, Teams or another webhook, email, summaries, a test button and the uptime monitor.
+- Activity shows what each run did in detail, and can be filtered by text, kind, result, period and who started it.
+- The security check has a button that opens the right page for each thing to improve, and also looks at this server's CPUs, memory and hardware virtualization.
+- Backups open faster on servers without hardware virtualization, the window shows progress and explains the wait, and a backup you just closed opens again at once.
+- The system disk comes first when you look at files, instead of the boot partition.
+- The installation guide says how much CPU, memory and disk this server needs, and why.
+
 ## 1.0.0
 
 - Back up one VM at any time: open it and choose Back up now.

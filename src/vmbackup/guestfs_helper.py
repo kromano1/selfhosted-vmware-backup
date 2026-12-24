@@ -14,14 +14,50 @@ g = guestfs.GuestFS(python_return_dict=True)
 mounted = None
 
 
-def do_open(sockets):
+def guess(found):
+    """Names for the volumes by looking at a few files. The full inspection takes minutes on an emulated processor."""
+    names, os_name, fstab = {}, "", []
+    for dev, fs in found.items():
+        if fs in ("swap", "unknown", ""):
+            continue
+        try:
+            g.mount_ro(dev, "/")
+            if g.is_file("/etc/fstab", followsymlinks=True):
+                names[dev] = "/"
+                fstab += [ln.split() for ln in g.read_lines("/etc/fstab") if ln.strip() and not ln.startswith("#")]
+                rel = [ln for ln in g.read_lines("/etc/os-release") if ln.startswith("PRETTY_NAME=")]
+                os_name = rel[0].split("=", 1)[1].strip('"') if rel else "Linux"
+            elif g.is_dir("/Windows/System32", followsymlinks=True):
+                names[dev], os_name = "C:", os_name or "Windows"
+        except RuntimeError:
+            pass
+        try:
+            g.umount_all()
+        except RuntimeError:
+            pass
+    for f in fstab:
+        if len(f) > 1 and f[1].startswith("/") and f[1] != "/":
+            for dev in found:
+                try:
+                    if f[0] in ("UUID=" + g.vfs_uuid(dev), "/dev/disk/by-uuid/" + g.vfs_uuid(dev), "LABEL=" + g.vfs_label(dev), dev):
+                        names.setdefault(dev, f[1])
+                except RuntimeError:
+                    pass
+    return names, os_name
+
+
+def do_open(sockets, quick=False, cpus=1):
     for s in sockets:
         g.add_drive_opts("", readonly=1, format="raw", protocol="nbd", server=["unix:" + s])
     g.set_memsize(768)
+    g.set_smp(cpus)
     g.launch()
     names, drives, os_name = {}, {}, ""
+    found = g.list_filesystems() if quick else None
+    if quick:
+        names, os_name = guess(found)
     try:
-        for root in g.inspect_os():
+        for root in [] if quick else g.inspect_os():
             os_name = g.inspect_get_product_name(root)
             for mp, dev in g.inspect_get_mountpoints(root).items():
                 names[dev] = mp
@@ -33,7 +69,7 @@ def do_open(sockets):
     except RuntimeError:
         pass
     vols = []
-    for dev, fs in g.list_filesystems().items():
+    for dev, fs in (found or g.list_filesystems()).items():
         if fs in ("swap", "unknown", ""):
             continue
         v = {"id": dev, "fs": fs, "name": drives.get(dev) or names.get(dev) or dev, "label": "", "size": 0}
@@ -46,6 +82,8 @@ def do_open(sockets):
         except RuntimeError:
             pass
         vols.append(v)
+    # The system disk first, then the largest. Boot partitions are rarely what anybody is looking for.
+    vols.sort(key=lambda v: (v["name"] not in ("/", "C:"), v["name"].startswith("/boot"), -v["size"]))
     return {"os": os_name, "volumes": vols}
 
 

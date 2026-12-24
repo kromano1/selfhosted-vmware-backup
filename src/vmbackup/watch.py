@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import secrets
 import socket
@@ -13,7 +14,7 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import __version__, instant, update
+from . import __version__, guestfs, instant, update
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -202,37 +203,43 @@ def self_check(engine) -> list[dict]:
     db = engine.db
     out = []
 
-    def rule(name: str, ok: bool, advice: str) -> None:
-        out.append({"name": name, "ok": bool(ok), "advice": "" if ok else advice})
+    def rule(name: str, ok: bool, advice: str, where: str = "") -> None:
+        """``where`` is the page or the Settings tab of the console that puts it right."""
+        out.append({"name": name, "ok": bool(ok), "advice": "" if ok else advice, "open": where})
 
     users = db.q("SELECT role,mfa,disabled,name FROM users WHERE disabled=0")
-    rule("Every account uses two-factor sign-in", all(u["mfa"] for u in users), "Each user can turn it on under Account.")
-    rule("No more than three administrators", sum(u["role"] == "admin" for u in users) <= 3, "Give others smaller roles.")
+    rule("Every account uses two-factor sign-in", all(u["mfa"] for u in users), "Each user can turn it on under Account.", "account")
+    rule("No more than three administrators", sum(u["role"] == "admin" for u in users) <= 3, "Give others smaller roles.", "users")
     rule("A second person must approve deletions", db.setting("four_eyes", False),
-         "Turn on approvals in Settings once two administrators exist.")  # fmt: skip
+         "Turn on approvals in Settings once two administrators exist.", "general")  # fmt: skip
     open_ = [r["name"] for r in db.q("SELECT * FROM repos") if not db.unseal(r["passphrase"], f"repo:{r['path']}")]
     rule("Every repository has a passphrase", not open_,
          f"Anyone who can read the storage can read these backups: {', '.join(open_)}. Only a new repository can have one.")  # fmt: skip
     vcs = db.q("SELECT name,fingerprint,user FROM vcenters")
     builtin = any(v["user"].lower().startswith("administrator@") for v in vcs)
     rule("vCenter does not use a built-in administrator", not builtin,
-         "Create a least-privilege account under Settings, vCenter, How to make the account.")  # fmt: skip
+         "Create a least-privilege account under Settings, vCenter, How to make the account.", "vcenter")  # fmt: skip
     jobs = [json.loads(j["spec"]) for j in db.q("SELECT spec FROM jobs WHERE enabled=1")]
     rule("Backups are immutable for at least 7 days", jobs and all(int(j.get("immutable_days", 0)) >= 7 for j in jobs),
-         "Set an immutability period on each job, and take storage snapshots of the repository share.")  # fmt: skip
+         "Set an immutability period on each job, and take storage snapshots of the repository share.", "jobs")  # fmt: skip
     off = any((db.setting(f"offsite:{r['id']}") or {}).get("enabled") for r in db.q("SELECT id FROM repos"))
     rule("A second copy exists elsewhere", off or (jobs and all(j.get("copy_repo") for j in jobs)),
-         "Turn on the offsite NAS copy for each repository.")  # fmt: skip
+         "Turn on the offsite NAS copy for each repository.", "repos")  # fmt: skip
     rule("Restores have been tested in the last 90 days",
          db.one("SELECT 1 FROM runs WHERE kind IN ('restore','files','boot test') AND status='success' AND started>?",
                 time.time() - 90 * 86400) or any(j.get("boot_test") for j in jobs),
-         "Restore something small, or turn on boot tests.")  # fmt: skip
+         "Restore something small, or turn on boot tests.", "live")  # fmt: skip
     rule("Failures are reported", (db.setting("notify") or {}).get("webhook") or (db.setting("notify") or {}).get("mail_to"),
-         "Set up email or a webhook in Settings.")  # fmt: skip
-    rule("Audit entries leave this server", (db.setting("syslog") or {}).get("host"), "Forward to a syslog server.")
+         "Send alerts to a chat or by email.", "alerts")  # fmt: skip
+    rule("Audit entries leave this server", (db.setting("syslog") or {}).get("host"), "Forward to a syslog server.", "general")
     up = update.state()
-    rule("This server runs the newest version", not up["available"], "Install the new version under Settings, Updates.")
+    rule("This server runs the newest version", not up["available"], "Install the new version under Settings, Updates.", "updates")
     rule("New versions are looked for every day", up["ready"] and not up["problem"] and time.time() - (up["checked"] or 0) < 3 * 86400,
-         "Finish setting up updates under Settings, Updates.")  # fmt: skip
-    rule("The audit log is intact", db.verify_audit()["ok"], "Entries were changed or removed. Investigate.")
+         "Finish setting up updates under Settings, Updates.", "updates")  # fmt: skip
+    cpus, memory = os.cpu_count() or 0, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    rule("This server has 4 CPUs and 8 GB of memory", cpus >= 4 and memory > 7,
+         f"It has {cpus} CPUs and {memory:.0f} GB. Backups work, but more makes them faster. Shut this VM down to change it in vCenter.")
+    rule("Files in backups open quickly", guestfs.fast(),
+         "Shut this VM down. In vCenter choose Edit Settings, CPU, and tick Expose hardware assisted virtualization to the guest OS.")
+    rule("The audit log is intact", db.verify_audit()["ok"], "Entries were changed or removed. Investigate.", "audit")
     return out

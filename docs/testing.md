@@ -13,11 +13,14 @@
 - On real Ubuntu 24.04 and 26.04 machines, with real NFS and SMB servers: finding, testing, connecting and removing shares through the console, backing up, reading back and cleaning up data on each, and reconnecting by itself
 - On real Ubuntu 24.04 and 26.04 machines: the installer, an update started from the console's API, a broken version being undone with its settings, and the updater refusing unsigned, forged, renamed and older releases
 
-**Seen working on a real vSphere 8 with TrueNAS, once**
-- Connecting vCenter, a TrueNAS share over NFS, a filesystem-consistent snapshot, turning on change tracking, hot-adding a disk and reading it
+**Seen working on a real vSphere 8 with TrueNAS**
+- Connecting vCenter, and a TrueNAS share over NFS
+- A first backup of an Ubuntu VM (46.6 GB in 5 minutes) and an incremental one after it (24 MB in 13 seconds)
+- Opening that backup and listing its files
+- An update from the console, from 0.3.0 to 1.0.0
 
 **Not tested anywhere yet**
-- Any restore on real ESXi hosts. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
+- Restoring a VM or a disk on real ESXi hosts. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
 - ESXi 7
 - Real VSS quiescing through VMware Tools
 - ESXi mounting the NFS datastore, and Storage vMotion from it

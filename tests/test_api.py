@@ -610,3 +610,40 @@ def test_settings_can_be_saved_as_they_come_on_a_new_server(world):
     a("PUT", "/api/settings", {**s, "speed_mb": 50, "speed_from": 8, "speed_to": 18, "report": "weekly", "proof": a.proof(db)})
     t = a("GET", "/api/settings")
     assert (t["speed_mb"], t["speed_from"], t["speed_to"], t["report"], t["report_hour"]) == (50, 8, 18, "weekly", 8)
+
+
+def test_a_page_that_refreshes_by_itself_does_not_stay_signed_in(world, monkeypatch):
+    from vmbackup import auth
+
+    _, db, _, a, _ = world
+    a.enrol()
+    now, alone = time.time(), {"X-Unattended": "1"}
+    clock = [now]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    for minute in range(1, 30):
+        clock[0] = now + minute * 60
+        assert a.c.get("/api/me", headers=alone).status_code == 200
+    clock[0] = now + 31 * 60
+    assert a.c.get("/api/me", headers=alone).status_code == 401, "nobody was there"
+    a("POST", "/api/login", {"name": "alex", "password": PW, "code": a.proof(db)["code"]})
+    for minute in range(32, 80, 8):
+        clock[0] = now + minute * 60
+        assert a.c.get("/api/me").status_code == 200, "somebody is using it"
+
+
+def test_the_security_check_says_where_to_put_things_right(world):
+    _, _, _, a, _ = world
+    a.enrol()
+    rules = {r["name"]: r for r in a("GET", "/api/checkup")}
+    assert rules["Failures are reported"]["open"] == "alerts" and rules["Restores have been tested in the last 90 days"]["open"] == "live"
+
+
+def test_activity_says_where_a_run_went(world):
+    _, db, _, a, tmp = world
+    a.enrol()
+    a("POST", "/api/repos", {"name": "Main NAS", "path": str(tmp / "r"), "passphrase": ""})
+    j = db.x("INSERT INTO jobs(name,enabled,spec) VALUES('Nightly',1,?)", json.dumps({"repo": 1}))
+    for i, stats in enumerate(({}, {"repo": "Old NAS", "read": 5})):
+        db.x("INSERT INTO runs(job,kind,title,status,started,user,stats) VALUES(?,'backup','n','success',?,'scheduler',?)",
+             j, i, json.dumps(stats))  # fmt: skip
+    assert [r["repo"] for r in a("GET", "/api/runs?limit=5000")] == ["Old NAS", "Main NAS"]

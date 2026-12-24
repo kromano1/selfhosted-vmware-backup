@@ -34,6 +34,11 @@ def clean_path(p: str) -> str:
     return "/" + "/".join(parts)
 
 
+def fast() -> bool:
+    """Whether this machine can run the small VM that reads disks at full speed."""
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
 def _python() -> str:
     for p in (os.environ.get("VMBACKUP_GUESTFS_PYTHON"), "/usr/bin/python3", "/usr/bin/python3.12"):
         if p and Path(p).exists():
@@ -44,7 +49,8 @@ def _python() -> str:
 
 
 class GuestFS:
-    def __init__(self, sources: list[Source], work: Path):
+    def __init__(self, sources: list[Source], work: Path, quick: bool = False):
+        """``quick`` names the volumes by a short look instead of a full inspection."""
         work.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.dir = Path(tempfile.mkdtemp(prefix="gfs-", dir=work))
         self._lock = threading.Lock()
@@ -62,7 +68,7 @@ class GuestFS:
                 [_python(), "-I", str(HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, env=env, start_new_session=True,
             )  # fmt: skip
-            info = self._call("open", timeout=600, sockets=[s.path for s in self.servers])
+            info = self._call("open", timeout=1200, sockets=[s.path for s in self.servers], quick=quick, cpus=min(4, os.cpu_count() or 1))
             self.os: str = info["os"]
             self.volumes: list[dict] = info["volumes"]
         except BaseException:

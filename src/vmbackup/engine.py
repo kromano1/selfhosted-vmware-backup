@@ -22,7 +22,7 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import instant, offsite, report, update, watch
+from . import guestfs, instant, offsite, report, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -505,6 +505,7 @@ class Engine:
     def _job(self, run: Run, jid: int, name: str, spec: dict, only: str | None = None) -> None:
         repo = self.repo(spec["repo"])
         run.repo = spec["repo"]
+        run.stats["repo"] = self.db.one("SELECT name FROM repos WHERE id=?", spec["repo"])["name"]
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
         vms = [v for v in self.select_vms(spec) if only in (None, v.instance_uuid)]
@@ -518,7 +519,7 @@ class Engine:
         run.pending = {v.moref: 1 for v in vms}
 
         def one(info) -> None:
-            item = {"name": info.name, "status": "running"}
+            item, before = {"name": info.name, "status": "running"}, run.stats["read"]
             run.stats["items"].append(item)
             if run.cancel.is_set():
                 item["status"] = "cancelled"
@@ -526,7 +527,12 @@ class Engine:
             try:
                 with self._vm_lock(info.instance_uuid):
                     warn, point = self._backup_vm(run, jid, name, spec, info, repo)
-                    item.update(status="warning" if warn else "success", error="; ".join(warn), point=point["id"])
+                    item.update(status="warning" if warn else "success", error="; ".join(warn), point=point["id"],
+                                stored=point["stored"], seconds=point["seconds"], consistency=point["consistency"],
+                                incremental=point["incremental"],
+                                size=point.get("size") or sum(d["capacity"] for d in point.get("disks", [])))  # fmt: skip
+                    if int(spec.get("parallel", 1)) == 1:
+                        item["read"] = run.stats["read"] - before
                     alert = watch.inspect(self, spec["repo"], point)
                     if alert:
                         item.update(status="warning", error="; ".join([*warn, alert]))
@@ -950,13 +956,20 @@ class Engine:
 
     def browse(self, rid: int, vm_key: str, pid: str, user: str) -> str:
         self._reap_browsers()
+        for sid, b in list(self.browsers.items()):
+            if (b["user"], b["repo"], b["vm_key"], b["point"]) == (user, rid, vm_key, pid) and b["state"] in ("opening", "ready"):
+                b["left"] = None
+                return sid
+        away = sorted((b for b in list(self.browsers.values()) if b["left"]), key=lambda b: b["left"])
+        if len(self.browsers) >= 4 and away:
+            self.close_browser(away[0]["id"])
         if len(self.browsers) >= 4:
             raise EngineError("Four restore points are already open. Close one first.")
         repo = self.repo(rid)
         point = repo.load_point(vm_key, pid)
         sid = secrets.token_urlsafe(18)
         b = {"id": sid, "user": user, "point": pid, "vm": point["vm_name"], "vm_key": vm_key, "state": "opening",
-             "error": "", "fs": None, "lock": None, "at": time.monotonic()}  # fmt: skip
+             "error": "", "fs": None, "lock": None, "at": time.monotonic(), "repo": rid, "left": None}  # fmt: skip
         self.browsers[sid] = b
 
         def work() -> None:
@@ -966,7 +979,7 @@ class Engine:
                 if point["kind"] == "files":
                     fs = FilesView(repo, point)
                 else:
-                    fs = GuestFS([DiskReader(repo, d) for d in point["disks"]], self.state / "guestfs")
+                    fs = GuestFS([DiskReader(repo, d) for d in point["disks"]], self.state / "guestfs", quick=not guestfs.fast())
                 b.update(fs=fs, state="ready", lock=lock)
                 if sid not in self.browsers:
                     self._close(b)
@@ -982,6 +995,14 @@ class Engine:
         if not b or b["user"] != user:
             raise EngineError("That file browser is closed. Open the restore point again.")
         return b
+
+    def leave_browser(self, sid: str) -> None:
+        """The window was closed. Keep the backup open for ten minutes, because opening it again takes a while."""
+        b = self.browsers.get(sid)
+        if b and b["state"] in ("opening", "ready"):
+            b["left"] = time.monotonic()
+        else:
+            self.close_browser(sid)
 
     def close_browser(self, sid: str) -> None:
         b = self.browsers.pop(sid, None)
@@ -999,7 +1020,7 @@ class Engine:
     def _reap_browsers(self) -> None:
         for sid, b in list(self.browsers.items()):
             last = b["fs"].used if b["fs"] else b["at"]
-            if b["state"] != "opening" and time.monotonic() - last > self.BROWSE_IDLE:
+            if b["state"] != "opening" and time.monotonic() - last > self.BROWSE_IDLE or b["left"] and time.monotonic() - b["left"] > 600:
                 self.close_browser(sid)
 
     def archive(self, sid: str, volume: str, paths: list[str], user: str) -> int:
@@ -1110,6 +1131,9 @@ class Engine:
         nm = self.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
 
         def work(run: Run) -> None:
+            for sid, b in list(self.browsers.items()):
+                if b["repo"] == rid and b["left"]:  # nobody is looking at these, and cleaning up needs them closed
+                    self.close_browser(sid)
             try:
                 r = repo.collect_garbage()
             except RepositoryBusy as e:

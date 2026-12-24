@@ -27,13 +27,16 @@ const PATHS = {
 };
 const icon = (n, cls = "") => svg("svg", { viewBox: "0 0 24 24", class: `ico ${cls}`, "aria-hidden": "true" }, svg("path", { d: PATHS[n] }));
 
-let me = null, page = "vms", timer = 0, turn = 0;
+let me = null, page = "vms", here = [], timer = 0, turn = 0, touched = Date.now();
+for (const e of ["pointerdown", "pointermove", "keydown", "wheel", "touchmove"]) addEventListener(e, () => { touched = Date.now(); }, { capture: true, passive: true });
+// Pages refresh by themselves. The server must know when nobody is there, or a forgotten window would stay signed in for ever.
+const nobody = () => Date.now() - touched > 60e3;
 const can = (p) => me?.can.includes(p);
 
 async function api(method, path, body) {
   const r = await fetch(path, {
     method, credentials: "same-origin",
-    headers: { "X-Requested-With": "vmbackup", ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { "X-Requested-With": "vmbackup", ...(nobody() ? { "X-Unattended": "1" } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => ({}));
@@ -42,7 +45,10 @@ async function api(method, path, body) {
     if (!text && Array.isArray(data.detail)) text = data.detail.map((d) => `${d.loc.at(-1)}: ${d.msg}`).join(". ");
     const e = new Error(text || `The server answered ${r.status}`);
     e.code = data.code; e.status = r.status;
-    if (r.status === 401 && me) { me = null; start(); }
+    if (r.status === 401 && me) {
+      me = null; turn++; for (const d of document.querySelectorAll("dialog")) d.remove();
+      start(Date.now() - touched > 25 * 60e3 ? "You were signed out because nothing happened here for 30 minutes." : "Your session has ended. Sign in to go on.");
+    }
     if (["need_mfa", "must_change"].includes(e.code)) start();
     throw e;
   }
@@ -153,7 +159,7 @@ function gateForm(title, intro, fields, label, submit, extra) {
     h("h1", null, title), intro && h("p.quiet", null, intro), f.box, err, h("button.main", { type: "submit" }, label), " ", extra);
   gate(el);
 }
-async function start() {
+async function start(why = "") {
   const s = await get("/api/status");
   if (s.setup) return gateForm("Set up this server", "Create the first administrator. You need the one-time setup code from the server, which proves that you are its owner.", [
     { k: "token", label: "Setup code", hint: ["The installer prints it at the end. To see it again, sign in to the server over SSH and run:", h("code.cmd", null, "sudo cat /var/lib/vmbackup/setup-code")] }, { k: "name", label: "User name", auto: "username" },
@@ -161,7 +167,7 @@ async function start() {
   "Create administrator", async (v) => { await post("/api/setup", v); await post("/api/login", { name: v.name, password: v.password }); start(); });
   try { me = await get("/api/me"); } catch { me = null; }
   let askCode = false; // only people who turned it on see the code box
-  if (!me) return gateForm("Sign in to VMware Backup", "", [
+  if (!me) return gateForm("Sign in to VMware Backup", why, [
     { k: "name", label: "User name", auto: "username" }, { k: "password", label: "Password", type: "password", auto: "current-password" },
     { k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "From your authenticator app. A recovery code works here too.", show: () => askCode }],
   "Sign in", async (v, f) => { try { await post("/api/login", { ...v, code: v.code || "" }); } catch (e) { if (e.code === "need_code") { askCode = true; f.refresh(); f.inputs.code.el.focus(); return; } throw e; } start(); });
@@ -189,25 +195,72 @@ function codes(list) {
 
 // ---------------------------------------------------------------- frame
 const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["settings", "Settings", "admin"]];
+function showUpdate() {
+  const b = $('[data-page="settings"]'); $(".new", b || document)?.remove();
+  if (b && me.update) b.append(h("span.new", { title: `Version ${me.update} is available` }, "Update"));
+}
 function frame() {
   $("#app").replaceChildren(h("div.shell", null, h("nav.rail", { "aria-label": "Main" }, h("div.brand", null, h("img", { src: "/static/icon.svg", alt: "", width: 30, height: 30 }), h("span", null, "VMware Backup")),
     h("button.find", { type: "button", onclick: openSearch, "aria-keyshortcuts": "Control+K /" }, icon("search"), "Search", h("kbd", null, "Ctrl K")),
-    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => { if (id === "settings" && me.update) tab = "updates"; go(id); } }, icon(id), label, id === "settings" && me.update && h("span.new", { title: `Version ${me.update} is available` }, "Update"))),
+    PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => h("button", { type: "button", "data-page": id, onclick: () => { if (id === "settings" && me.update) tab = "updates"; go(id); } }, icon(id), label)),
     h("div.who", null, h("span.face", { "aria-hidden": "true" }, me.name[0].toUpperCase()), h("span", null, h("b", null, me.name), h("br"), h("span.small", null, me.role)), h("span.links", null, btn("Account", () => go("account"), "link"), btn("Sign out", async () => { await post("/api/logout"); me = null; start(); }, "link")))), h("main", { id: "main", tabindex: "-1" })));
   for (const b of document.querySelectorAll(".who .link")) b.style.color = "inherit";
+  showUpdate();
   go(location.hash.slice(1) || "vms");
 }
+// How often each page looks for news, in seconds, while nothing on it is moving. A page with a running job asks for more.
+const EVERY = { vms: 30, point: 30, jobs: 10, activity: 10, live: 30, agents: 15, repos: 30, settings: 30, account: 60 };
 async function go(id, ...args) {
   if (id === "updates") { tab = id; id = "settings"; }
   if (!VIEWS[id]) id = "vms";
-  page = id; clearTimeout(timer); const mine = ++turn;
+  page = id; here = args; clearTimeout(timer); timer = 0; const mine = ++turn;
   if (id !== "point") location.hash = id;
   for (const b of document.querySelectorAll("[data-page]")) b.dataset.page === id || (id === "point" && b.dataset.page === "vms") ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   const m = $("#main");
   try { const kids = await VIEWS[id](...args); if (mine === turn) m.replaceChildren(...[kids].flat(9).filter(Boolean)); }
   catch (e) { if (mine === turn && me) m.replaceChildren(h("div.note.bad", { role: "alert" }, e.message), btn("Try again", () => go(id, ...args))); }
+  if (mine === turn && me && !timer) again(EVERY[id] * 1000);
 }
-const again = (ms, ...a) => { const t = turn; timer = setTimeout(() => { if (t === turn && !$("dialog")) go(page, ...a); else if (t === turn) again(ms, ...a); }, ms); };
+// Brings the page up to date without disturbing whoever is reading it: what they typed, chose, opened or scrolled to stays.
+async function refresh() {
+  const mine = ++turn, m = $("#main"), drawn = m.childNodes; clearTimeout(timer); timer = 0;
+  try {
+    const next = h("div", null, [await VIEWS[page](...here)].flat(9).filter(Boolean));
+    if (mine !== turn || !me) return;
+    const mark = getSelection(), reading = !mark.isCollapsed && m.contains(mark.anchorNode);
+    if (drawn === m.childNodes && !reading && !$("dialog[open]") && next.innerHTML !== m.innerHTML) swap(m, next);
+  } catch (e) {
+    if (mine !== turn || !me) return;
+    $(".stale", m)?.remove();
+    m.prepend(h("div.note.stale", { role: "status" }, h("b", null, "Not up to date. "), e.status ? e.message : "This server does not answer.", " Trying again."));
+    timer = 0; again(5000);
+  }
+  if (!timer) again(EVERY[page] * 1000);
+}
+function swap(m, next) {
+  const all = (r, s) => [...r.querySelectorAll(s)], can = "button,a[href],input,select,textarea,summary,[tabindex]", at = document.activeElement;
+  const spot = all(m, can).indexOf(at), text = at?.textContent, caret = at?.type === "search" && [at.selectionStart, at.selectionEnd], y = scrollY;
+  const typed = all(m, "input[type=search]").map((e) => e.value), open = all(m, "details").map((e) => e.open), side = all(m, ".sheet").map((e) => e.scrollLeft);
+  m.replaceChildren(...next.childNodes);
+  all(m, "input[type=search]").forEach((e, i) => { if (typed[i]) { e.value = typed[i]; e.dispatchEvent(new Event("input")); } });
+  all(m, "details").forEach((e, i) => { if (open[i]) e.open = true; });
+  all(m, ".sheet").forEach((e, i) => { if (side[i]) e.scrollLeft = side[i]; });
+  const same = spot >= 0 && all(m, can)[spot];
+  if (same && same.tagName === at.tagName && same.textContent === text) { same.focus({ preventScroll: true }); if (caret) same.setSelectionRange(...caret); }
+  scrollTo(scrollX, y);
+}
+// Every minute, and when somebody comes back to this window: is the session still open, and is the server still the same version?
+async function look() {
+  if (!me || !$("#main")) return;
+  let x; try { x = await get("/api/me"); } catch { return; }
+  if (!me || $("dialog[open]")) return;
+  if (x.version !== me.version) { location.reload(); return; }
+  if (x.update !== me.update) { me.update = x.update; showUpdate(); }
+}
+setInterval(look, 60e3);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && me && $("#main")) look().then(() => { if (me && timer) { clearTimeout(timer); again(0); } }); });
+document.addEventListener("close", (e) => { if (e.target.tagName === "DIALOG" && me && timer) { clearTimeout(timer); again(400); } }, true);
+const again = (ms) => { const t = turn; timer = setTimeout(() => { if (t !== turn || !me) return; if (document.hidden || $("dialog[open]") || $("#main button:disabled") || (document.activeElement.tagName === "SELECT" && Date.now() - touched < 15e3)) again(2000); else refresh(); }, ms); };
 const top = (title, sub, ...acts) => h("div.top", null, h("div", null, h("h1", null, title), sub && h("p.quiet", null, sub)), h("div.row", null, acts));
 
 // ---------------------------------------------------------------- virtual machines
@@ -382,7 +435,13 @@ async function openFiles(p, ref) {
   const d = show(`Files in ${p.vm_name}, ${when(p.created)}`, body);
   d.addEventListener("close", () => { if (!keep) api("DELETE", `/api/browse/${id}`).catch(() => {}); });
   let keep = false, s;
-  do { await new Promise((r) => setTimeout(r, 700)); s = await get(`/api/browse/${id}`); } while (s.state === "opening" && d.isConnected);
+  do {
+    await new Promise((r) => setTimeout(r, 700)); s = await get(`/api/browse/${id}`);
+    if (s.state === "opening") body.replaceChildren(h("div.bar.busy", null, h("i")), h("p", { role: "status" }, `Opening the backup: ${Math.floor(s.seconds / 60)}:${String(s.seconds % 60).padStart(2, "0")}. `, s.slow ? "This usually takes one to three minutes on this server." : "This usually takes a few seconds."),
+      s.slow && h("p.quiet", null, "It takes seconds once this server's VM may use hardware virtualization. When no backup is running, shut the VM down, and in vCenter choose Edit Settings, CPU, and tick Expose hardware assisted virtualization to the guest OS."),
+      h("p.quiet.small", null, "You can close this window. The backup stays ready for ten minutes."));
+  } while (s.state === "opening" && d.isConnected);
+  if (!d.isConnected) return;
   if (s.state === "failed") { body.replaceChildren(h("p.bad", null, s.error)); return; }
   if (!s.volumes.length) { body.replaceChildren(h("p", null, "No readable file system was found. ReFS, BitLocker and LUKS volumes cannot be opened this way.")); return; }
   let vol = s.volumes[0].id, path = "/"; const picked = new Set();
@@ -506,11 +565,42 @@ async function editJob(j) {
 }
 
 // ---------------------------------------------------------------- activity
+const KIND = { backup: "Backup", restore: "Restore", files: "File restore", verify: "Check", maintenance: "Clean-up", offsite: "Offsite copy", instant: "Run from backup", "boot test": "Boot test", replica: "Replica" };
+const kindOf = (k) => KIND[k] || k[0].toUpperCase() + k.slice(1);
+const SPANS = [[0, "Any time"], [1, "Last 24 hours"], [7, "Last 7 days"], [30, "Last 30 days"]];
+let sift = { text: "", kind: "", status: "", days: 0, who: "" }, shown = 200;
+const runTime = (r) => (r.ended || Date.now() / 1000) - r.started;
 VIEWS.activity = async () => {
-  const runs = await get("/api/runs");
+  const runs = await get(`/api/runs?limit=${shown}`);
   if (runs.some((r) => ["running", "queued"].includes(r.status))) again(3000);
-  return [top("Activity"), table(["What", "Status", "Started", "Took", "Read", "Stored"], runs.map((r) => h("tr.pick", { tabindex: "0", onclick: () => watchRun(r.id), onkeydown: (e) => e.key === "Enter" && watchRun(r.id) }, td(h("b", null, r.title), h("div.small.quiet", null, r.user)), td(state(r.status)), td(when(r.started)),
-    td(r.ended ? took(r.ended - r.started) : ""), td(r.stats.read ? fmt(r.stats.read) : ""), td(r.stats.stored ? fmt(r.stats.stored) : ""))), "Nothing has run yet.")];
+  const body = h("tbody"), count = h("p.quiet.small", { role: "status" }), facts = h("dl.facts");
+  const speed = (r) => r.stats.read && runTime(r) > 0 ? `${fmt(r.stats.read / Math.max(1, runTime(r)))}/s` : "";
+  const row = (r) => {
+    const items = r.stats.items || [], bad = items.filter((i) => i.status === "failed").length, why = r.error || items.find((i) => i.error)?.error, live = r.status === "running", s = r.stats;
+    return h("tr.pick", { tabindex: "0", onclick: () => watchRun(r.id), onkeydown: (e) => e.key === "Enter" && watchRun(r.id) },
+      td(h("b", null, r.title), h("div.small.quiet", null, `${kindOf(r.kind)}, ${r.user === "scheduler" ? "on schedule" : `by ${r.user}`}`)),
+      td(state(r.status), why && r.status !== "success" && h("div.small.quiet.why", { title: why }, why), live && s.total > 0 && h("div.small.quiet", null, `${Math.round(100 * s.done / s.total)}%`, pace(s))),
+      td(items.length ? [items.length === 1 ? items[0].name : plural(items.length, "VM"), bad > 0 && items.length > 1 && h("div.small.bad", null, `${bad} failed`)] : ""), td(when(r.started), h("div.small.quiet", null, ago(r.started))), td(r.status === "queued" ? "" : took(runTime(r))),
+      td(s.read ? fmt(s.read) : "", speed(r) && h("div.small.quiet", null, speed(r))), td(s.stored ? fmt(s.stored) : "", s.stored > 0 && s.read > s.stored && h("div.small.quiet", null, `${Math.round(100 * (1 - s.stored / s.read))}% saved`)), td(r.repo || ""));
+  };
+  const draw = () => {
+    const now = Date.now() / 1000, want = sift.text.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = runs.filter((r) => (!sift.kind || r.kind === sift.kind) && (!sift.status || (sift.status === "bad" ? ["failed", "warning"].includes(r.status) : r.status === sift.status)) && (!sift.days || now - r.started < sift.days * 86400) && (!sift.who || (r.user === "scheduler") === (sift.who === "auto"))
+      && (!want.length || (() => { const all = `${r.title} ${kindOf(r.kind)} ${r.user} ${r.repo} ${r.error || ""} ${(r.stats.items || []).map((i) => `${i.name} ${i.error || ""}`).join(" ")}`.toLowerCase(); return want.every((w) => all.includes(w)); })()));
+    body.replaceChildren(...(hits.length ? hits.map(row) : [h("tr", null, h("td", { colspan: 8 }, runs.length ? "No activity matches these filters." : "Nothing has run yet."))]));
+    const done = hits.filter((r) => r.ended), ok = done.filter((r) => r.status === "success").length, sum = (k) => hits.reduce((a, r) => a + (r.stats[k] || 0), 0), read = sum("read"), stored = sum("stored");
+    facts.replaceChildren(fact("Runs", String(hits.length), hits.length < runs.length ? `of ${runs.length}` : ""), fact("Succeeded", done.length ? `${Math.round(100 * ok / done.length)}%` : "None yet", done.length - ok > 0 ? `${done.length - ok} did not` : ""), fact("Read", fmt(read)), fact("New data stored", fmt(stored), read > stored && stored > 0 ? `${Math.round(100 * (1 - stored / read))}% saved` : ""));
+    count.textContent = hits.length && runs.length >= shown ? `Looking at the last ${shown} runs.` : "";
+    clear.hidden = !(sift.text || sift.kind || sift.status || sift.days || sift.who);
+  };
+  const pick = (k, label, options) => { const e = h("select", { "aria-label": label, onchange: () => { sift[k] = options[e.selectedIndex][0]; draw(); } }, options.map(([, t]) => h("option", null, t))); e.selectedIndex = Math.max(0, options.findIndex(([v]) => v === sift[k])); return e; };
+  const find = h("input", { type: "search", placeholder: "Find a job, VM or error", "aria-label": "Find a job, VM or error", oninput: (e) => { sift.text = e.target.value; draw(); } }); find.value = sift.text;
+  const clear = btn("Clear filters", () => { sift = { text: "", kind: "", status: "", days: 0, who: "" }; return go("activity"); }, "link");
+  const kinds = [...new Set(runs.map((r) => r.kind))].sort();
+  draw();
+  return [top("Activity"), facts, h("div.sift", null, find, pick("kind", "Kind", [["", "Every kind"], ...kinds.map((k) => [k, kindOf(k)])]), pick("status", "Result", [["", "Any result"], ["bad", "Problems only"], ["success", "Succeeded"], ["running", "Running"], ["cancelled", "Cancelled"]]), pick("days", "Period", SPANS), pick("who", "Started by", [["", "By anyone"], ["auto", "On schedule"], ["hand", "By a person"]]), clear),
+    h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, ["What", "Result", "VMs", "Started", "Took", "Read", "New data", "Repository"].map((x) => h("th", { scope: "col" }, x)))), body)),
+    h("div.row", null, count, runs.length >= shown && shown < 5000 && btn("Show older", () => { shown = Math.min(5000, shown * 5); return go("activity"); }))];
 };
 const took = (s) => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 // Speed and time left. Early on, and while a snapshot is made, there is nothing honest to say yet.
@@ -528,7 +618,8 @@ async function watchRun(id) {
     const log = h("div.log", { tabindex: "0", "aria-label": "Log" }, r.log.map((l) => h("div", null, h("span.quiet", null, new Date(l.ts * 1000).toLocaleTimeString()), h(`span${l.level === "error" ? ".bad" : l.level === "warning" ? ".warn" : ""}`, null, l.msg))));
     body.replaceChildren(h("p", null, state(r.status), r.error ? `: ${r.error}` : ""), ...(live && r.stats.total ? [h("div.meter", { role: "progressbar", "aria-valuenow": Math.round(pct), "aria-label": "Progress" }, bar), h("p.small.quiet", null, r.stats.total > 100 ? `${fmt(r.stats.done)} of ${fmt(r.stats.total)}` : `${Math.round(pct)}%`, pace(r.stats))] : []),
       ...(!live && r.ended && r.stats.done > 1e8 && r.stats.total > 100 ? [h("p.small.quiet", null, `${fmt(r.stats.done)} in ${took(r.ended - r.started)}, ${fmt(r.stats.done / Math.max(1, r.ended - r.started))}/s on average`)] : []),
-      ...(r.stats.items?.length ? [table(["", "Result", ""], r.stats.items.map((i) => h("tr", null, td(h("b", null, i.name)), td(state(i.status)), td(i.error || ""))), "")] : []), log,
+      h("p.small.quiet", null, [kindOf(r.kind), r.user === "scheduler" ? "on schedule" : `by ${r.user}`, `started ${when(r.started)}`, r.ended && `took ${took(r.ended - r.started)}`, r.stats.repo && `to ${r.stats.repo}`].filter(Boolean).join(", ")),
+      ...(r.stats.items?.length ? [table(["VM", "Result", "Took", "Read", "New data"], r.stats.items.map((i) => h("tr", null, td(h("b", null, i.name), i.size > 0 && h("div.small.quiet", null, fmt(i.size))), td(state(i.status), i.error ? h("div.small", null, i.error) : i.consistency && h("div.small.quiet", null, `${CONSISTENT[i.consistency]}, ${i.incremental ? "changed blocks only" : "everything read"}`)), td(i.seconds ? took(i.seconds) : ""), td(i.read != null ? fmt(i.read) : ""), td(i.stored != null ? fmt(i.stored) : ""))), "")] : []), log,
       h("div.row", null, live && can("run") && btn("Cancel", () => post(`/api/runs/${id}/cancel`), "danger"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")));
     log.scrollTop = log.scrollHeight;
     if (!live) break;
@@ -666,13 +757,22 @@ async function offsite(r) {
 
 // ---------------------------------------------------------------- settings
 let tab = "checkup";
-const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
+const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
+const alertFields = () => [
+  { k: "a1", group: "To a chat or an app", hint: "A webhook address from Discord, Slack, Teams or anything else that takes one." }, { k: "webhook", label: "Webhook", ph: "https://discord.com/api/webhooks/..." },
+  { k: "a2", group: "By email" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from", hint: "Leave empty to use the same address." }, { k: "smtp_host", label: "Mail server", ph: "smtp.example.com" }, { k: "smtp_port", label: "Port", type: "number", min: 1 }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." },
+  { k: "a3", group: "What to send", hint: "You always hear about failures and warnings, from backups, checks, clean-ups and offsite copies." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
+  { k: "report", label: "Send a summary", type: "select", options: [["off", "Never"], ["daily", "Every day"], ["weekly", "Every Monday"]], hint: "What is protected, what failed, which backups are late, and how much space is left." }, { k: "report_hour", label: "At this hour", type: "number", min: 0, max: 23, show: (v) => v.report !== "off" }];
+// The server takes all settings at once, so each form sends the other one's unchanged.
+const saveSettings = (s) => (v) => { const { monitor, ...rest } = s; return api("PUT", "/api/settings", { ...rest, ...v }); };
+async function editAlerts(s, focus) {
+  if (await ask({ title: "Alerts", label: "Save alerts", proof: true, values: s, focus, fields: alertFields(), submit: saveSettings(s) })) { toast("Alerts saved"); go("settings"); }
+}
+async function testAlert() { const r = await post("/api/settings/test-notice"); toast(`Sent to ${r.sent.join(" and ")}. Has it arrived?`); }
 const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
   { k: "sp", group: "Speed limit", hint: "Holds all backups together to one reading speed. Restores always run at full speed." }, { k: "speed_mb", label: "MB per second, or 0 for no limit", type: "number", min: 0 },
   { k: "speed_from", label: "Only from this hour", type: "number", min: 0, max: 23, show: (v) => v.speed_mb > 0 }, { k: "speed_to", label: "Until this hour", type: "number", min: 0, max: 23, hint: "The same hour twice means all day.", show: (v) => v.speed_mb > 0 },
-  { k: "n", group: "Tell me when something fails" }, { k: "webhook", label: "Webhook", ph: "https://" }, { k: "mail_to", label: "Email to" }, { k: "mail_from", label: "Email from" }, { k: "smtp_host", label: "Mail server" }, { k: "smtp_port", label: "Port", type: "number" }, { k: "smtp_tls", label: "Use TLS", type: "check", value: true }, { k: "smtp_user", label: "Mail user name" }, { k: "smtp_password", label: "Mail password", type: "password", hint: "Leave empty to keep the current one." }, { k: "on_success", label: "Also tell me when everything works", type: "check" },
-  { k: "report", label: "Send a summary", type: "select", options: [["off", "Never"], ["daily", "Every day"], ["weekly", "Every Monday"]], hint: "What is protected, what failed, and how much space is left." }, { k: "report_hour", label: "At this hour", type: "number", min: 0, max: 23, show: (v) => v.report !== "off" },
   { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }];
 function monitorAddress(s) {
   const box = h("div"), draw = (t) => box.replaceChildren(...(t ? [h("p", null, "Add this address to Uptime Kuma or another monitor, as an HTTP(s) monitor that expects status 200:"), command(`${location.origin}/health/${t}`).el, h("p.quiet", null, "It answers 200 when all is well and 503 when a backup is late or failed, a repository is missing or filling up, or vCenter cannot be read. It names no machines. This server's certificate is its own, so tell the monitor to accept it.")]
@@ -680,16 +780,23 @@ function monitorAddress(s) {
   draw(s.monitor); show("Connect an uptime monitor", box);
 }
 async function editGeneral(s, vms, focus) {
-  if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, focus, fields: generalFields(vms), submit: (v) => api("PUT", "/api/settings", v) })) { toast("Settings saved"); go("settings"); }
+  if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, focus, fields: generalFields(vms), submit: saveSettings(s) })) { toast("Settings saved"); go("settings"); }
 }
 const SET = {
-  async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do"], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice))), "")]; },
+  async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do", ""], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice), h("td.act", null, !x.ok && x.open && btn(`Open ${TABS.find((t) => t[0] === x.open)?.[1] || PAGES.find((p) => p[0] === x.open)?.[1] || "Account"}`, async () => { if (TABS.some((t) => t[0] === x.open)) { tab = x.open; go("settings"); } else go(x.open); })))), "")]; },
   async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("How to make the account", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const u = await get("/api/users"), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 10 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main")),
     table(["User", "Role", "Two-factor", "Status", ""], u.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.role), td(x.mfa ? "On" : "Off"), td(x.disabled ? "Disabled" : "Active"), h("td.act", null, btn("Edit", async () => { if (await ask({ title: `Edit ${x.name}`, label: "Save user", proof: true, values: x, fields: [{ k: "role", label: "Role", type: "select", options: roles }, { k: "disabled", label: "Disable this account", type: "check" }, { k: "password", label: "New temporary password", type: "password", auto: "new-password", hint: "Leave empty to keep the current one." }, { k: "reset_mfa", label: "Reset two-factor sign-in", type: "check", hint: "For a lost phone. They can sign in with only their password until they turn it on again." }], submit: (v) => api("PATCH", `/api/users/${x.id}`, { ...v, disabled: !!v.disabled, password: v.password || null }) })) go("settings"); }), " ", x.name !== me.name && btn("Delete", async () => { await ask({ title: `Delete ${x.name}?`, label: "Delete user", danger: true, proof: true, submit: (v) => post(`/api/users/${x.id}/delete`, v) }); go("settings"); })))), "")]; },
-  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main"), " ", btn("Send a test message", async () => { const r = await post("/api/settings/test-notice"); toast(`Sent to ${r.sent.join(" and ")}`); }), " ", btn("Connect an uptime monitor", () => monitorAddress(s))),
-    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Failure notices", [s.mail_to, s.webhook && "webhook"].filter(Boolean).join(", ") || "Off"], ["Summary", s.report === "off" ? "Off" : `${s.report === "daily" ? "Every day" : "Every Monday"} at ${String(s.report_hour).padStart(2, "0")}:00`], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
+  async alerts() {
+    const s = await get("/api/settings"), mail = s.mail_to && s.smtp_host, on = s.webhook || mail;
+    return [h("h2", null, on ? "You are told when something goes wrong" : "Nobody is told when a backup fails"), h("p.quiet", null, on ? "Send a test to be sure that it arrives." : "Send alerts to a chat such as Discord, by email, or both."),
+      h("p.row", null, btn(on ? "Change alerts" : "Set up alerts", () => editAlerts(s), "main"), on && btn("Send a test", testAlert), btn("Connect an uptime monitor", () => monitorAddress(s))),
+      table(["Alert", "Now"], [["Chat or app", s.webhook ? mark("good", `Webhook to ${URL.parse?.(s.webhook)?.host || "the address you gave"}`) : "Off"], ["Email", mail ? mark("good", s.mail_to) : s.mail_to ? mark("warn", "Needs a mail server") : "Off"], ["Failures and warnings", on ? "Sent at once" : "Only shown under Activity"], ["When everything works", s.on_success ? "Sent too" : "Not sent"],
+        ["Summary", s.report === "off" ? "Off" : `${s.report === "daily" ? "Every day" : "Every Monday"} at ${String(s.report_hour).padStart(2, "0")}:00${on ? "" : ", once there is somewhere to send it"}`], ["Uptime monitor", s.monitor ? "Address created" : "Off"]].map(([a, b]) => h("tr", null, td(a), td(b))), "")];
+  },
+  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main")),
+    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Excluded VMs", String(s.exclusions.length)], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
   async updates() {
     const u = await get("/api/update"), a = u.available;
     if (u.state === "installing") { updating(u.version); return []; }
@@ -780,7 +887,7 @@ window.addEventListener("hashchange", () => { const id = location.hash.slice(1);
 // ---------------------------------------------------------------- search
 // Everything a person might look for, as {label, sub, type, icon, words, run}. "words" are matched but not shown.
 const FIELD_WORDS = { require_mfa: "2fa mfa totp authenticator login", four_eyes: "approval second person delete", maintenance_hour: "schedule retention purge", exclusions: "skip exclude ignore", nfs_address: "ip instant recovery", speed_mb: "throttle bandwidth limit slow", report: "daily weekly report email digest", webhook: "alert notification slack teams discord", mail_to: "alert notification mail", smtp_host: "mail server smtp", syslog_host: "log siem audit" };
-const TAB_WORDS = { checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", users: "people roles admin operator viewer", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
+const TAB_WORDS = { checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", alerts: "notifications notify email mail webhook discord slack teams", users: "people roles admin operator viewer", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
 async function searchItems() {
   const some = (path, admin) => !admin || can("admin") ? get(path).catch(() => []) : [];
   const [vms, points, jobs, repos, agents, runs, vcs, users, creds, settings] = await Promise.all([some("/api/vms"), some("/api/points"), some("/api/jobs"), some("/api/repos"), some("/api/agents"), some("/api/runs?limit=60"), some("/api/vcenters", true), some("/api/users", true), some("/api/creds", true), some("/api/settings", true)]);
@@ -797,9 +904,9 @@ async function searchItems() {
     ...jobs.map((j) => ({ type: "Job", icon: "jobs", label: j.name, sub: `${scheduleText(j.schedule)}${j.enabled ? "" : ", paused"}`, words: `backup ${j.vms.map((k) => known.get(k)?.name || "").join(" ")}`, run: () => admin ? go("jobs").then(() => editJob(j)) : go("jobs") })),
     ...repos.map((r) => ({ type: "Repository", icon: "repos", label: r.name, sub: r.error ? "Not available" : `${fmt(r.free)} free`, words: `storage ${r.path} ${r.share ? `${r.share.host} ${r.share.share} ${r.share.kind} nas` : ""}`, run: () => go("repos") })),
     ...agents.map((a) => ({ type: "Agent", icon: "agents", label: a.name, sub: a.info.os || "Not enrolled yet", words: "guest physical", run: () => go("agents") })),
-    ...(admin ? [["New job", "jobs", "create add backup schedule", () => editJob()], ["Add repository", "repos", "create new nas nfs smb share storage", () => addRepo()], ["Add vCenter", "settings", "connect esxi", () => { setting("vcenter")(); return editVC(); }], ["Check for updates", "settings", "upgrade version", setting("updates")], ["Connect an uptime monitor", "settings", "uptime kuma health check prometheus", async () => { setting("general")(); monitorAddress(settings); }], ["Send a test message", "settings", "email webhook notification", async () => { const r = await post("/api/settings/test-notice"); toast(`Sent to ${r.sent.join(" and ")}`); }]] : []).map(([label, ic, words, run]) => ({ type: "Action", icon: ic, label, words, run })),
+    ...(admin ? [["New job", "jobs", "create add backup schedule", () => editJob()], ["Add repository", "repos", "create new nas nfs smb share storage", () => addRepo()], ["Add vCenter", "settings", "connect esxi", () => { setting("vcenter")(); return editVC(); }], ["Check for updates", "settings", "upgrade version", setting("updates")], ["Connect an uptime monitor", "settings", "uptime kuma health check prometheus", async () => { setting("alerts")(); monitorAddress(settings); }], ["Send a test alert", "settings", "email webhook notification message", testAlert]] : []).map(([label, ic, words, run]) => ({ type: "Action", icon: ic, label, words, run })),
     ...(admin ? TABS.map(([id, label]) => ({ type: "Settings", icon: "settings", label, words: TAB_WORDS[id] || "", run: setting(id) })) : []),
-    ...(admin && !Array.isArray(settings) ? (() => { let group = ""; return generalFields(vms).flatMap((f) => { if (f.group) { group = f.group; return []; } return [{ type: "Setting", icon: "settings", label: f.label, sub: group || "General", words: `${FIELD_WORDS[f.k] || ""} ${f.hint || ""}`, run: async () => { setting("general")(); await editGeneral(settings, vms, f.k); } }]; }); })() : []),
+    ...(admin && !Array.isArray(settings) ? (() => { let group = ""; return [...generalFields(vms).map((f) => ({ ...f, in: "general" })), ...alertFields().map((f) => ({ ...f, in: "alerts" }))].flatMap((f) => { if (f.group) { group = f.group; return []; } return [{ type: "Setting", icon: "settings", label: f.label, sub: f.in === "alerts" ? `Alerts, ${group.toLowerCase()}` : group || "General", words: `${FIELD_WORDS[f.k] || ""} ${f.hint || ""}`, run: async () => { setting(f.in)(); await (f.in === "alerts" ? editAlerts(settings, f.k) : editGeneral(settings, vms, f.k)); } }]; }); })() : []),
     ...(admin ? [["Restore points to keep", "retention days weekly monthly gfs"], ["Lock restore points against deletion", "immutable immutability ransomware worm"], ["When backups run", "schedule time daily interval"]].map(([label, words]) => ({ type: "Setting", icon: "jobs", label, sub: "Set in each job", words, run: () => go("jobs") })) : []),
     ...vcs.map((v) => ({ type: "vCenter", icon: "settings", label: v.name, sub: v.host, words: `vsphere ${v.user}`, run: setting("vcenter") })),
     ...users.map((u) => ({ type: "User", icon: "user", label: u.name, sub: u.role, words: "account person", run: setting("users") })),

@@ -5,7 +5,8 @@
 | | |
 |---|---|
 | System | Ubuntu Server 24.04 or 26.04, in the vCenter it protects |
-| Size | 4 vCPU, 8 GB of memory, 40 GB of disk |
+| Size | 4 vCPU, 8 GB of memory, 40 GB of disk ([what each is for](#how-much-this-vm-needs)) |
+| CPU option | *Expose hardware assisted virtualization to the guest OS*, so files in backups open in seconds |
 | Host | Must see every datastore that holds VMs you back up |
 | Settings | `disk.EnableUUID` = `TRUE`, and a VMware Paravirtual SCSI controller |
 | Never | Snapshot it, encrypt it (unless you back up encrypted VMs), or let another tool back it up while jobs run |
@@ -18,7 +19,20 @@ Two other ways, both with the VM off:
 - `deploy/create-vcenter-role.ps1 -Server VCENTER -BackupServer NAME`, which also adds a separate disk controller for backups
 - By hand: **Edit Settings > Advanced Parameters** in vSphere 8, or **Edit Settings > VM Options > Advanced > Edit Configuration** in vSphere 7
 
-Turn on *Expose hardware assisted virtualization* too: file browsing starts in seconds with it, instead of about half a minute.
+### How much this VM needs
+
+| | To try it out | Recommended | Many or large VMs |
+|---|---|---|---|
+| vCPU | 2 | 4 | 8 |
+| Memory | 4 GB | 8 GB | 16 GB |
+| Disk | 30 GB | 40 GB | 100 GB |
+
+- **CPU** sets the speed of backups. Each one compresses, encrypts and checks roughly 100 to 150 MB per second, until your storage or network is the limit. As a measured example, a first backup of 46.6 GB took 5 minutes with 2 vCPUs, and the next one 13 seconds, because only changes are read.
+- **Memory:** the service itself stays below about 500 MB. Each backup you open to look at files takes about 800 MB more, and four can be open at once.
+- **Disk** holds Ubuntu, two versions of this program and an index of about 160 MB for each TB of stored backups. Leave room for the files you download, which are packed here first, and for what a VM writes while it runs straight from a backup. The backups themselves go to your NAS.
+- **Network:** 10 Gbit/s between this VM and the NAS is worth having. At 1 Gbit/s the network allows about 110 MB per second of new data.
+
+**Hardware virtualization.** To look inside a backup safely, this server starts a tiny isolated VM of its own. Without hardware virtualization that takes one to three minutes, with it a few seconds. Shut this VM down, choose **Edit Settings > CPU** in vCenter, and tick **Expose hardware assisted virtualization to the guest OS**. `ls /dev/kvm` on the server shows whether it is on.
 
 With NFS datastores, keep this VM on the same host as the VMs it backs up where you can. On NFSv3, removing a snapshot can pause a VM for several seconds when the disk was attached from a different host.
 

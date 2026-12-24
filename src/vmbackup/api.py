@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, instant, offsite, report, storage, update, vcenter_role, viewer, watch
+from . import __version__, apps, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -393,7 +393,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             # Browsers attach cookies by themselves, so changes also need a header no other site can add.
             if req.method not in ("GET", "HEAD") and req.headers.get("x-requested-with") != "vmbackup":
                 raise AuthError("Request blocked", 403)
-        u = auth.session(token) if token else None
+        u = auth.session(token, present="x-unattended" not in req.headers) if token else None
         if not u:
             raise AuthError("Sign in to continue")
         u["token"] = token
@@ -976,8 +976,16 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/runs")
     def runs(u=View, limit: int = 100):
-        rows = db.q("SELECT * FROM runs ORDER BY id DESC LIMIT ?", max(1, min(500, limit)))
-        return [{**r, "stats": json.loads(r["stats"])} for r in rows]
+        rows = db.q("SELECT * FROM runs ORDER BY id DESC LIMIT ?", max(1, min(5000, limit)))
+        names = {r["id"]: r["name"] for r in db.q("SELECT id,name FROM repos")}
+        where = {j["id"]: names.get(json.loads(j["spec"]).get("repo"), "") for j in db.q("SELECT id,spec FROM jobs")}
+        out = []
+        for r in rows:
+            s = json.loads(r["stats"])
+            if r["id"] in engine.active:
+                s = {**engine.active[r["id"]].stats, **engine.active[r["id"]].pace()}
+            out.append({**r, "stats": s, "repo": s.get("repo") or where.get(r["job"], "")})
+        return out
 
     @app.get("/api/runs/{rid}")
     def run(rid: int, u=View):
@@ -1126,6 +1134,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         b = engine.browser(sid, u["name"])
         fs = b["fs"]
         return {"state": b["state"], "error": b["error"], "vm": b["vm"], "point": b["point"],
+                "seconds": round(time.monotonic() - b["at"]), "slow": not guestfs.fast(),
                 "os": fs.os if fs else "", "volumes": fs.volumes if fs else []}  # fmt: skip
 
     def _fs(sid: str, u: dict):
@@ -1194,7 +1203,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.delete("/api/browse/{sid}")
     def close_browse(sid: str, u=Restore):
         engine.browser(sid, u["name"])
-        engine.close_browser(sid)
+        engine.leave_browser(sid)
         return {"ok": True}
 
     # ------------------------------------------------------------------ settings, audit, health
