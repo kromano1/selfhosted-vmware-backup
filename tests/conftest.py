@@ -49,6 +49,12 @@ class FakeStorage:
             f.write(data)
         self.writes.setdefault(vmdk, []).append((self.epoch.get(vmdk, 0), off, len(data)))
 
+    def forget(self) -> None:
+        """What a datastore does when a VM is deleted."""
+        for f in self.root.iterdir():
+            f.unlink()
+        self.writes.clear()
+
     # LinuxDevices interface
     def snapshot(self):
         return set()

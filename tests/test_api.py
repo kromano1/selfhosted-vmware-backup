@@ -596,16 +596,30 @@ def test_a_kept_restore_point_cannot_be_deleted(world):
 def test_a_test_message_says_what_is_wrong(world):
     _, db, _, a, _ = world
     a.enrol()
-    assert "Enter a webhook" in a("POST", "/api/settings/test-notice", status=409)["error"]
-    db.set_setting("notify", {"webhook": "http://127.0.0.1:9/none"})
-    assert "was not sent" in a("POST", "/api/settings/test-notice", status=409)["error"]
+    assert "Add an alert first" in a("POST", "/api/alerts/test", status=409)["error"]
+    draft = {"kind": "webhook", "name": "Hook", "fields": {"url": "http://127.0.0.1:9/hidden-part"}}
+    assert "cannot be reached" in a("POST", "/api/alerts/try", draft, 409)["error"]
+    assert a("GET", "/api/alerts") == [], "testing saves nothing"
+    a("POST", "/api/alerts", {**draft, "proof": {"password": "wrong"}}, status=403)
+    cid = a("POST", "/api/alerts", {**draft, "proof": a.proof(db)})["id"]
+    assert "cannot be reached" in a("POST", f"/api/alerts/test?id={cid}")[0]["error"]
+    [seen] = a("GET", "/api/alerts")
+    assert seen["to"] == "127.0.0.1" and seen["bad"] and "hidden-part" not in json.dumps(seen)
+    assert any(r["name"] == "Alerts arrive" and not r["ok"] for r in a("GET", "/api/checkup"))
+    a("PUT", f"/api/alerts/{cid}", {**draft, "fields": {}, "name": "Renamed", "enabled": False, "proof": a.proof(db)})
+    [seen] = a("GET", "/api/alerts")
+    assert seen["name"] == "Renamed" and seen["has"] == ["url"] and not seen["enabled"]
+    assert "Add an alert first" in a("POST", "/api/alerts/test", status=409)["error"], "one that is off is not tested with the rest"
+    a("POST", f"/api/alerts/{cid}/delete", {"proof": a.proof(db)})
+    assert a("GET", "/api/alerts") == []
+    said = json.dumps(a("GET", "/api/audit")["entries"])
+    assert "alert added" in said and "alert removed" in said and "hidden-part" not in said
 
 
 def test_settings_can_be_saved_as_they_come_on_a_new_server(world):
     _, db, _, a, _ = world
     a.enrol()
     s = a("GET", "/api/settings")
-    assert s["smtp_port"] == 587 and s["smtp_tls"] is True
     del s["monitor"]
     a("PUT", "/api/settings", {**s, "speed_mb": 50, "speed_from": 8, "speed_to": 18, "report": "weekly", "proof": a.proof(db)})
     t = a("GET", "/api/settings")

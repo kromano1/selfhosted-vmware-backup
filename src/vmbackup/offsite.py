@@ -186,7 +186,8 @@ def mirror(engine, run, repo, cfg: dict) -> None:
     aside_path = aside.split(":", 1)[1] if cfg["kind"] == "ssh" else aside
     sent = 0
     with repo.lock.shared():  # clean-up here cannot remove packs while they are being copied
-        used = repo.usage()["used"]
+        run.now("Comparing both sides to see what is new")
+        used = _news(t, copy, repo) if "--checksum" not in copy else repo.usage()["used"]
         run.bump(total=used)
         for part in ("vmbackup-repo.json", "packs/", "settings/", "points/"):
             src = repo.path / part
@@ -198,10 +199,13 @@ def mirror(engine, run, repo, cfg: dict) -> None:
                 run.bump(done=max(0, n - seen[0]))
                 seen[0] = max(seen[0], n)
 
+            run.now({"packs/": "Copying backup data", "settings/": "Copying the server's settings",
+                     "points/": "Copying the list of restore points"}.get(part, "Copying"))  # fmt: skip
             t.run(copy, f"{src}{'/' if part.endswith('/') else ''}", f"{t.dest}/{part}", tick, run.check)
             sent += seen[0]
         engine.db.set_setting(deep, False)
         # Now remove what is gone: restore points first, then the data only they needed.
+        run.now("Setting aside what was deleted here")
         removed = 0
         for part in ("points/", "packs/", "settings/"):
             if (repo.path / part).exists():
@@ -211,6 +215,17 @@ def mirror(engine, run, repo, cfg: dict) -> None:
                 removed += sum(ln.startswith("*deleting") and not ln.rstrip().endswith("/") for ln in out.splitlines())
     purged = _purge(t, int(cfg.get("keep_deleted_days", 30)), run)
     run.log(f"Offsite copy finished: {sent / 1e6:.1f} MB sent, {removed} old files set aside, {purged} expired days removed")
+
+
+def _news(t: Target, copy: list[str], repo) -> int:
+    """How much is not on the other side yet. Without this the bar would count what is already there."""
+    ask = [a for a in copy if not a.startswith("--info")] + ["--dry-run", "--stats"]
+    try:
+        out = t.run([*ask, "--exclude=lock"], f"{repo.path}/", f"{t.dest}/")
+        m = re.search(r"Total transferred file size: ([\d,.]+)", out)
+        return max(1, int(re.sub(r"\D", "", m[1])))
+    except (OffsiteError, TypeError):
+        return repo.usage()["used"]
 
 
 def _purge(t: Target, days: int, run) -> int:
@@ -235,6 +250,7 @@ def _purge(t: Target, days: int, run) -> int:
 def compare(engine, run, repo, cfg: dict) -> None:
     """Read every file on both sides and report any difference. Slow on purpose."""
     t = Target(engine, repo.id, cfg)
+    run.now("Reading every file on both sides. This takes as long as a full copy.")
     with repo.lock.shared():
         out = t.run(["-r", "--checksum", "--dry-run", "--itemize-changes", "--exclude=.*.tmp", "--exclude=lock"],
                     f"{repo.path}/", f"{t.dest}/", check=run.check)  # fmt: skip

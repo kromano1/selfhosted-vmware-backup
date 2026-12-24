@@ -126,3 +126,14 @@ a.button{border:1px solid var(--line);border-radius:4px;padding:.4rem .85rem;min
 @media(max-width:600px){.files td:nth-child(3),.files th:nth-child(3){display:none}}
 .sift{display:grid;grid-template-columns:minmax(12rem,2fr) repeat(4,minmax(9rem,1fr)) auto;gap:.6rem;margin-bottom:1rem;align-items:center}.why{max-width:26rem;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 @media(max-width:1100px){.sift{grid-template-columns:1fr 1fr}.sift input{grid-column:1/-1}}
+.kinds{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin:.5rem 0 1.2rem}.kinds .choice{margin:0;height:100%}
+.goes{display:flex;gap:.8rem;align-items:center;min-width:11rem}.goes>.ico{width:1.5rem;height:1.5rem;color:var(--act);stroke-width:1.7}
+h2.next{margin-top:2rem}
+details.how{border:0;background:var(--sunk);padding:.7rem 1rem;margin-bottom:1rem;border-radius:4px}details.how ol{margin:.5rem 0 0;padding-left:1.3rem}details.how li{margin:.25rem 0}details.how p{margin:.4rem 0 0}
+.tryout{margin-bottom:1rem}.tryout p{margin:0 0 .5rem}
+.kept{background:var(--sunk);border-radius:4px;padding:.8rem 1rem;margin-bottom:1rem}.kept h3{margin:0 0 .5rem}.kept dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem 1.1rem;margin:0}.kept dl>div{display:contents}.kept dt{color:var(--quiet)}.kept dd{margin:0;overflow-wrap:anywhere}.kept p{margin:.6rem 0 0}
+@media(max-width:600px){.kinds{grid-template-columns:1fr}}
+.gauge{margin:0 0 1rem}.gauge p{margin:0 0 .4rem;overflow-wrap:anywhere}.gauge .meter{height:.75rem;border-radius:2px;overflow:hidden}
+.gauge dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.2rem,1fr));gap:.7rem 1rem;margin:.8rem 0 0}.gauge dt{color:var(--quiet);font-size:.9rem}.gauge dd{margin:0;font-weight:650;font-size:1.1rem}.gauge dd .small{font-weight:400}
+.mini{min-width:9rem;max-width:18rem}.mini .meter{height:.35rem}.mini .bar.busy{height:.35rem;margin:.35rem 0}.facts .mini .small{font-size:.9rem;font-weight:400}
+dialog .log+.row{margin-top:.8rem}

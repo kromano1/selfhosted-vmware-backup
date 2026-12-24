@@ -17,7 +17,7 @@ You need the repository folder, and its passphrase if it has one.
 
 4. Under **Repositories**, choose **NAS settings** on each repository, type the NAS password if it has one, and choose **Test and save**.
 
-Jobs, users and stored passwords come back. The offsite copy starts turned off, because the new server has a new SSH key: add it on the NAS and turn the copy on again. The mail password must also be entered again. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
+Jobs, users and stored passwords come back. The offsite copy starts turned off, because the new server has a new SSH key: add it on the NAS and turn the copy on again. Alerts come back too, if the copy was made by version 1.2 or newer. Check the backup server's UUID in **Settings > vCenter**, because this is a new VM.
 
 ## Read a backup with no server and no vCenter
 

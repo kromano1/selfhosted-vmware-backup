@@ -99,6 +99,7 @@ def serve(a) -> int:
     def begin() -> None:
         instant.resume(engine)
         engine.recover()
+        instant.carry_on(engine)
         engine.scheduler()
 
     app = create_app(db, engine, token, fp)

@@ -17,7 +17,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 
 ![The console: every VM's restore points over the last 30 days](docs/images/console.png)
 
-> **Try a restore before you rely on it.** Backups have run on a real vSphere 8. Restores are tested end to end against a simulated vCenter, but not yet confirmed on real ESXi hosts. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
+> **Try a restore before you rely on it.** Backups have run on a real vSphere 8. Starting a VM straight from its backup has worked there too. Full restores are tested end to end against a simulated vCenter, but not yet confirmed on real ESXi hosts. Back up and restore a VM you do not care about first, and keep your current backups until you trust this one. [What has and has not been tested](docs/testing.md).
 
 ## What it does
 
@@ -30,7 +30,8 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 
 **Restore**
 - Start a VM straight from a backup, then move it to real storage while it runs
-- A whole VM as a new one, or roll the original back by writing only what differs
+- A whole VM in place, with its existing settings, writing only what differs. A deleted VM comes back where it was.
+- A whole VM somewhere else, with another name, host, storage, network, CPU or memory
 - Look inside a backup and view files without downloading them
 - One disk, or files and folders, downloaded or copied into a running VM through VMware Tools
 - A SQL Server database or table, or an Exchange mailbox or folder *(experimental)*
@@ -46,7 +47,8 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 **Control**
 - Web console with search across everything, native Windows app and an HTTPS API
 - Automatic retries, a speed limit for working hours, and restore points you can keep for good
-- Email or webhook notices, a daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
+- [Alerts](docs/alerts.md) to Discord, Slack, Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or a webhook
+- A daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
 - [Updates from the console](docs/updates.md), published only after every check passes, undone automatically if the new version does not start
 - Optional two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
 

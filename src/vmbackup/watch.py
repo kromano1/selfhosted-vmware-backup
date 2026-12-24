@@ -14,7 +14,7 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import __version__, guestfs, instant, update
+from . import __version__, alerts, guestfs, instant, update
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -100,6 +100,7 @@ def save_settings(engine, rid: int) -> None:
         "repos": {r["id"]: db.unseal(r["passphrase"], f"repo:{r['path']}") for r in db.q("SELECT * FROM repos")},
         "creds": {r["id"]: db.unseal(r["password"], f"cred:{r['id']}") for r in db.q("SELECT * FROM creds")},
         "totp": {r["id"]: db.unseal(r["totp"], f"totp:{r['id']}") for r in db.q("SELECT * FROM users") if r["totp"]},
+        "alerts": alerts.export_secrets(db),
     }
     body = json.dumps({"version": __version__, "sql": out.getvalue(), "secrets": stored}).encode()
     kdf = {"t": 3, "m": 262144, "p": 4, "salt": secrets.token_hex(16)}
@@ -134,10 +135,10 @@ def load_settings(path, passphrase: str, db) -> None:
         db.x("UPDATE creds SET password=? WHERE id=?", db.seal(s["creds"][str(r["id"])], f"cred:{r['id']}"), r["id"])
     for r in db.q("SELECT id FROM users WHERE totp IS NOT NULL"):
         db.x("UPDATE users SET totp=? WHERE id=?", db.seal(s["totp"][str(r["id"])], f"totp:{r['id']}"), r["id"])
-    for k in ("notify",):
-        cfg = db.setting(k, {})
-        cfg.pop("smtp_password", None)
-        db.set_setting(k, cfg)
+    alerts.import_secrets(db, s.get("alerts", {}))
+    if old := db.setting("notify"):  # a copy made by version 1.1 or older
+        old.pop("smtp_password", None)
+        db.set_setting("notify", old)
     for r in db.q("SELECT k FROM settings WHERE k LIKE 'offsite:%'"):
         db.set_setting(r["k"], {**db.setting(r["k"]), "enabled": False})
     db.x("DELETE FROM settings WHERE k LIKE 'offsite_state:%'")
@@ -229,8 +230,11 @@ def self_check(engine) -> list[dict]:
          db.one("SELECT 1 FROM runs WHERE kind IN ('restore','files','boot test') AND status='success' AND started>?",
                 time.time() - 90 * 86400) or any(j.get("boot_test") for j in jobs),
          "Restore something small, or turn on boot tests.", "live")  # fmt: skip
-    rule("Failures are reported", (db.setting("notify") or {}).get("webhook") or (db.setting("notify") or {}).get("mail_to"),
-         "Send alerts to a chat or by email.", "alerts")  # fmt: skip
+    on, seen = [c for c in alerts.load(db) if c["enabled"]], db.setting("alerts_state", {})
+    rule("Failures are reported", on, "Send alerts to a chat, a phone or by email.", "alerts")
+    if on:
+        lost = [c["name"] for c in on if seen.get(c["id"], {}).get("error")]
+        rule("Alerts arrive", not lost, f"The last message did not reach {', '.join(lost)}. Send a test to see why.", "alerts")
     rule("Audit entries leave this server", (db.setting("syslog") or {}).get("host"), "Forward to a syslog server.", "general")
     up = update.state()
     rule("This server runs the newest version", not up["available"], "Install the new version under Settings, Updates.", "updates")

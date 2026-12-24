@@ -2,6 +2,22 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.2.0
+
+- Restore in place: puts a VM back and keeps its name, host, storage, network and identity. You see these before you confirm.
+- Restore in place also works for a deleted VM. It is made again where it was, with the same MAC addresses. Backups made from this version on remember the place; for older ones you choose a host and datastore.
+- Restore somewhere else: starts from the original's settings, and you change the name, host, datastore, folder, each network, CPUs or memory.
+- A VM started from a backup can move itself to storage in the background, as an option when you start it. It keeps running meanwhile, and a restart of this server does not stop the move.
+- Every progress bar now shows how much is done, the speed, the time left and when it will be ready, how long it has run and what it is doing. A backup of several VMs shows each one, and lists show a small bar too.
+- Checks, clean-ups, offsite copies and moves to storage have a real progress bar. An offsite copy counts only what is new.
+- Cancel now also stops a move to storage. The VM goes on running from the backup.
+- Alerts can go to Discord, Slack, Microsoft Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or any webhook, and to several at once. Each has setup steps and a test button.
+- Choose for each alert what it tells you: only failures, warnings too, or everything. You also hear when something works again.
+- Alerts say which machines had a problem and why. They can also leave out all names and details, for a service that should not know them.
+- An alert that cannot be delivered is tried again, and Settings, Alerts shows when each one last worked. The security check warns when one fails.
+- Webhook addresses and tokens are now stored encrypted and never shown again. The webhook and email you already had move over by themselves.
+- Fixed: a VM on a distributed switch can now be restored with its network.
+
 ## 1.1.0
 
 - Every page refreshes by itself, without losing your place or what you typed.

@@ -5,10 +5,21 @@
     <TextBlock x:Name="Heading" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,14"/>
     <RadioButton x:Name="AsFiles" Content="Files and folders" IsChecked="True" Margin="0,0,0,8" Checked="OnMode"/>
     <RadioButton x:Name="AsInstant" Content="Start it now from the backup" Margin="0,0,0,8" Checked="OnMode"/>
-    <RadioButton x:Name="AsNew" Content="Restore as a new VM" Margin="0,0,0,14" Checked="OnMode"/>
+    <RadioButton x:Name="AsInPlace" Content="Restore in place, with its existing settings" Margin="0,0,0,8" Checked="OnMode"/>
+    <RadioButton x:Name="AsNew" Content="Restore somewhere else, and change the settings" Margin="0,0,0,14" Checked="OnMode"/>
+    <StackPanel x:Name="InPlace" Visibility="Collapsed">
+      <TextBlock x:Name="What" TextWrapping="Wrap" Margin="0,0,0,10"/>
+      <TextBlock x:Name="Kept" TextWrapping="Wrap" Margin="0,0,0,14" LineHeight="21"/>
+      <StackPanel x:Name="Confirm">
+        <CheckBox x:Name="PowerOn" Content="Power on when finished" IsChecked="True" Margin="0,0,0,14"/>
+        <Label Content="Your _password" Target="{Binding ElementName=Password}" Padding="0"/><PasswordBox x:Name="Password"/>
+        <StackPanel x:Name="CodeRow"><Label Content="Six-digit _code" Target="{Binding ElementName=Code}" Padding="0"/><TextBox x:Name="Code"/></StackPanel>
+      </StackPanel>
+    </StackPanel>
     <StackPanel x:Name="Where" Visibility="Collapsed">
       <Label Content="_Name" Target="{Binding ElementName=NewName}" Padding="0"/><TextBox x:Name="NewName"/>
       <Label Content="_Host" Target="{Binding ElementName=Host}" Padding="0"/><ComboBox x:Name="Host" DisplayMemberPath="Display"/>
+      <CheckBox x:Name="MoveAfter" Margin="0,0,0,14" IsChecked="True" Checked="OnMode" Unchecked="OnMode"><TextBlock TextWrapping="Wrap" Text="Move it to storage in the background once it runs. Without this it depends on the backup server."/></CheckBox>
       <StackPanel x:Name="StoreRow"><Label Content="_Datastore" Target="{Binding ElementName=Store}" Padding="0"/><ComboBox x:Name="Store" DisplayMemberPath="Display"/></StackPanel>
       <Label Content="Net_work" Target="{Binding ElementName=Net}" Padding="0"/><ComboBox x:Name="Net" DisplayMemberPath="Display"/>
       <CheckBox x:Name="Connect" Margin="0,0,0,14"><TextBlock TextWrapping="Wrap" Text="Connect to the network. Leave this off while the original is running, or both will use the same address."/></CheckBox>

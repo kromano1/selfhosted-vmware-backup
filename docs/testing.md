@@ -2,7 +2,8 @@
 
 **Automatically, on every change**
 - Repository: encryption, deduplication, corruption, tampering, clean-up, interrupted writes, index rebuild, copies
-- Engine against a simulated vCenter with the real VMware client library: full and incremental backups, retention, failures, crash clean-up, new-VM restore, roll-back, single disk, replicas, and starting a VM from a backup
+- Engine against a simulated vCenter with the real VMware client library: full and incremental backups, retention, failures, crash clean-up, restore somewhere else with other settings, restore in place of a VM that exists and of one that was deleted, single disk, replicas, and starting a VM from a backup
+- Alerts: what each service is sent, its size limits, retries, and that a token never goes to another server or into an error
 - File browsing, viewing and file-level backup on a real ext4 filesystem
 - Publishing a version and a server picking it up with its Windows app, between real git repositories
 - The NFS server, with an independent NFS client library and mounted by the Linux kernel
@@ -18,12 +19,14 @@
 - A first backup of an Ubuntu VM (46.6 GB in 5 minutes) and an incremental one after it (24 MB in 13 seconds)
 - Opening that backup and listing its files
 - An update from the console, from 0.3.0 to 1.0.0
+- Starting a VM from its backup, with ESXi mounting it over NFS
 
 **Not tested anywhere yet**
-- Restoring a VM or a disk on real ESXi hosts. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
+- Restoring a whole VM or a disk on real ESXi hosts, in place or somewhere else. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
+- Alerts to the real services. Their message formats follow each service's documentation, so use **Send a test**.
 - ESXi 7
 - Real VSS quiescing through VMware Tools
-- ESXi mounting the NFS datastore, and Storage vMotion from it
+- A move to storage that starts by itself, is cancelled, or goes on after a restart
 - SQL Server and Exchange restores, encrypted VMs, and new virtual TPMs
 
 ## Your first test
@@ -32,10 +35,11 @@ Use a small VM you can lose, and stop if any step fails.
 
 1. Back it up. Check in vCenter that no snapshot is left and that nothing is still attached to the backup server.
 2. Change a file inside it and back it up again. The second run should read only a few megabytes.
-3. Restore it as a new VM, power that on, and find the changed file.
+3. Restore it somewhere else with the network disconnected, power that on, and find the changed file.
 4. Restore one file from the first backup.
 5. Start it from the backup, then move it to storage.
-6. Roll the original back.
+6. Restore it in place.
+7. Delete it in vCenter, then restore it in place again. Check its folder, network and MAC address.
 
 ## Run the tests
 

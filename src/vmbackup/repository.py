@@ -421,31 +421,43 @@ class Repository:
         if tail:
             yield json.loads(tail)
 
-    def verify_point(self, point: dict, progress: Callable[[int], None] | None = None) -> dict:
-        """Read, decrypt and re-hash every chunk. Raises nothing; returns the damage."""
-        seen: set[bytes] = set()
+    def verify_point(self, point: dict, progress: Callable[[int, int], None] | None = None) -> dict:
+        """Read, decrypt and re-hash every chunk. Raises nothing of its own; returns the damage.
+
+        progress is told how many stored bytes were checked, of how many.
+        """
+        seen: dict[bytes, int] = {}  # in the order of the disks, which is how they are stored
         errors: list[str] = []
-        size = 0
+        size = done = 0
         try:
             for cid in self.point_chunks(point):
-                if cid in seen:
-                    continue
-                seen.add(cid)
-                try:
-                    size += len(self.get(cid))
-                except IntegrityError as e:
-                    errors.append(str(e))
-                    if isinstance(e, DamagedChunk) and not self.read_only:
-                        self.forget_chunk(cid)
-                if progress:
-                    progress(size)
+                seen.setdefault(cid, 0)
         except (IntegrityError, ValueError) as e:
             errors.append(f"Block map unreadable: {e}")
+        if progress:
+            ids = list(seen)
+            for i in range(0, len(ids), 500):
+                part = ids[i : i + 500]
+                with self._dblock:
+                    marks = ",".join("?" * len(part))
+                    seen.update(self._db.execute(f"SELECT id,clen FROM chunk WHERE id IN ({marks})", part))  # noqa: S608 # nosec B608
+        total = sum(seen.values())
+        for cid, stored in seen.items():
+            try:
+                size += len(self.get(cid))
+            except IntegrityError as e:
+                errors.append(str(e))
+                if isinstance(e, DamagedChunk) and not self.read_only:
+                    self.forget_chunk(cid)
+            done += stored
+            if progress:
+                progress(done, total)
         return {"chunks": len(seen), "bytes": size, "errors": errors}
 
     # ------------------------------------------------------------------ garbage collection
 
-    def collect_garbage(self, max_waste: float = 0.3, wait: float = 30) -> dict:
+    def collect_garbage(self, max_waste: float = 0.3, wait: float = 30, progress: Callable[..., None] | None = None,
+                        tick: Callable[[int], None] | None = None) -> dict:  # fmt: skip
         """Delete unreferenced packs and rewrite wasteful ones.
 
         Aborts before deleting anything if a single manifest or block map cannot be read:
@@ -454,6 +466,8 @@ class Repository:
         if self.read_only:
             raise RepositoryError("Repository is read-only")
         with self.lock.exclusive(wait):
+            say = progress or (lambda *a: None)
+            say("Finding out which data the restore points use", 0, 1, 2)
             self.refresh_index()
             live: set[bytes] = set()
             for p in self.list_points():
@@ -469,7 +483,10 @@ class Repository:
             obsolete: list[tuple[bytes, int]] = []
             # Every backup leaves a few part-filled packs. Merge them once there are enough to matter.
             merge_small = sum(size < PACK_SIZE // 4 for _, size in packs) > 64
+            say(f"Checking {len(packs)} packs for data that nothing uses any more", sum(size for _, size in packs), 2, 2)
             for pack, size in packs:
+                if tick:
+                    tick(size)
                 with self._dblock:
                     rows = self._db.execute("SELECT id,clen FROM chunk WHERE pack=?", (pack,)).fetchall()
                 keep = [(i, n) for i, n in rows if i in live and i not in owner]

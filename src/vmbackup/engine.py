@@ -6,23 +6,19 @@ import contextlib
 import json
 import secrets
 import shutil
-import smtplib
-import ssl
 import threading
 import time
 import traceback
-import urllib.request
 import zipfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from email.message import EmailMessage
 from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import guestfs, instant, offsite, report, update, watch
+from . import alerts, guestfs, instant, offsite, report, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -46,6 +42,9 @@ from .vsphere import SNAPSHOT_PREFIX, Attached, Disk, VCenter, msg
 ZERO = bytes(BLOCK_SIZE)
 
 
+INCOMPLETE = " (incomplete restore)"
+
+
 class EngineError(Exception):
     pass
 
@@ -64,6 +63,7 @@ class Run:
         self.stats: dict = {"read": 0, "stored": 0, "total": 0, "done": 0, "items": []}
         self._m = threading.Lock()
         self._saved = 0.0
+        self.rate: float | None = None
         self.pending: dict[str, int] = {}  # per VM, the disks still to come, whose size is not in the total yet
         self._marks: deque[tuple[float, int]] = deque([(time.monotonic(), 0)])  # how far the work was, over the last minute
 
@@ -80,6 +80,26 @@ class Run:
             self._saved = time.monotonic()
         self.save()
 
+    def now(self, text: str) -> None:
+        """What is being done at this moment, for the progress display. The log is for what is worth keeping."""
+        with self._m:
+            self.stats["now"] = text[:200]
+
+    def phase(self, text: str, total: int = 0, step: int = 0, of: int = 0) -> None:
+        """Start a part of the work with its own total, so that the bar and the time left are about that part."""
+        with self._m:
+            self.stats.update(now=text[:200], work=self.stats.get("work", 0) + self.stats["done"], done=0, total=total, step=step, of=of)
+            self._marks.clear()
+            self._marks.append((time.monotonic(), 0))
+        self.save()
+
+    def at(self, done: int, rate: float | None = None) -> None:
+        """For work that somebody else does, such as vCenter: how far it is, and the speed if that is measured elsewhere."""
+        with self._m:
+            self.stats["done"], self.rate = done, rate
+            self._mark(time.monotonic())
+        self.save()
+
     def _mark(self, now: float) -> None:
         if now - self._marks[-1][0] >= 1 or not self.stats["done"]:
             if not self.stats["done"]:
@@ -94,11 +114,12 @@ class Run:
         with self._m:
             done, total, marks = self.stats["done"], self.stats["total"], list(self._marks)
         recent = next((m for m in marks if now - m[0] <= 10), marks[-1])
-        if total <= 100 or now - marks[0][0] < 3 or not done:
+        if 0 < total <= 100 or now - marks[0][0] < 3 or not done:
             return {"speed": None, "left": None, "more": False}  # some work reports percent, and a first guess is a bad one
         speed = max(0, done - recent[1]) / max(1.0, now - recent[0])
         steady = max(0, done - marks[0][1]) / (now - marks[0][0])
-        left = max(0, total - done) / steady if steady > 0 else None
+        left = max(0, total - done) / steady if steady > 0 and total else None
+        speed = speed if self.rate is None else self.rate
         return {"speed": round(speed), "left": round(left) if left is not None else None, "more": any(list(self.pending.values()))}
 
     def save(self) -> None:
@@ -109,6 +130,27 @@ class Run:
     def check(self) -> None:
         if self.cancel.is_set():
             raise Cancelled
+
+
+class Part:
+    """One machine's share of a run, so that its own progress can be shown as well."""
+
+    def __init__(self, run: Run, item: dict):
+        self.run, self.item = run, item
+
+    def __getattr__(self, k: str):
+        return getattr(self.run, k)
+
+    def bump(self, **kw) -> None:
+        with self.run._m:
+            for k, v in kw.items():
+                self.item[k] = self.item.get(k, 0) + v
+        self.run.bump(**kw)
+
+    def now(self, text: str) -> None:
+        with self.run._m:
+            self.item["now"] = text
+        self.run.now(f"{self.item['name']}: {text}")
 
 
 class Pacer:
@@ -220,6 +262,7 @@ class Engine:
 
     def __init__(self, db: Database, state: Path, devices=None, vcenter_factory: Callable[..., VCenter] = VCenter):
         self.db = db
+        alerts.migrate(db)
         self.state = state
         self.spool = state / "spool"
         self.spool.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -297,7 +340,7 @@ class Engine:
             for k in found - cache.keys():
                 try:
                     p = repo.load_point(*k)
-                    cache[k] = {x: v for x, v in p.items() if x not in ("disks", "file_index", "config")} | {
+                    cache[k] = {x: v for x, v in p.items() if x not in ("disks", "file_index", "config", "place")} | {
                         "disks": [{x: d[x] for x in ("label", "capacity")} for d in p.get("disks", [])],
                         "repo": rid,
                     }
@@ -348,50 +391,42 @@ class Engine:
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
             self.active.pop(rid, None)
             watch.syslog(self.db, f"run={rid} kind={kind} title={title!r} status={status}", 6 if status == "success" else 4)
-            if kind in ("backup", "verify", "maintenance", "offsite"):
-                self.notify(title, status, error, run)
+            if kind in ("backup", "verify", "maintenance", "offsite", "move"):
+                self.notify(kind, title, status, error, run)
             if kind == "backup" and run.repo:
                 offsite.after_job(self, run.repo)
 
         self.pool.submit(body)
         return rid
 
-    def notify(self, title: str, status: str, error: str, run: Run) -> None:
-        cfg = self.db.setting("notify", {})
-        if status == "success" and not cfg.get("on_success"):
-            return
-        lines = [f"{title}: {status}", error] + [
-            f"- {i['name']}: {i['status']} {i.get('error', '')}" for i in run.stats["items"]
-        ]
+    def notify(self, kind: str, title: str, status: str, error: str, run: Run) -> None:
+        before = ""
+        if status == "success":
+            # The first success after a problem is worth knowing about, and closes an open incident.
+            last = self.db.one("SELECT status FROM runs WHERE kind=? AND title=? AND id<? AND ended IS NOT NULL ORDER BY id DESC LIMIT 1",
+                               kind, title, run.id)  # fmt: skip
+            if last and last["status"] in ("failed", "warning", "cancelled"):
+                status, before = "recovered", last["status"]
+        items, stats = run.stats["items"], run.stats
+        words = {"failed": "failed", "warning": "finished with warnings", "success": "succeeded", "cancelled": "was cancelled",
+                 "recovered": "works again"}  # fmt: skip
+        lines = [error] if error and status != "cancelled" else []
+        lines += [f"- {i['name']}: {i.get('error') or i['status']}" for i in items if i["status"] != "success"]
+        good = sum(i["status"] in ("success", "warning") for i in items)
+        started = self.db.one("SELECT started FROM runs WHERE id=?", run.id)["started"]
+        size = report.size
+        facts = [
+            ("Machines", f"{good} of {len(items)} backed up" if kind == "backup" and items else ""),
+            ("Took", report.span(time.time() - started)), ("Read", size(stats["read"]) if stats["read"] else ""),
+            ("Newly stored", size(stats["stored"]) if stats["stored"] else ""), ("Repository", stats.get("repo", "")),
+        ]  # fmt: skip
+        m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}")
         try:
-            self.send(f"{title}: {status}", status, "\n".join(x for x in lines if x))
-        except Exception as e:  # noqa: BLE001 - a broken mail server must not fail a backup
-            run.log(f"Notification failed: {e}", "warning")
-
-    def send(self, title: str, status: str, text: str) -> list[str]:
-        """Send a message to the webhook and by email, whichever is set up. Returns where it went."""
-        cfg, sent = self.db.setting("notify", {}), []
-        if url := cfg.get("webhook"):
-            if not url.startswith(("https://", "http://")):
-                raise ValueError("Webhook must be an http(s) address")
-            # "text" is what Slack and Teams read, "content" is Discord's, which takes 2000 characters
-            body = json.dumps({"title": title, "status": status, "text": text, "content": f"{title}\n{text}"[:1990]}).encode()
-            req = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "VMware-Backup"})  # noqa: S310
-            urllib.request.urlopen(req, timeout=15).close()  # noqa: S310 # nosec B310 - scheme checked above
-            sent.append("the webhook")
-        if cfg.get("smtp_host") and cfg.get("mail_to"):
-            m = EmailMessage()
-            m["Subject"] = f"[VMware Backup] {title}".replace("\n", " ")
-            m["From"], m["To"] = cfg.get("mail_from") or cfg["mail_to"], cfg["mail_to"]
-            m.set_content(text)
-            with smtplib.SMTP(cfg["smtp_host"], int(cfg.get("smtp_port", 587)), timeout=20) as s:
-                if cfg.get("smtp_tls", True):
-                    s.starttls(context=ssl.create_default_context())
-                if cfg.get("smtp_user"):
-                    s.login(cfg["smtp_user"], self.db.unseal(bytes.fromhex(cfg["smtp_password"]), "smtp"))
-                s.send_message(m)
-            sent.append(cfg["mail_to"])
-        return sent
+            for r in alerts.send(self.db, m, before):
+                if r["error"]:
+                    run.log(f"The alert to {r['name']} was not sent. {r['error']}", "warning")
+        except Exception as e:  # noqa: BLE001 - a broken alert must not fail a backup
+            run.log(f"Alerts were not sent: {msg(e)}", "warning")
 
     def external_run(self, kind: str, title: str, user: str) -> Run:
         """A run whose work happens elsewhere, such as in the guest agent."""
@@ -407,7 +442,7 @@ class Engine:
         status = "failed" if error else "success"
         self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], run.id)
         self.active.pop(run.id, None)
-        self.notify(title, status, error, run)
+        self.notify(kind, title, status, error, run)
 
     # ------------------------------------------------------------------ attach helpers
 
@@ -519,20 +554,19 @@ class Engine:
         run.pending = {v.moref: 1 for v in vms}
 
         def one(info) -> None:
-            item, before = {"name": info.name, "status": "running"}, run.stats["read"]
+            item = {"name": info.name, "status": "running", "read": 0}
+            part = Part(run, item)
             run.stats["items"].append(item)
             if run.cancel.is_set():
                 item["status"] = "cancelled"
                 return
             try:
                 with self._vm_lock(info.instance_uuid):
-                    warn, point = self._backup_vm(run, jid, name, spec, info, repo)
+                    warn, point = self._backup_vm(part, jid, name, spec, info, repo)
                     item.update(status="warning" if warn else "success", error="; ".join(warn), point=point["id"],
                                 stored=point["stored"], seconds=point["seconds"], consistency=point["consistency"],
                                 incremental=point["incremental"],
                                 size=point.get("size") or sum(d["capacity"] for d in point.get("disks", [])))  # fmt: skip
-                    if int(spec.get("parallel", 1)) == 1:
-                        item["read"] = run.stats["read"] - before
                     alert = watch.inspect(self, spec["repo"], point)
                     if alert:
                         item.update(status="warning", error="; ".join([*warn, alert]))
@@ -541,8 +575,9 @@ class Engine:
                         # Keep every older point while something looks wrong.
                         self._apply_retention(run, spec["repo"], point["vm_key"], jid, spec.get("retention", {}))
                     if spec.get("replica") and point["kind"] == "image":
-                        instant.sync_replica(self, run, spec["vcenter"], repo, point, spec["replica"])
+                        instant.sync_replica(self, part, spec["vcenter"], repo, point, spec["replica"])
                     if spec.get("copy_repo"):
+                        part.now("Copying to the second repository")
                         dst = self.repo(spec["copy_repo"])
                         copy_point(repo, dst, point, self._immutable(spec))
                         self._apply_retention(run, spec["copy_repo"], point["vm_key"], jid, spec.get("retention", {}))
@@ -555,6 +590,9 @@ class Engine:
                 run.log(f"{info.name}: {msg(e)}", "error")
             finally:
                 run.pending.pop(info.moref, None)
+                with run._m:
+                    for k in ("now", "done", "total"):
+                        item.pop(k, None)
                 run.save()
 
         with ThreadPoolExecutor(max_workers=max(1, min(4, int(spec.get("parallel", 1))))) as ex:
@@ -576,6 +614,7 @@ class Engine:
         if spec.get("boot_test") and spec.get("type", "image") == "image":
             for i in [i for i in run.stats["items"] if i.get("point")]:
                 key = next(v.instance_uuid for v in vms if v.name == i["name"])
+                run.now(f"{i['name']}: starting the backup to prove that it boots")
                 err = instant.boot_test(self, run, spec["repo"], key, i["point"], spec["vcenter"], spec["boot_test"])
                 if err:
                     i.update(status="failed", error=f"boot test failed: {err}")
@@ -658,6 +697,7 @@ class Engine:
         snap = None
         detached = True
         try:
+            run.now("Making a snapshot")
             snap, consistency = self._take_snapshot(run, vc, vm, SNAPSHOT_PREFIX + pid, spec.get("guest", {}), warn)
             run.log(f"{vm.name}: {consistency}-consistent snapshot created")
             config = snap.config
@@ -674,7 +714,7 @@ class Engine:
                 "id": pid, "vm_key": vm_key, "vm_name": vm.name, "moref": vm._moId, "vcenter": vc.host,
                 "kind": spec.get("type", "image"), "created": started, "consistency": consistency, "job": jid,
                 "job_name": jname, "guest": info.guest, "immutable_until": self._immutable(spec),
-                "config": vc.describe(config, vm.network), "skipped": skipped,
+                "config": vc.describe(config, vm.network), "place": self._place(run, vc, vm, disks), "skipped": skipped,
             }  # fmt: skip
             with Session(repo) as sess:
                 detached = False
@@ -697,9 +737,18 @@ class Engine:
             if not detached and left and self._still_attached(vc, proxy, vm):
                 run.log(f"{vm.name}: a disk is still attached to the backup server; its snapshot was kept", "error")
             else:
+                run.now("Removing the snapshot")
                 for s in vc.own_snapshots(vm):
                     vc.remove_snapshot(s)
                 self.db.x("DELETE FROM inflight WHERE id=?", row)
+
+    @staticmethod
+    def _place(run: Run, vc: VCenter, vm, disks: list[Disk]) -> dict:
+        try:
+            return vc.place(vm, disks)
+        except Exception as e:  # noqa: BLE001 - only a restore in place of a deleted VM needs this
+            run.log(f"{vm.name}: could not note where the VM is: {msg(e)}", "warning")
+            return {}
 
     @staticmethod
     def _still_attached(vc: VCenter, proxy, vm) -> bool:
@@ -749,6 +798,7 @@ class Engine:
             todo = range(m.blocks) if areas is None else sorted(blocks_in(areas, m.blocks))
             run.pending[vm._moId] -= 1
             run.bump(total=len(todo) * BLOCK_SIZE)
+            run.now(f"Reading {d.label}, {report.size(d.capacity)}")
             if len(todo):
                 with self.attached(vid, proxy, d.file, d.uuid, d.capacity, False) as dev:
                     copy_blocks(run, dev, m, todo, sess, int(spec.get("workers", 4)), self.pacer.wait)
@@ -832,6 +882,85 @@ class Engine:
 
     # ------------------------------------------------------------------ restore whole VMs
 
+    def origin(self, rid: int, vm_key: str, pid: str, vid: int | None = None) -> dict:
+        """What the VM of a restore point is or was like, for restoring it in place or as the start for changes."""
+        point = self.repo(rid).load_point(vm_key, pid)
+        if point["kind"] != "image":
+            raise EngineError("Only image backups can restore a whole VM")
+        rows = self.db.q("SELECT id,host FROM vcenters ORDER BY id")
+        if not rows:
+            raise EngineError("Connect a vCenter first")
+        info = None
+        if vid is None:
+            for r in rows:
+                with contextlib.suppress(Exception):  # one that is away cannot have it
+                    info = next((v for v in self.vcenter(r["id"]).list_vms() if v.instance_uuid == vm_key), None)
+                if info:
+                    vid = r["id"]
+                    break
+            vid = vid or next((r["id"] for r in rows if r["host"] == point.get("vcenter")), rows[0]["id"])
+        vc = self.vcenter(vid)
+        info = info or next((v for v in vc.list_vms() if v.instance_uuid == vm_key), None)
+        cfg, place = point["config"], point.get("place") or {}
+        out = {"vcenter": vid, "exists": bool(info), "blocked": "", "lost": [], "need": []}
+        if info:
+            vm = vc.vm(info.moref)
+            now, _ = vc.disks(vm.config)
+            cfg, place = vc.describe(vm.config, vm.network), vc.place(vm, now)
+            out["power"] = info.power
+            if vm.snapshot:
+                out["blocked"] = "The VM has a snapshot. Delete its snapshots in vCenter first."
+            elif bad := next((d["label"] for d in point["disks"] if not self._same_disk(d, now)), None):
+                out["blocked"] = f"{bad} was replaced or resized since this backup."
+        t = vc.list_targets()
+        same = point.get("vcenter") == next(r["host"] for r in rows if r["id"] == vid)
+
+        def find(kind: str, name: str | None, moref: str = "") -> dict | None:
+            hit = next((x for x in t[kind] if same and x["id"] == moref), None)
+            return hit or next((x for x in t[kind] if name and x["name"] == name), None)
+
+        homes = [find("datastores", n) for n in place.get("datastores", [])]
+        store = find("datastores", place.get("home"))
+        was = place.get("host") or {}
+        host = find("hosts", was.get("name"), was.get("id", ""))
+        want = {x["id"] for x in [store, *homes] if x}
+        if not info and store and not (host and want <= set(host["datastores"])):
+            host = next((x for x in t["hosts"] if want <= set(x["datastores"])), None)  # any other that reaches its storage
+        nets = [find("networks", n["network"]) for n in cfg["nics"]]
+        folder = find("folders", None, place.get("folder_id", ""))
+        folder = folder or next((x for x in t["folders"] if x["path"] == place.get("folder")), None)
+        if not info:
+            out["need"] = [k for k, x in (("host", host), ("datastore", store)) if not x]
+            out["lost"] = [f"The network {n['network']} no longer exists, so that adapter is left out."
+                           for n, x in zip(cfg["nics"], nets, strict=True) if not x]  # fmt: skip
+            if place.get("folder") and not folder:
+                out["lost"].append(f"The folder {place['folder']} no longer exists, so the VM goes to the top level.")
+            if point["disks"] and store and any(x is None for x in homes):
+                out["lost"].append(f"One of its datastores no longer exists, so that disk goes to {store['name']}.")
+        if not info and any(v.name == point["vm_name"] for v in vc.list_vms()):
+            out["blocked"] = f"Another VM is called {point['vm_name']} now. Rename that one first."
+        return {**out, "name": info.name if info else point["vm_name"],
+                "host": host and host["id"], "host_name": host["name"] if host else "",
+                "datastore": store and store["id"], "datastore_name": store["name"] if store else "",
+                "disk_datastores": [x["id"] if x else None for x in homes], "folder": folder and folder["id"],
+                "folder_name": folder["path"] if folder else "", "pool": (place.get("pool") or {}).get("id") if same else None,
+                "nics": [{"network": n["network"], "mac": n["mac"], "id": x and x["id"]} for n, x in zip(cfg["nics"], nets, strict=True)],
+                "cpus": cfg["cpus"], "memory_mb": cfg["memory_mb"], "tpm": bool(point["config"].get("tpm")),
+                "encrypted": bool(point["config"].get("encrypted"))}  # fmt: skip
+
+    def _same_disk(self, src: dict, now: list[Disk]) -> Disk | None:
+        """The VM's disk that a backed-up disk came from, also after the VM was rebuilt here and got new disk IDs."""
+        was = self.db.setting("rebuilt_disks", {})
+
+        def first(u: str) -> str:
+            for _ in range(100):
+                if u not in was:
+                    break
+                u = was[u]
+            return u
+
+        return next((d for d in now if first(d.uuid) == first(src["uuid"]) and d.capacity == src["capacity"]), None)
+
     def restore_vm(self, rid: int, vm_key: str, pid: str, vid: int, target: dict, user: str) -> int:
         repo = self.repo(rid)
         point = repo.load_point(vm_key, pid)
@@ -840,52 +969,99 @@ class Engine:
         name = target.get("name", "").strip()
         if not name or len(name) > 80 or any(c in name for c in "/\\%"):
             raise EngineError("Enter a valid name for the restored VM")
-        if any(v.name == name for v in self.vcenter(vid).list_vms()):
+        vc = self.vcenter(vid)
+        vms = vc.list_vms()
+        if any(v.name == name for v in vms):
             raise EngineError("A VM with that name already exists")
+        if target.get("keep_uuid") and any(v.instance_uuid == vm_key for v in vms):
+            raise EngineError("The original VM still exists, so the restored one needs its own identity")
+        t = vc.list_targets()
+        host = next((x for x in t["hosts"] if x["id"] == target.get("host")), None)
+        wanted = {target.get("datastore"), *(target.get("disk_datastores") or [])}
+        for ds in t["datastores"]:
+            if host and ds["id"] in wanted and ds["id"] not in host["datastores"]:
+                raise EngineError(f"{host['name']} cannot reach the datastore {ds['name']}. Choose another host or datastore.")
 
         def work(run: Run) -> None:
-            vc = self.vcenter(vid)
-            proxy = self.proxy(vid)
-            with repo.lock.shared():
-                run.log(f"Creating {name}")
-                vm = vc.create_vm(point["config"], point["disks"], target)
-                try:
-                    made, _ = vc.disks(vm.config)
-                    if len(made) != len(point["disks"]):
-                        raise EngineError("The new VM does not have the expected disks")
-                    # Controllers get new keys, so match by order within the created spec.
-                    for src, dst in zip(point["disks"], order_like(point, made, vm.config), strict=True):
-                        run.log(f"Writing {src['label']}")
-                        r = DiskReader(repo, src)
-                        todo = [i for i in range(r.map.blocks) if r.map[i] != HOLE]
-                        run.bump(total=len(todo) * BLOCK_SIZE)
-                        with self.attached(vid, proxy, dst.file, dst.uuid, dst.capacity, True) as dev:
-                            write_blocks(run, r, dev, todo, compare=False)
-                except BaseException:
-                    run.log(f"The restore did not finish. {name} is incomplete; delete it in vCenter.", "error")
-                    with contextlib.suppress(Exception):
-                        vc.wait(vm.Rename_Task(f"{name} (incomplete restore)"[:80]))
-                    raise
-            if point["config"].get("tpm") and target.get("new_tpm"):
-                vc.add_tpm(vm)
-                run.log("Added a new virtual TPM. BitLocker will ask for its recovery key at first boot.", "warning")
-            if point["config"].get("encrypted"):
-                run.log("The restored VM is not encrypted. Apply an encryption storage policy in vCenter.", "warning")
-            if target.get("power_on"):
-                vc.power_on(vm)
-            run.log(f"{name} is restored")
+            with self._vm_lock(vm_key) if target.get("keep_uuid") else contextlib.nullcontext():
+                self._rebuild(run, repo, point, vid, {**target, "name": name})
 
-        return self.start("restore", f"Restore {point['vm_name']} as {name}", user, work)
+        how = f"Restore {name} in place" if target.get("as_before") else f"Restore {point['vm_name']} as {name}"
+        return self.start("restore", how, user, work)
 
-    def restore_in_place(self, rid: int, vm_key: str, pid: str, vid: int, power_on: bool, user: str) -> int:
-        """Roll an existing VM's disks back, writing only the blocks that differ."""
+    def _rebuild(self, run: Run, repo: Repository, point: dict, vid: int, target: dict) -> None:
+        """Create a VM from a restore point and fill its disks."""
+        vc, proxy, name = self.vcenter(vid), self.proxy(vid), target["name"]
+        if target.get("keep_uuid") and any(v.instance_uuid == point["vm_key"] for v in vc.list_vms()):
+            raise EngineError("The original VM exists again, so nothing was restored")
+        with repo.lock.shared():
+            for note in target.get("notes", []):
+                run.log(note, "warning")
+            run.log(f"Creating {name}")
+            run.now(f"Creating {name}")
+            vm = vc.create_vm(point["config"], point["disks"], target)
+            try:
+                made, _ = vc.disks(vm.config)
+                if len(made) != len(point["disks"]):
+                    raise EngineError("The new VM does not have the expected disks")
+                # Controllers get new keys, so match by order within the created spec.
+                pairs = list(zip(point["disks"], order_like(point, made, vm.config), strict=True))
+                if target.get("keep_uuid"):
+                    # It is the same VM from now on: older restore points still fit it, and its next backup reads everything.
+                    with self._m:
+                        new = {d.uuid: s["uuid"] for s, d in pairs if d.uuid and s["uuid"] and d.uuid != s["uuid"]}
+                        self.db.set_setting("rebuilt_disks", {**self.db.setting("rebuilt_disks", {}), **new})
+                    self.db.x("INSERT OR REPLACE INTO force_full VALUES(?)", point["vm_key"])
+                work = []
+                for src, dst in pairs:
+                    r = DiskReader(repo, src)
+                    work.append((src, dst, r, [i for i in range(r.map.blocks) if r.map[i] != HOLE]))
+                run.bump(total=sum(len(todo) for *_, todo in work) * BLOCK_SIZE)
+                for src, dst, r, todo in work:
+                    run.log(f"Writing {src['label']}")
+                    run.now(f"Writing {src['label']}, {report.size(len(todo) * BLOCK_SIZE)}")
+                    with self.attached(vid, proxy, dst.file, dst.uuid, dst.capacity, True) as dev:
+                        write_blocks(run, r, dev, todo, compare=False)
+            except BaseException:
+                run.log(f"The restore did not finish. {name} is incomplete; delete it in vCenter.", "error")
+                with contextlib.suppress(Exception):
+                    vc.wait(vm.Rename_Task(f"{name[: 80 - len(INCOMPLETE)]}{INCOMPLETE}"))
+                raise
+        if target.get("keep_mac"):
+            have = [n["mac"].lower() for n in vc.describe(vm.config)["nics"]]
+            for nic in point["config"]["nics"]:
+                if have and (nic.get("mac") or "").lower() not in have:
+                    run.log(f"An adapter did not get its old MAC address {nic['mac']}. Check your DHCP reservations.", "warning")
+        if point["config"].get("tpm") and target.get("new_tpm"):
+            vc.add_tpm(vm)
+            run.log("Added a new virtual TPM. BitLocker will ask for its recovery key at first boot.", "warning")
+        if point["config"].get("encrypted"):
+            run.log("The restored VM is not encrypted. Apply an encryption storage policy in vCenter.", "warning")
+        if target.get("power_on"):
+            vc.power_on(vm)
+        run.log(f"{name} is restored")
+
+    def restore_in_place(self, rid: int, vm_key: str, pid: str, vid: int, power_on: bool, user: str,
+                         host: str | None = None, datastore: str | None = None, new_tpm: bool = False) -> int:  # fmt: skip
+        """Put a VM back as it was. One that still exists keeps its settings and only its changed blocks are written.
+        One that was deleted is made again with its own name, place, network addresses and identity."""
         repo = self.repo(rid)
+        o = self.origin(rid, vm_key, pid, vid)
+        if o["blocked"]:
+            raise EngineError(f"{o['blocked']} Or restore it somewhere else.")
+        if not o["exists"]:
+            store = o["datastore"] or datastore
+            at = o["host"] or host
+            if not at or not store:
+                raise EngineError("Choose a host and a datastore, because the original ones are not known or no longer there")
+            nets = {str(i): n["id"] for i, n in enumerate(o["nics"])}
+            return self.restore_vm(rid, vm_key, pid, vid, {
+                "name": o["name"], "host": at, "datastore": store, "disk_datastores": [x or store for x in o["disk_datastores"]] or None,
+                "folder": o["folder"], "pool": self._usable_pool(vid, o["pool"], at), "networks": nets, "notes": o["lost"],
+                "as_before": True, "keep_mac": True, "keep_uuid": True, "new_tpm": new_tpm, "power_on": power_on,
+            }, user)  # fmt: skip
         point = repo.load_point(vm_key, pid)
-        if point["kind"] != "image":
-            raise EngineError("Only image backups can restore a whole VM")
-        info = next((v for v in self.vcenter(vid).list_vms() if v.instance_uuid == vm_key), None)
-        if not info:
-            raise EngineError("The original VM no longer exists. Restore it as a new VM instead.")
+        info = next(v for v in self.vcenter(vid).list_vms() if v.instance_uuid == vm_key)
 
         def work(run: Run) -> None:
             vc = self.vcenter(vid)
@@ -897,30 +1073,59 @@ class Engine:
                 now, _ = vc.disks(vm.config)
                 pairs = []
                 for src in point["disks"]:
-                    dst = next((d for d in now if d.uuid == src["uuid"] and d.capacity == src["capacity"]), None)
+                    dst = self._same_disk(src, now)
                     if not dst:
-                        raise EngineError(f"{src['label']} was replaced or resized. Restore as a new VM instead.")
+                        raise EngineError(f"{src['label']} was replaced or resized. Restore it somewhere else instead.")
                     pairs.append((src, dst))
                 # Prove every block is readable before changing anything.
                 run.log("Checking the restore point before touching the VM")
-                bad = repo.verify_point(point)["errors"]
+                run.phase("Checking the restore point. The VM still runs.", step=1, of=2)
+                bad = self._verified(run, repo, point)["errors"]
                 if bad:
                     raise EngineError(f"This restore point is damaged, so nothing was changed: {bad[0]}")
                 run.log("Shutting the VM down")
+                run.phase("Shutting the VM down", sum(s["capacity"] for s, _ in pairs), 2, 2)
                 vc.power_off(vm)
                 # Writes from here bypass the VM's own tracking, so its next backup must read everything.
                 self.db.x("INSERT OR REPLACE INTO force_full VALUES(?)", vm_key)
                 for src, dst in pairs:
-                    run.log(f"Rolling back {src['label']}")
+                    run.log(f"Putting back {src['label']}")
+                    run.now(f"Comparing {src['label']}, {report.size(src['capacity'])}, and writing what differs")
                     r = DiskReader(repo, src)
-                    run.bump(total=src["capacity"])
                     with self.attached(vid, proxy, dst.file, dst.uuid, dst.capacity, True) as dev:
                         write_blocks(run, r, dev, range(r.map.blocks), compare=True)
+                if vm.name.endswith(INCOMPLETE):  # an earlier restore in place stopped halfway
+                    vc.wait(vm.Rename_Task(point["vm_name"]))
                 if power_on:
                     vc.power_on(vm)
-                run.log(f"{vm.name} is rolled back")
+                run.log(f"{vm.name} is restored in place, with the settings it had")
 
-        return self.start("restore", f"Roll back {point['vm_name']}", user, work)
+        return self.start("restore", f"Restore {info.name} in place", user, work)
+
+    @staticmethod
+    def _verified(run: Run, repo: Repository, point: dict) -> dict:
+        """Check every block of a restore point, showing how far that is."""
+        before, told = [0], [False]
+
+        def tick(done: int, total: int) -> None:
+            run.check()
+            if not told[0]:
+                run.bump(total=total)
+                told[0] = True
+            run.bump(done=done - before[0])
+            before[0] = done
+
+        return repo.verify_point(point, tick)
+
+    def _usable_pool(self, vid: int, moref: str | None, host: str) -> str | None:
+        """The old resource pool, if it still exists and belongs to the same host or cluster."""
+        if not moref:
+            return None
+        with contextlib.suppress(Exception):
+            vc = self.vcenter(vid)
+            if vc.obj(vim.ResourcePool, moref).owner._moId == vc.obj(vim.HostSystem, host).parent._moId:
+                return moref
+        return None
 
     def restore_disk(self, rid: int, vm_key: str, pid: str, index: int, vid: int, moref: str, user: str) -> int:
         """Restore one disk as an additional disk on any VM."""
@@ -946,6 +1151,7 @@ class Engine:
                 r = DiskReader(repo, src)
                 todo = [i for i in range(r.map.blocks) if r.map[i] != HOLE]
                 run.bump(total=len(todo) * BLOCK_SIZE)
+                run.now(f"Writing {src['label']}, {report.size(len(todo) * BLOCK_SIZE)}")
                 with self.attached(vid, self.proxy(vid), dst.file, dst.uuid, dst.capacity, True) as dev:
                     write_blocks(run, r, dev, todo, compare=False)
             run.log(f"{src['label']} was added to {vm.name}")
@@ -968,7 +1174,9 @@ class Engine:
         repo = self.repo(rid)
         point = repo.load_point(vm_key, pid)
         sid = secrets.token_urlsafe(18)
-        b = {"id": sid, "user": user, "point": pid, "vm": point["vm_name"], "vm_key": vm_key, "state": "opening",
+        usual = f"open_took:{'fast' if guestfs.fast() else 'slow'}"
+        b = {"id": sid, "usual": self.db.setting(usual),
+             "user": user, "point": pid, "vm": point["vm_name"], "vm_key": vm_key, "state": "opening",
              "error": "", "fs": None, "lock": None, "at": time.monotonic(), "repo": rid, "left": None}  # fmt: skip
         self.browsers[sid] = b
 
@@ -980,6 +1188,7 @@ class Engine:
                     fs = FilesView(repo, point)
                 else:
                     fs = GuestFS([DiskReader(repo, d) for d in point["disks"]], self.state / "guestfs", quick=not guestfs.fast())
+                    self.db.set_setting(usual, round(time.monotonic() - b["at"]))
                 b.update(fs=fs, state="ready", lock=lock)
                 if sid not in self.browsers:
                     self._close(b)
@@ -1053,6 +1262,7 @@ class Engine:
                                     shutil.copyfileobj(src, dst, 1 << 20)
                                 n += 1
                                 run.bump(read=e["s"], done=e["s"])
+                                run.now(f"{n} files packed, now {arc}")
                 run.log(f"{n} files ready to download")
             except BaseException:
                 out.unlink(missing_ok=True)
@@ -1090,6 +1300,7 @@ class Engine:
                             vc.guest_upload(vm, creds, tmp, remote, bool(t.get("overwrite")))
                             n += 1
                             run.bump(done=e["s"])
+                            run.now(f"{n} files sent, now {remote}")
                         else:
                             run.log(f"Skipped {e['p']}: links and special files cannot be sent this way", "warning")
                 run.log(f"{n} files restored into {vm.name}")
@@ -1110,12 +1321,12 @@ class Engine:
                 for p in repo.list_points():
                     newest[p["vm_key"]] = p
                 pts = list(newest.values())
-            for p in pts:
+            for n, p in enumerate(pts, 1):
                 run.check()
+                run.phase(f"Reading and checking every block of {p['vm_name']}", step=n, of=len(pts))
                 with repo.lock.shared():
-                    r = repo.verify_point(p)
+                    r = self._verified(run, repo, p)
                 bad = r["errors"]
-                run.bump(done=r["bytes"])
                 run.stats["items"].append(
                     {"name": f"{p['vm_name']} {p['id']}", "status": "failed" if bad else "success",
                      "error": f"{len(bad)} damaged chunks: {bad[0]}" if bad else ""}
@@ -1135,7 +1346,7 @@ class Engine:
                 if b["repo"] == rid and b["left"]:  # nobody is looking at these, and cleaning up needs them closed
                     self.close_browser(sid)
             try:
-                r = repo.collect_garbage()
+                r = repo.collect_garbage(progress=run.phase, tick=lambda n: run.bump(done=n))
             except RepositoryBusy as e:
                 run.log(str(e), "warning")
                 r = {"freed": 0, "packs_removed": 0, "packs_rewritten": 0}

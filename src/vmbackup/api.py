@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, apps, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
+from . import __version__, alerts, apps, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -214,6 +214,9 @@ class RestoreVM(PointRef):
     datastore: str
     folder: str | None = None
     network: str | None = None
+    networks: dict[Annotated[str, Field(pattern=r"^\d{1,2}$")], str | None] | None = None
+    cpus: Annotated[int, Field(ge=1, le=768)] | None = None
+    memory_mb: Annotated[int, Field(ge=4, le=25165824, multiple_of=4)] | None = None
     connect_nics: bool = False
     keep_mac: bool = False
     keep_uuid: bool = False
@@ -225,6 +228,9 @@ class RestoreVM(PointRef):
 class RestoreInPlace(PointRef):
     vcenter: int
     power_on: bool = True
+    host: str | None = None  # only for a deleted VM whose old place is not known or gone
+    datastore: str | None = None
+    new_tpm: bool = False
     proof: Proof
 
 
@@ -241,6 +247,8 @@ class InstantIn(PointRef):
     network: str | None = None
     connect_nics: bool = False
     power_on: bool = True
+    move_to: str | None = None  # a datastore, to move the VM there in the background as soon as it runs
+    thin: bool = True
 
 
 class Files(M):
@@ -282,15 +290,6 @@ class SettingsIn(M):
     maintenance_hour: Annotated[int, Field(ge=0, le=23)] = 12
     exclusions: list[str] = []
     nfs_address: Annotated[str, Field(pattern=r"^[0-9a-fA-F.:]{0,45}$")] = ""
-    webhook: Annotated[str, Field(max_length=1000, pattern=r"^(https?://.+)?$")] = ""
-    smtp_host: Annotated[str, Field(max_length=253)] = ""
-    smtp_port: Annotated[int, Field(ge=1, le=65535)] = 587
-    smtp_tls: bool = True
-    smtp_user: Annotated[str, Field(max_length=200)] = ""
-    smtp_password: Secret = ""
-    mail_from: Annotated[str, Field(max_length=200, pattern=r"^[^\r\n]*$")] = ""
-    mail_to: Annotated[str, Field(max_length=500, pattern=r"^[^\r\n]*$")] = ""
-    on_success: bool = False
     report: Literal["off", "daily", "weekly"] = "off"
     report_hour: Annotated[int, Field(ge=0, le=23)] = 8
     speed_mb: Annotated[int, Field(ge=0, le=100000)] = 0
@@ -300,6 +299,32 @@ class SettingsIn(M):
     syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
     syslog_proto: Literal["udp", "tcp"] = "udp"
     proof: Proof
+
+
+class AlertDraft(M):
+    id: Annotated[str, Field(pattern=r"^[0-9a-f]{12}$")] | None = None
+    kind: Literal["discord", "slack", "teams", "googlechat", "mattermost", "telegram", "ntfy", "pushover", "gotify", "matrix",
+                  "pagerduty", "email", "webhook"]  # fmt: skip
+    name: Name
+    enabled: bool = True
+    level: Literal["failures", "problems", "all"] = "problems"
+    summary: bool = True
+    brief: bool = False
+    mention: Literal["", "here", "everyone"] = ""
+    fields: dict[Annotated[str, Field(max_length=20)], bool | int | Annotated[str, Field(max_length=2000)]] = {}
+
+
+class AlertIn(AlertDraft):
+    proof: Proof
+
+
+class ProofOnly(M):
+    proof: Proof
+
+
+class TelegramIn(M):
+    token: Secret = ""
+    id: Annotated[str, Field(pattern=r"^[0-9a-f]{12}$")] | None = None
 
 
 class OffsiteIn(M):
@@ -367,7 +392,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
                         (instant.InstantError, 409), (offsite.OffsiteError, 409),
-                        (update.UpdateError, 409), (storage.StorageError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
+                        (update.UpdateError, 409), (alerts.AlertError, 409),
+                        (storage.StorageError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
 
         def handler(_req, e, status=status):
             return JSONResponse({"error": str(e)}, status)
@@ -974,6 +1000,14 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         log(req, u, "job started", f"{jid} {vm or ''}".strip())
         return {"run": rid}
 
+    def live_stats(r: dict) -> dict:
+        run = engine.active.get(r["id"])
+        if not run:
+            return json.loads(r["stats"])
+        with run._m:
+            s = json.loads(json.dumps(run.stats))  # it changes while it is read
+        return {**s, **run.pace(), "elapsed": round(time.time() - r["started"])}
+
     @app.get("/api/runs")
     def runs(u=View, limit: int = 100):
         rows = db.q("SELECT * FROM runs ORDER BY id DESC LIMIT ?", max(1, min(5000, limit)))
@@ -983,7 +1017,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         for r in rows:
             s = json.loads(r["stats"])
             if r["id"] in engine.active:
-                s = {**engine.active[r["id"]].stats, **engine.active[r["id"]].pace()}
+                s = live_stats(r)
             out.append({**r, "stats": s, "repo": s.get("repo") or where.get(r["job"], "")})
         return out
 
@@ -993,7 +1027,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if not r:
             raise HTTPException(404, "Run not found")
         if rid in engine.active:
-            r["stats"] = json.dumps({**engine.active[rid].stats, **engine.active[rid].pace()})
+            r["stats"] = json.dumps(live_stats(r))
         r["stats"] = json.loads(r["stats"])
         r["log"] = db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid DESC LIMIT 1000", rid)[::-1]
         r["download"] = r["kind"] == "files" and r["user"] == u["name"] and (engine.spool / f"{rid}.zip").exists()
@@ -1056,6 +1090,10 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             raise EngineError("This restore point is marked to be kept. Let it expire first, then delete it.")
         return guarded(req, u, "delete restore point", f"{p['vm_name']} {b.point}", b.model_dump(exclude={"proof"}))
 
+    @app.post("/api/points/origin")
+    def origin(b: PointRef, u=Restore, vcenter: int | None = None):
+        return engine.origin(b.repo, b.vm_key, b.point, vcenter)
+
     @app.post("/api/restore/vm")
     def restore_vm(b: RestoreVM, req: Request, u=Restore):
         t = b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"})
@@ -1065,9 +1103,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.post("/api/restore/in-place")
     def in_place(b: RestoreInPlace, req: Request, u=Restore):
-        prove(req, u, b.proof, f"roll back {b.vm_key}")
-        rid = engine.restore_in_place(b.repo, b.vm_key, b.point, b.vcenter, b.power_on, u["name"])
-        log(req, u, "VM roll back", f"{b.vm_key} to {b.point}")
+        prove(req, u, b.proof, f"restore {b.vm_key} in place")
+        rid = engine.restore_in_place(b.repo, b.vm_key, b.point, b.vcenter, b.power_on, u["name"], b.host, b.datastore, b.new_tpm)
+        log(req, u, "VM restore in place", f"{b.vm_key} to {b.point}")
         return {"run": rid}
 
     @app.post("/api/restore/disk")
@@ -1086,7 +1124,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def start_instant(b: InstantIn, req: Request, u=Restore):
         if any(v.name == b.name for v in engine.vcenter(b.vcenter).list_vms()):
             raise EngineError("A VM with that name already exists")
-        t = b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"})
+        t = {**b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"}), "user": u["name"]}
         log(req, u, "instant recovery", f"{b.point} as {b.name}")
         return {"run": engine.start("restore", f"Start {b.name} from backup", u["name"],
                                     lambda r: instant.begin(engine, r, b.repo, b.vm_key, b.point, b.vcenter, t) and None)}  # fmt: skip
@@ -1097,16 +1135,18 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return instant.live[name]
 
     @app.post("/api/instant/{name}/finalize")
-    def finalize(name: str, req: Request, u=Restore, datastore: str = Body(embed=True)):
+    def finalize(name: str, req: Request, u=Restore, datastore: str = Body(embed=True), thin: bool = Body(True, embed=True)):
         s = _live(name)
         log(req, u, "instant recovery moved to storage", s["vm_name"])
-        return {"run": engine.start("restore", f"Move {s['vm_name']} to permanent storage", u["name"],
-                                    lambda r: instant.finalize(engine, r, name, datastore))}  # fmt: skip
+        s["thin"] = thin
+        return {"run": instant.move(engine, name, datastore, u["name"])}
 
     @app.post("/api/instant/{name}/discard")
     def discard(name: str, b: Only, req: Request, u=Restore):
         prove(req, u, b.proof, "discard instant VM")
         s = _live(name)
+        if s["state"] == "moving":
+            raise EngineError("It is being moved to storage. Cancel that first, under Activity.")
         log(req, u, "instant recovery discarded", s["vm_name"])
         return {"run": engine.start("restore", f"Discard {s['vm_name']}", u["name"], lambda r: instant.end(engine, name))}
 
@@ -1134,7 +1174,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         b = engine.browser(sid, u["name"])
         fs = b["fs"]
         return {"state": b["state"], "error": b["error"], "vm": b["vm"], "point": b["point"],
-                "seconds": round(time.monotonic() - b["at"]), "slow": not guestfs.fast(),
+                "seconds": round(time.monotonic() - b["at"]), "slow": not guestfs.fast(), "usual": b["usual"],
                 "os": fs.os if fs else "", "volumes": fs.volumes if fs else []}  # fmt: skip
 
     def _fs(sid: str, u: dict):
@@ -1210,26 +1250,19 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/settings")
     def settings(u=Admin):
-        n, s, speed = db.setting("notify", {}), db.setting("syslog", {}), db.setting("speed", {})
-        n = {k: v for k, v in n.items() if k != "smtp_password"}
+        s, speed = db.setting("syslog", {}), db.setting("speed", {})
         return {"require_mfa": db.setting("require_mfa", False), "four_eyes": db.setting("four_eyes", False),
                 "maintenance_hour": db.setting("maintenance_hour", 12), "exclusions": db.setting("exclusions", []),
                 "nfs_address": db.setting("nfs_address", ""), "report": db.setting("report", "off"),
                 "report_hour": db.setting("report_hour", 8), **{f"speed_{k}": speed.get(k, 0) for k in ("mb", "from", "to")},
                 "monitor": report.monitor_token(engine), "syslog_host": s.get("host", ""),
-                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"),
-                "smtp_port": 587, "smtp_tls": True, **n}  # fmt: skip
+                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp")}  # fmt: skip
 
     @app.put("/api/settings")
     def save_settings(b: SettingsIn, req: Request, u=Admin):
         prove(req, u, b.proof, "settings")
         if b.four_eyes and db.one("SELECT COUNT(*) n FROM users WHERE role='admin' AND disabled=0")["n"] < 2:
             raise EngineError("Approvals need at least two administrators")
-        keep = ("webhook", "smtp_host", "smtp_port", "smtp_tls", "smtp_user", "mail_from", "mail_to", "on_success")
-        n = {k: getattr(b, k) for k in keep}
-        old = db.setting("notify", {})
-        n["smtp_password"] = db.seal(b.smtp_password, "smtp").hex() if b.smtp_password else old.get("smtp_password", "")
-        db.set_setting("notify", n)
         db.set_setting("syslog", {"host": b.syslog_host, "port": b.syslog_port, "proto": b.syslog_proto})
         db.set_setting("speed", {"mb": b.speed_mb, "from": b.speed_from, "to": b.speed_to})
         for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address", "report", "report_hour"):
@@ -1240,16 +1273,65 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         db.set_setting("four_eyes", b.four_eyes)
         return {"ok": True}
 
-    @app.post("/api/settings/test-notice")
-    def test_notice(u=Admin):
+    @app.get("/api/alerts")
+    def alert_list(u=Admin):
+        return alerts.public(db)
+
+    def try_alert(c: dict, fields: dict) -> None:
         title, text = report.summary(engine, 1)
+        lines = ["This is a test from your backup server. This is how things are now:", "", *text.split("\n")]
+        alerts.deliver(c, fields, alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title)), 1)
+
+    @app.post("/api/alerts/try")
+    def alert_try(b: AlertDraft, req: Request, u=Admin):
+        """Test what is in the form, before it is saved."""
+        c = alerts.draft(db, b.model_dump(), b.id)
+        log(req, u, "alert test", f"{c['name']} ({c['kind']})")
+        try_alert(c, c["all"])
+        return {"ok": True}
+
+    @app.post("/api/alerts/test")
+    def alert_test(req: Request, u=Admin, id: str = ""):
+        title, text = report.summary(engine, 1)
+        lines = ["This is a test from your backup server. This is how things are now:", "", *text.split("\n")]
+        m = alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title))
+        done = alerts.send(db, m, only=id or None)
+        if not done:
+            raise EngineError("Add an alert first")
+        log(req, u, "alert test", ", ".join(r["name"] for r in done))
+        return done
+
+    @app.post("/api/alerts/telegram-chats")
+    def telegram_chats(b: TelegramIn, u=Admin):
+        token = b.token.strip()
+        if not token and b.id and (c := next((x for x in alerts.load(db) if x["id"] == b.id and x["kind"] == "telegram"), None)):
+            token = alerts._open(db, c)["token"]
+        if not token:
+            raise EngineError("Enter the bot's token first")
         try:
-            sent = engine.send(title, "test", f"This is a test from the backup server.\n\n{text}")
-        except Exception as e:  # noqa: BLE001 - the reason is the answer
-            raise EngineError(f"The message was not sent: {msg(e)}") from None
-        if not sent:
-            raise EngineError("Enter a webhook or an email address and mail server first")
-        return {"sent": sent}
+            return alerts.telegram_chats(token)
+        except alerts.AlertError as e:
+            raise EngineError(str(e).replace(token, "(hidden)")) from None
+
+    @app.post("/api/alerts")
+    def alert_add(b: AlertIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "alerts")
+        cid = alerts.save(db, b.model_dump(exclude={"proof", "id"}))
+        log(req, u, "alert added", f"{b.name} ({b.kind})")
+        return {"id": cid}
+
+    @app.put("/api/alerts/{cid}")
+    def alert_change(cid: str, b: AlertIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "alerts")
+        alerts.save(db, b.model_dump(exclude={"proof", "id"}), cid)
+        log(req, u, "alert changed", f"{b.name} enabled={b.enabled} level={b.level}")
+        return {"id": cid}
+
+    @app.post("/api/alerts/{cid}/delete")
+    def alert_delete(cid: str, b: ProofOnly, req: Request, u=Admin):
+        prove(req, u, b.proof, "alerts")
+        log(req, u, "alert removed", alerts.remove(db, cid))
+        return {"ok": True}
 
     @app.post("/api/settings/monitor")
     def new_monitor(req: Request, u=Admin):

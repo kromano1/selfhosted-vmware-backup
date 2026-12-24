@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from vmbackup import report, watch
+from vmbackup import alerts, report, watch
 from vmbackup.db import Database
 from vmbackup.engine import Engine, Pacer
 
@@ -88,7 +88,8 @@ def test_the_summary_is_sent_once_a_day(engine, monkeypatch):
     vms = [{"name": "good", **base}, {"name": "late", **base, "last": now - 5 * DAY},
            {"name": "alone", **base, "covered": False, "last": None}]  # fmt: skip
     monkeypatch.setattr(watch, "coverage", lambda e: vms)
-    engine.db.set_setting("notify", {"webhook": f"http://127.0.0.1:{web.server_port}/x"})
+    alerts.save(engine.db, {"kind": "webhook", "name": "w", "enabled": True, "level": "problems", "summary": True, "brief": False,
+                            "mention": "", "fields": {"url": f"http://127.0.0.1:{web.server_port}/x"}})  # fmt: skip
     engine.db.set_setting("report", "daily")
     engine.db.x("INSERT INTO runs(kind,title,status,started,ended,error,user) "
                 "VALUES('backup','Nightly','failed',?,?,'disk full','t')", now - 60, now)  # fmt: skip
@@ -112,3 +113,30 @@ def test_the_summary_is_sent_once_a_day(engine, monkeypatch):
     monkeypatch.setattr(watch, "coverage", lambda e: 1 / 0)
     assert "vCenter cannot be read" in report.summary(engine, 1)[1]
     web.shutdown()
+
+
+def test_a_run_that_works_again_is_told_once(engine, monkeypatch):
+    got = []
+    monkeypatch.setattr(alerts, "send", lambda db, m, before="": got.append((m["status"], before, m)) or [])
+    monkeypatch.setattr(engine, "_job", None)
+
+    def run(outcome):
+        def body(r):
+            r.stats["items"].append({"name": "web", "status": outcome, "error": "disk full" if outcome == "failed" else ""})
+            r.bump(read=24_100_000)
+
+        rid = engine.start("backup", "Nightly", "t", body)
+        while engine.db.one("SELECT ended FROM runs WHERE id=?", rid)["ended"] is None or rid in engine.active:
+            time.sleep(0.01)
+
+    now = time.time()
+    for n, outcome in enumerate(("success", "failed", "failed", "success", "success"), 1):
+        run(outcome)
+        while len(got) < n and time.time() - now < 20:
+            time.sleep(0.01)
+    assert [g[:2] for g in got] == [("success", ""), ("failed", ""), ("failed", ""), ("recovered", "failed"), ("success", "")]
+    bad, back = got[1][2], got[3][2]
+    assert bad["title"] == "Nightly failed" and bad["lines"] == ["- web: disk full"] and bad["key"] == back["key"]
+    facts = dict(bad["facts"])
+    assert facts["Machines"] == "0 of 1 backed up" and facts["Read"] == "24.1 MB" and "Newly stored" not in facts
+    assert back["title"] == "Nightly works again"

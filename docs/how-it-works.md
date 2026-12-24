@@ -28,4 +28,4 @@ Files are created or deleted, never changed. Clean-up refuses to delete anything
 
 ## Starting a VM from a backup
 
-The server publishes the restore point as an NFS datastore, and vCenter creates a VM on it. Reads come from the repository. Writes go to a separate file on the backup server's own disk, so the backup never changes. **Move to storage** is an ordinary Storage vMotion.
+The server publishes the restore point as an NFS datastore, and vCenter creates a VM on it. Reads come from the repository. Writes go to a separate file on the backup server's own disk, so the backup never changes. Moving it to storage is an ordinary Storage vMotion. It can start by itself as soon as the VM runs, and until it has finished the VM needs this server.

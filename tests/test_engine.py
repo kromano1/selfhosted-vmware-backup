@@ -11,7 +11,7 @@ from vmbackup.engine import EngineError
 from vmbackup.guestfs import GuestFSError
 from vmbackup.repository import BLOCK_SIZE as MB
 from vmbackup.repository import DiskReader
-from vmbackup.vsphere import VCenter, VSphereError
+from vmbackup.vsphere import VCenter, VSphereError, mac_type
 
 
 def job(e, **kw):
@@ -104,6 +104,124 @@ def test_roll_back_in_place(env):
     assert latest(e)["incremental"]
 
 
+def nics(vm):
+    return [d for d in vm.config.hardware.device if isinstance(d, vim.vm.device.VirtualEthernetCard)]
+
+
+def network(vm):
+    return VCenter.describe(vm.config, vm.network)["nics"][0]["network"]
+
+
+def test_in_place_brings_back_a_deleted_vm_as_it_was(env):
+    e = env
+    fill(e, 2 * MB, 3 * MB)
+    j = job(e)
+    e.wait(e.engine.run_job(j, "t"))
+    p1, first = latest(e), e.storage.path(e.disk.file).read_bytes()
+    fill(e, 9 * MB, MB)
+    e.wait(e.engine.run_job(j, "t"))
+    p2, second = latest(e), e.storage.path(e.disk.file).read_bytes()
+    key, old = e.vm.instance_uuid, e.vc.vm(e.vm.moref)
+    was = {"name": old.name, "uuid": old.config.uuid, "mac": nics(old)[0].macAddress, "host": old.runtime.host._moId,
+           "folder": old.parent._moId, "pool": old.resourcePool._moId, "cpus": old.config.hardware.numCPU, "net": network(old)}  # fmt: skip
+    o = e.engine.origin(1, key, p2["id"])
+    assert o["exists"] and not o["blocked"] and o["name"] == was["name"] and o["host"] == was["host"]
+    assert o["cpus"] == was["cpus"] and o["nics"][0]["id"] and o["datastore_name"]
+
+    e.vc.destroy(old)
+    e.storage.forget()
+    o = e.engine.origin(1, key, p2["id"])
+    assert not o["exists"] and not o["need"] and not o["lost"] and o["host"] == was["host"], o
+    e.wait(e.engine.restore_in_place(1, key, p2["id"], e.vid, True, "t"))
+    info = next(v for v in e.vc.list_vms() if v.instance_uuid == key)
+    vm = e.vc.vm(info.moref)
+    assert info.name == was["name"] and vm.config.uuid == was["uuid"] and info.power == "poweredOn"
+    assert vm.runtime.host._moId == was["host"] and vm.parent._moId == was["folder"] and vm.resourcePool._moId == was["pool"]
+    assert nics(vm)[0].macAddress == was["mac"] and network(vm) == was["net"] != ""
+    assert nics(vm)[0].connectable.startConnected
+    big = next(d for d in VCenter.disks(vm.config)[0] if d.capacity == e.disk.capacity)
+    assert e.storage.path(big.file).read_bytes() == second
+
+    # It is the same VM: an older point can still be put back in place, and the next backup reads everything.
+    e.vm.moref, e.disk = info.moref, big
+    e.wait(e.engine.run_job(j, "t"))
+    assert not latest(e)["incremental"] and latest(e)["vm_key"] == key
+    e.wait(e.engine.restore_in_place(1, key, p1["id"], e.vid, False, "t"))
+    assert e.storage.path(big.file).read_bytes() == first
+    assert sum(v.instance_uuid == key for v in e.vc.list_vms()) == 1
+
+
+def test_a_disk_keeps_its_history_when_a_vm_is_rebuilt(env):
+    e = env
+    disk = type("D", (), {"uuid": "ccc", "capacity": 5})()
+    src = {"uuid": "aaa", "capacity": 5}
+    assert not e.engine._same_disk(src, [disk])
+    e.db.set_setting("rebuilt_disks", {"bbb": "aaa", "ccc": "bbb"})
+    assert e.engine._same_disk(src, [disk]) is disk and e.engine._same_disk({"uuid": "bbb", "capacity": 5}, [disk]) is disk
+    assert not e.engine._same_disk({**src, "capacity": 6}, [disk]) and not e.engine._same_disk({"uuid": "x", "capacity": 5}, [disk])
+
+
+def test_in_place_asks_for_what_an_old_backup_does_not_say(env, monkeypatch):
+    e = env
+    fill(e, 0, MB)
+    e.wait(e.engine.run_job(job(e), "t"))
+    key, pid = e.vm.instance_uuid, latest(e)["id"]
+    repo = e.engine.repo(1)
+    load = repo.load_point
+    monkeypatch.setattr(repo, "load_point", lambda *a: {k: v for k, v in load(*a).items() if k != "place"})
+    e.vc.destroy(e.vc.vm(e.vm.moref))
+    e.storage.forget()
+    assert e.engine.origin(1, key, pid)["need"] == ["host", "datastore"]
+    with pytest.raises(EngineError, match="Choose a host and a datastore"):
+        e.engine.restore_in_place(1, key, pid, e.vid, False, "t")
+    t = e.vc.list_targets()
+    e.wait(e.engine.restore_in_place(1, key, pid, e.vid, False, "t", t["hosts"][0]["id"], t["datastores"][0]["id"]))
+    back = next(v for v in e.vc.list_vms() if v.instance_uuid == key)
+    e.vm.moref = back.moref
+    assert e.engine.origin(1, key, pid)["exists"]
+
+
+def test_in_place_says_why_it_cannot(env):
+    e = env
+    fill(e, 0, MB)
+    e.wait(e.engine.run_job(job(e), "t"))
+    key, pid = e.vm.instance_uuid, latest(e)["id"]
+    vm = e.vc.vm(e.vm.moref)
+    snap = e.vc.snapshot(vm, "by hand", None)
+    assert "snapshot" in e.engine.origin(1, key, pid)["blocked"]
+    with pytest.raises(EngineError, match="somewhere else"):
+        e.engine.restore_in_place(1, key, pid, e.vid, True, "t")
+    e.vc.remove_snapshot(snap)
+    e.disk.capacity += MB
+    assert not e.engine.origin(1, key, pid)["blocked"]
+
+
+def test_somewhere_else_with_other_settings(env):
+    e = env
+    fill(e, 0, MB)
+    e.wait(e.engine.run_job(job(e), "t"))
+    key, pid = e.vm.instance_uuid, latest(e)["id"]
+    t = e.vc.list_targets()
+    assert all(h["datastores"] for h in t["hosts"]) and any(f["path"] == "" for f in t["folders"])
+    name = "restored-changed-" + secrets.token_hex(3)
+    target = {"name": name, "host": t["hosts"][0]["id"], "datastore": t["datastores"][0]["id"], "networks": {"0": None},
+              "network": t["networks"][0]["id"], "cpus": 6, "memory_mb": 3072}  # fmt: skip
+    with pytest.raises(EngineError, match="needs its own identity"):
+        e.engine.restore_vm(1, key, pid, e.vid, {**target, "keep_uuid": True}, "t")
+    e.wait(e.engine.restore_vm(1, key, pid, e.vid, target, "t"))
+    new = next(v for v in e.vc.list_vms() if v.name == name)
+    vm = e.vc.vm(new.moref)
+    assert (vm.config.hardware.numCPU, vm.config.hardware.memoryMB) == (6, 3072) and 6 % vm.config.hardware.numCoresPerSocket == 0
+    assert not nics(vm) and new.instance_uuid != key
+    assert next(v for v in e.vc.list_vms() if v.instance_uuid == key).name == e.vm.name, "the original is left alone"
+
+
+@pytest.mark.parametrize(("mac", "kind"), [("00:50:56:9a:00:01", "assigned"), ("00:50:56:01:00:01", "manual"),
+                                           ("00:0c:29:aa:00:01", "generated"), ("02:aa:bb:00:00:01", "manual")])  # fmt: skip
+def test_who_gave_out_a_mac_address(mac, kind):
+    assert mac_type(mac) == kind
+
+
 def test_damaged_point_never_touches_the_vm(env):
     e = env
     fill(e, 0, 2 * MB)
@@ -118,6 +236,21 @@ def test_damaged_point_never_touches_the_vm(env):
     assert e.storage.path(e.disk.file).read_bytes() == now
     assert e.vc.vm(e.vm.moref).runtime.powerState == "poweredOn"
     e.wait(e.engine.verify(1, None, None, "t"), ("failed",))
+
+
+def test_checks_and_cleanups_show_how_far_they_are(env):
+    e = env
+    fill(e, 0, 4 * MB)
+    j = job(e)
+    r = json.loads(e.wait(e.engine.run_job(j, "t"))["stats"])
+    item = r["items"][0]
+    assert item["read"] == 4 * MB and item["stored"] and not {"now", "done", "total"} & set(item), "a finished one keeps only results"
+    s = json.loads(e.wait(e.engine.verify(1, None, None, "t"))["stats"])
+    assert s["done"] == s["total"] > 4 * MB and "every block" in s["now"]
+    s = json.loads(e.wait(e.engine.maintain(1, "t"))["stats"])
+    assert s["done"] == s["total"] > 0 and (s["step"], s["of"]) == (2, 2)
+    s = json.loads(e.wait(e.engine.restore_in_place(1, e.vm.instance_uuid, latest(e)["id"], e.vid, True, "t"))["stats"])
+    assert s["done"] == s["total"] == sum(d["capacity"] for d in latest(e)["disks"]) and s["work"] > 4 * MB
 
 
 def test_guest_processing_modes(env, monkeypatch):

@@ -9,11 +9,12 @@ import shutil
 import socket
 import threading
 import time
+from collections import deque
 
 from pyVmomi import vim, vmodl
 
 from .nfs import Export, NFSServer
-from .repository import DiskReader
+from .repository import BLOCK_SIZE, HOLE, DiskReader
 from .vsphere import msg
 
 _server: NFSServer | None = None
@@ -103,10 +104,15 @@ def begin(engine, run, rid: int, vm_key: str, pid: str, vid: int, t: dict, purpo
          "allowed": sorted(allowed), "state": "starting", "vm": None, "ds": None}  # fmt: skip
     export, hold = _publish(engine, name, repo, point, allowed)
     s["_export"], s["_hold"] = export, hold
+    s["need"] = sum(1 for d in export.disks.values() for i in range(d.source.map.blocks) if d.source.map[i] != HOLE) * BLOCK_SIZE
+    s["size"] = sum(d.size for d in export.disks.values())
     live[name] = s
     _save(engine)
     try:
+        if t.get("move_to"):  # say so now, not after the VM has started
+            _room(vc, host, t["move_to"], s["need"])
         addr = _address(engine, sorted(allowed)[0])
+        run.now("Mounting the backup on ESXi")
         ds = None
         for h in cluster:
             try:
@@ -117,6 +123,7 @@ def begin(engine, run, rid: int, vm_key: str, pid: str, vid: int, t: dict, purpo
                 run.log(f"{h.name} could not mount it: {msg(e)}", "warning")
         s["ds"] = ds._moId
         run.log(f"Mounted on ESXi as {name}")
+        run.now("Creating and starting the VM")
         vm = vc.create_vm(point["config"], point["disks"], {**t, "datastore": ds._moId},
                           [f"[{ds.name}] disk{i}.vmdk" for i in range(len(point["disks"]))])  # fmt: skip
         s["vm"] = vm._moId
@@ -126,6 +133,13 @@ def begin(engine, run, rid: int, vm_key: str, pid: str, vid: int, t: dict, purpo
         s["state"] = "running"
         _save(engine)
         run.log(f"{t['name']} is running from the backup")
+        if t.get("move_to"):
+            s["thin"] = t.get("thin", True)
+            try:
+                run.stats["next"] = move(engine, name, t["move_to"], t.get("user", "scheduler"))
+                run.log("It is now being moved to storage in the background. You can use the VM meanwhile.")
+            except Exception as e:  # noqa: BLE001 - the VM runs, and that is what matters most
+                run.log(f"The move to storage did not start: {msg(e)} Start it under Recovery.", "warning")
         return name
     except BaseException:
         with contextlib.suppress(Exception):
@@ -162,20 +176,76 @@ def end(engine, name: str, keep_vm: bool = False) -> None:
     _release()
 
 
+def _room(vc, host, datastore: str, need: int) -> None:
+    ds = vc.obj(vim.Datastore, datastore)
+    if ds._moId not in {d._moId for d in host.datastore}:
+        raise InstantError(f"{host.name} cannot reach the datastore {ds.name}. Choose another one.")
+    if ds.summary.freeSpace < need * 1.05:
+        raise InstantError(f"{ds.name} has {ds.summary.freeSpace / 1e9:.0f} GB free, and this VM needs about {need / 1e9:.0f} GB")
+
+
+def move(engine, name: str, datastore: str, user: str) -> int:
+    """Start moving a running VM to real storage, as a run of its own."""
+    s = live[name]
+    with _lock:
+        if s["state"] != "running":
+            raise InstantError("That VM is already being moved")
+        s.update(state="moving", move_to=datastore)
+    try:
+        s["run"] = engine.start("move", f"Move {s['vm_name']} to permanent storage", user, lambda r: finalize(engine, r, name, datastore))
+    except BaseException:
+        s["state"] = "running"
+        raise
+    _save(engine)
+    return s["run"]
+
+
+def carry_on(engine) -> None:
+    """After a restart: a move that was going on is not finished until its temporary datastore is gone."""
+    for name, s in list(live.items()):
+        if s.get("move_to"):
+            s["state"] = "running"
+            try:
+                move(engine, name, s["move_to"], "scheduler")
+            except Exception as e:  # noqa: BLE001 - it can still be moved by hand
+                print(f"Could not go on moving {s['vm_name']}: {msg(e)}", flush=True)
+
+
 def finalize(engine, run, name: str, datastore: str) -> None:
     """Move the running VM to real storage with Storage vMotion, then drop the temporary datastore."""
     s = live[name]
     vc = engine.vcenter(s["vcenter"])
     vm = vc.vm(s["vm"])
     s["state"] = "moving"
+    size, export = s.get("size") or sum(d.size for d in s["_export"].disks.values()), s["_export"]
+    marks: deque[tuple[float, int]] = deque()
+
+    def tick(percent: int) -> None:
+        run.check()
+        now = time.monotonic()
+        marks.append((now, export.served))
+        while len(marks) > 2 and now - marks[1][0] > 10:
+            marks.popleft()
+        gone = now - marks[0][0]
+        # vCenter tells only the percentage. How fast the disks are really read is measured here.
+        run.at(size * min(100, percent) // 100, (export.served - marks[0][1]) / gone if gone >= 3 else None)
+
     try:
-        run.stats["total"] = 100
-        vc.migrate(vm, datastore, lambda p: run.stats.update(done=p))
+        store = vc.obj(vim.Datastore, datastore).name
+        run.phase(f"Copying the disks to {store} while the VM runs", size)
+        if any(d._moId == s["ds"] for d in vm.datastore):
+            run.log(f"Copying {s['vm_name']} to {store}. It keeps running.")
+            _room(vc, vm.runtime.host, datastore, s.get("need", 0))
+            vc.migrate(vm, datastore, tick, s.get("thin", True))
+        run.at(size)
         if any(d._moId == s["ds"] for d in vm.datastore):
             raise InstantError("Some files are still on the temporary datastore; it was left in place")
     except BaseException:
-        s["state"] = "running"
+        s.update(state="running", move_to=None)
+        _save(engine)
+        run.log(f"{s['vm_name']} still runs from the backup. You can move it again under Recovery.", "warning")
         raise
+    run.now("Removing the temporary datastore")
     end(engine, name, keep_vm=True)
     run.log(f"{s['vm_name']} now runs from permanent storage")
 
@@ -261,6 +331,7 @@ def sync_replica(engine, run, vid: int, repo, point: dict, cfg: dict) -> None:
     for src, d in zip(point["disks"], order_like(point, made, obj.config), strict=True):
         r = DiskReader(repo, src)
         run.bump(total=src["capacity"])
+        run.now(f"Updating the replica's {src['label']}")
         with engine.attached(dst, proxy, d.file, d.uuid, d.capacity, True) as dev:
             write_blocks(run, r, dev, range(r.map.blocks), compare=True)
     engine.db.set_setting(key, {"uuid": obj.config.instanceUuid, "name": name, "point": point["id"],

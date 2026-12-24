@@ -6,13 +6,27 @@ import secrets
 import time
 from datetime import datetime
 
-from . import update, watch
+from . import alerts, update, watch
 
 DAY = 86400
+FINE = "All backups are fine"
 
 
 def gb(n: float) -> str:
     return f"{n / 1e12:.1f} TB" if n >= 1e12 else f"{n / 1e9:.0f} GB"
+
+
+def size(n: float) -> str:
+    for unit, step in (("TB", 1e12), ("GB", 1e9), ("MB", 1e6)):
+        if n >= step:
+            return f"{n / step:.1f} {unit}"
+    return f"{n / 1e3:.0f} KB"
+
+
+def span(seconds: float) -> str:
+    s = max(1, round(seconds))
+    h, m = s // 3600, s % 3600 // 60
+    return f"{h} h {m} min" if h else f"{m} min {s % 60} s" if m else f"{s} s"
 
 
 def remember_space(engine, now: float) -> None:
@@ -107,8 +121,12 @@ def summary(engine, days: int) -> tuple[str, str]:
         lines.append(f"- {r['name']}: " + (r["error"] if "error" in r else f"{gb(r['free'])} of {gb(r['total'])} free{when}"))
     if new := update.available():
         lines += ["", f"Version {new} is ready to install under Settings, Updates."]
-    title = "Backups need attention" if bad or failed else "All backups are fine"
+    title = "Backups need attention" if bad or failed else FINE
     return title, "\n".join(lines)
+
+
+def tone(title: str) -> str:
+    return "good" if title == FINE else "warn"
 
 
 def tick(engine, now: float) -> None:
@@ -124,7 +142,9 @@ def tick(engine, now: float) -> None:
     engine.db.set_setting("reported", str(today.date()))
     try:
         title, text = summary(engine, 1 if how == "daily" else 7)
-        engine.send(title, "summary", text)
+        for r in alerts.send(engine.db, alerts.message(title, "summary", text.split("\n"), tone=tone(title))):
+            if r["error"]:
+                print(f"The summary to {r['name']} was not sent. {r['error']}", flush=True)
     except Exception as e:  # noqa: BLE001 - a broken mail server must not stop the scheduler
         print(f"The summary was not sent: {e}", flush=True)
 

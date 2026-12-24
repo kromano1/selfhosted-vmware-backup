@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace VmBackup;
 
-public sealed record Me(string Name, string Role, bool MustChange, bool NeedMfa, IReadOnlyList<string> Can, string Version, string? Update);
+public sealed record Me(string Name, string Role, bool MustChange, bool NeedMfa, IReadOnlyList<string> Can, string Version, string? Update, bool Mfa = false);
 
 public sealed record AppRelease(string Version, long Size, string Sha256);
 
@@ -34,7 +34,7 @@ public sealed record Job(int Id, string Name, bool Enabled, double? NextRun, Las
 
 public sealed record RunItem(string Name, string Status, string? Error);
 public sealed record RunStats(long Read, long Stored, long Total, long Done, IReadOnlyList<RunItem> Items,
-    long? Speed = null, long? Left = null, bool More = false);
+    long? Speed = null, long? Left = null, bool More = false, string? Now = null, long? Elapsed = null);
 public sealed record LogLine(double Ts, string Level, string Msg);
 
 public sealed record Run(long Id, string Kind, string Title, string Status, double Started, double? Ended, string User, string Error,
@@ -44,7 +44,9 @@ public sealed record Run(long Id, string Kind, string Title, string Status, doub
     public string State => Text.State(Status);
     public string StartedText => Text.When(Started);
     /// <summary>How far, how fast and how much longer, once the server can tell.</summary>
-    public string Pace => !Live || Stats.Total <= 100 ? "" : $"{Text.Size(Stats.Done)} of {Text.Size(Stats.Total)}"
+    public string Pace => !Live ? "" : string.Join("\n", new[] { Stats.Now, Numbers }.Where(x => !string.IsNullOrEmpty(x)));
+    private string Numbers => Stats.Total <= 100 ? (Stats.Done > 0 ? $"{Text.Size(Stats.Done)} so far" : "")
+        : $"{Percent:0}%, {Text.Size(Stats.Done)} of {Text.Size(Stats.Total)}"
         + (Stats.Speed is { } s ? $", {Text.Size(s)}/s" : "")
         + (Stats.Left is { } l ? $", {Text.Left(l)}{(Stats.More ? " for what has started so far" : "")}" : "");
     public double Percent => Stats.Total > 0 ? Math.Min(100, 100.0 * Stats.Done / Stats.Total) : 0;
@@ -71,6 +73,17 @@ public sealed record Named(string Id, string Name, long? Free)
 }
 public sealed record Targets(IReadOnlyList<Named> Hosts, IReadOnlyList<Named> Datastores, IReadOnlyList<Named> Networks);
 public sealed record VCenter(int Id, string Name);
+
+public sealed record Nic(string Network, string Mac, string? Id);
+
+/// <summary>What the VM of a restore point is or was like: kept when it is restored in place, and the start for changes.</summary>
+public sealed record Origin(int Vcenter, bool Exists, string Blocked, IReadOnlyList<string> Lost, IReadOnlyList<string> Need, string Name,
+    string? Host, string HostName, string? Datastore, string DatastoreName, string FolderName, IReadOnlyList<Nic> Nics, int Cpus, long MemoryMb)
+{
+    public string Settings => string.Join("\n", $"Name: {Name}", $"Host: {HostName}", $"Datastore: {DatastoreName}",
+        $"Folder: {(FolderName.Length > 0 ? FolderName : "Top level")}",
+        $"Network: {(Nics.Count > 0 ? string.Join(", ", Nics.Select(n => n.Network)) : "None")}", $"Hardware: {Cpus} CPUs, {MemoryMb / 1024.0:0.##} GB memory");
+}
 
 /// <summary>Numbers and times in words.</summary>
 public static class Text

@@ -42,6 +42,7 @@ class CowDisk:
         os.ftruncate(self.mfd, n)
         self.map = mmap.mmap(self.mfd, n)
         self.locks = [threading.Lock() for _ in range(64)]
+        self.served = 0  # bytes read by ESXi, to show how fast a move goes
 
     def pread(self, length: int, offset: int) -> bytes:
         end = min(self.size, offset + length)
@@ -54,6 +55,7 @@ class CowDisk:
             n = min(end, j * COW) - offset
             out += os.pread(self.fd, n, offset) if mine else self.source.pread(n, offset)
             offset += n
+        self.served += len(out)
         return bytes(out)
 
     def pwrite(self, data: bytes, offset: int) -> None:
@@ -98,6 +100,10 @@ class Export:
     def add_disk(self, name: str, source) -> CowDisk:
         d = self.disks[name] = CowDisk(source, self.root / name)
         return d
+
+    @property
+    def served(self) -> int:
+        return sum(d.served for d in self.disks.values())
 
     def close(self) -> None:
         for d in self.disks.values():

@@ -77,6 +77,19 @@ class PinMismatch(ssl.SSLError):
         return self.msg
 
 
+def mac_type(mac: str) -> str:
+    """Who gave out this address. vCenter refuses its own ranges as "manual", so say what it really is."""
+    m = mac.lower()
+    if m.startswith("00:0c:29"):
+        return "generated"
+    return "assigned" if m.startswith("00:50:56") and int(m[9:11], 16) >= 0x80 else "manual"
+
+
+def store_of(file: str) -> str:
+    """The datastore's name in a path such as [vault] web-01/web-01.vmdk"""
+    return file[1 : file.index("]")] if file.startswith("[") and "]" in file else ""
+
+
 def msg(e: Exception) -> str:
     return getattr(e, "msg", None) or getattr(e, "localizedMessage", None) or str(e) or type(e).__name__
 
@@ -195,8 +208,18 @@ class VCenter:
                 return info.result
             if info.state == "error":
                 raise info.error
-            if progress and info.progress:
-                progress(info.progress)
+            if progress:
+                try:
+                    progress(info.progress or 0)
+                except BaseException:
+                    with contextlib.suppress(Exception):
+                        task.CancelTask()
+                    progress = None  # wait for it to stop, and say so if it was finished before it could
+                    try:
+                        self.wait(task, 600)
+                    except Exception:  # noqa: BLE001,S110 - it was cancelled, as asked
+                        pass
+                    raise
             if time.monotonic() > end:
                 raise VSphereError(f"vCenter task {info.descriptionId} timed out")
             time.sleep(0.5)
@@ -269,8 +292,8 @@ class VCenter:
 
         return {
             "hosts": [
-                {"id": o._moId, "name": p["name"]}
-                for o, p in named(vim.HostSystem, ["runtime.connectionState", "runtime.inMaintenanceMode"])
+                {"id": o._moId, "name": p["name"], "datastores": [d._moId for d in p.get("datastore") or []]}
+                for o, p in named(vim.HostSystem, ["runtime.connectionState", "runtime.inMaintenanceMode", "datastore"])
                 if p.get("runtime.connectionState") == "connected" and not p.get("runtime.inMaintenanceMode")
             ],
             "datastores": [
@@ -279,11 +302,33 @@ class VCenter:
                 if p.get("summary.accessible", True)
             ],
             "networks": [{"id": o._moId, "name": p["name"]} for o, p in named(vim.Network)],
-            "folders": [
-                {"id": o._moId, "name": p["name"]}
-                for o, p in named(vim.Folder, ["childType"])
-                if "VirtualMachine" in (p.get("childType") or [])
-            ],
+            "folders": self._folders(),
+        }
+
+    def _folders(self) -> list[dict]:
+        """VM folders with their full path, because two may have the same name."""
+        found = {o._moId: p for o, p in self._collect(vim.Folder, ["name", "childType", "parent"])}
+
+        def path(k: str) -> str:
+            up = found[k].get("parent")
+            top = up is None or up._moId not in found  # directly under a datacenter
+            return "" if top else "/".join(x for x in (path(up._moId), found[k]["name"]) if x)
+
+        out = [{"id": k, "name": path(k) or p["name"], "path": path(k)} for k, p in found.items()
+               if "VirtualMachine" in (p.get("childType") or [])]  # fmt: skip
+        return sorted(out, key=lambda x: x["path"].lower())
+
+    def place(self, vm, disks: list[Disk]) -> dict:
+        """Where a VM is, so that it can be put back there after it was deleted."""
+        host, pool = vm.runtime.host, vm.resourcePool
+        plain_pool = pool is not None and not isinstance(pool, vim.VirtualApp)
+        return {
+            "host": {"id": host._moId, "name": host.name} if host else None,
+            "pool": {"id": pool._moId, "name": pool.name} if plain_pool else None,
+            "folder": self._path(vm),
+            "folder_id": vm.parent._moId if vm.parent else "",
+            "home": store_of(vm.config.files.vmPathName),
+            "datastores": [store_of(d.file) for d in disks],
         }
 
     def obj(self, kind, moref: str):
@@ -293,6 +338,13 @@ class VCenter:
         except vmodl.fault.ManagedObjectNotFound as e:
             raise VSphereError(f"{moref} no longer exists in vCenter") from e
         return o
+
+    def network(self, moref: str):
+        """A network as what it really is. A distributed port group is attached in another way than a standard one."""
+        for o, _ in self._collect(vim.Network, ["name"]):
+            if o._moId == moref:
+                return o
+        raise VSphereError(f"Network {moref} no longer exists in vCenter")
 
     def vm(self, moref: str):
         return self.obj(vim.VirtualMachine, moref)
@@ -485,6 +537,8 @@ class VCenter:
                     {
                         "type": type(d).__name__.rsplit(".", 1)[-1],
                         "mac": d.macAddress,
+                        "address_type": d.addressType or "",
+                        "connected": bool(d.connectable.startConnected) if d.connectable else True,
                         "network": getattr(b, "deviceName", None)
                         or groups.get(getattr(getattr(b, "port", None), "portgroupKey", None))
                         or (d.deviceInfo.summary if d.deviceInfo else ""),
@@ -514,7 +568,11 @@ class VCenter:
         }
 
     def create_vm(self, cfg: dict, disks: list[dict], t: dict, existing: list[str] | None = None):
-        """Create a powered-off VM with empty disks to fill, or around VMDKs that already exist."""
+        """Create a powered-off VM with empty disks to fill, or around VMDKs that already exist.
+
+        With "as_before", disks and network adapters come back the way the backup describes them.
+        """
+        as_before = bool(t.get("as_before"))
         D = vim.vm.device
         host = self.obj(vim.HostSystem, t["host"])
         ds = self.obj(vim.Datastore, t["datastore"])
@@ -555,6 +613,7 @@ class VCenter:
                 keys[k] = k  # built-in IDE controllers always exist
             else:
                 raise VSphereError(f"Backup has a disk on an unknown controller ({k})")
+        homes = [self.obj(vim.Datastore, x).name if x else ds.name for x in t.get("disk_datastores") or [None] * len(disks)]
         for n, d in enumerate(disks):
             if existing:
                 add(
@@ -574,16 +633,18 @@ class VCenter:
                     capacityInKB=d["capacity"] // 1024,
                     capacityInBytes=d["capacity"],
                     backing=D.VirtualDisk.FlatVer2BackingInfo(
-                        fileName=f"[{ds.name}]", diskMode="persistent", thinProvisioned=t.get("thin", True)
+                        fileName=f"[{homes[n]}]", diskMode="persistent",
+                        thinProvisioned=d.get("thin", True) if as_before else t.get("thin", True),
                     ),
                 ),
                 create=True,
             )
+        chosen = t.get("networks") or {}
         for n, nic in enumerate(cfg["nics"]):
-            net_id = (t.get("networks") or {}).get(str(n)) or t.get("network")
+            net_id = chosen[str(n)] if str(n) in chosen else t.get("network")
             if not net_id:
                 continue
-            net = self.obj(vim.Network, net_id)
+            net = self.network(net_id)
             if isinstance(net, vim.dvs.DistributedVirtualPortgroup):
                 backing = D.VirtualEthernetCard.DistributedVirtualPortBackingInfo(
                     port=vim.dvs.PortConnection(
@@ -593,18 +654,21 @@ class VCenter:
             else:
                 backing = D.VirtualEthernetCard.NetworkBackingInfo(deviceName=net.name, network=net)
             dev = allowed.get(nic["type"], D.VirtualVmxnet3)(key=-400 - n, backing=backing)
-            on = bool(t.get("connect_nics"))
+            on = nic.get("connected", True) if as_before else bool(t.get("connect_nics"))
             dev.connectable = D.VirtualDevice.ConnectInfo(startConnected=on, allowGuestControl=True, connected=False)
             if t.get("keep_mac") and nic.get("mac"):
-                dev.addressType, dev.macAddress = "manual", nic["mac"]
+                dev.addressType, dev.macAddress = nic.get("address_type") or mac_type(nic["mac"]), nic["mac"]
             add(dev)
+        cpus, cores = t.get("cpus") or cfg["cpus"], cfg["cores_per_socket"]
+        if cpus % cores:
+            cores = cpus  # one socket, because desktop Windows uses two at most
         spec = vim.vm.ConfigSpec(
             name=t["name"],
             guestId=cfg["guest_id"],
             version=cfg["version"],
-            numCPUs=cfg["cpus"],
-            numCoresPerSocket=cfg["cores_per_socket"],
-            memoryMB=cfg["memory_mb"],
+            numCPUs=cpus,
+            numCoresPerSocket=cores,
+            memoryMB=t.get("memory_mb") or cfg["memory_mb"],
             firmware=cfg["firmware"],
             cpuHotAddEnabled=cfg["cpu_hot_add"],
             memoryHotAddEnabled=cfg["mem_hot_add"],
@@ -617,7 +681,8 @@ class VCenter:
             spec.bootOptions = vim.vm.BootOptions(efiSecureBootEnabled=cfg["secure_boot"])
         if t.get("keep_uuid"):
             spec.uuid, spec.instanceUuid = cfg["uuid"], cfg["instance_uuid"]
-        return self.wait(folder.CreateVM_Task(config=spec, pool=host.parent.resourcePool, host=host))
+        pool = self.obj(vim.ResourcePool, t["pool"]) if t.get("pool") else host.parent.resourcePool
+        return self.wait(folder.CreateVM_Task(config=spec, pool=pool, host=host))
 
     def add_tpm(self, vm) -> None:
         """Give a restored VM a fresh virtual TPM. Needs a key provider configured in vCenter."""
@@ -667,8 +732,14 @@ class VCenter:
     def unmount(self, host, datastore) -> None:
         host.configManager.datastoreSystem.RemoveDatastore(datastore)
 
-    def migrate(self, vm, datastore: str, progress=None) -> None:
-        spec = vim.vm.RelocateSpec(datastore=self.obj(vim.Datastore, datastore))
+    def migrate(self, vm, datastore: str, progress=None, thin: bool = True) -> None:
+        """Move a VM's files with Storage vMotion, or carry on waiting if vCenter is already doing that."""
+        for t in vm.recentTask or []:
+            with contextlib.suppress(vmodl.fault.ManagedObjectNotFound):
+                if t.info.descriptionId == "VirtualMachine.relocate" and t.info.state in ("queued", "running"):
+                    self.wait(t, 7 * 86400, progress)
+                    return
+        spec = vim.vm.RelocateSpec(datastore=self.obj(vim.Datastore, datastore), transform="sparse" if thin else "flat")
         self.wait(vm.RelocateVM_Task(spec, "defaultPriority"), 7 * 86400, progress)
 
     def destroy(self, vm) -> None:
