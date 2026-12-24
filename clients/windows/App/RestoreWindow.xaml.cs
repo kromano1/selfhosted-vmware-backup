@@ -45,8 +45,8 @@ public partial class RestoreWindow : Window
             var nets = t.Networks.Prepend(new Named("", "No network adapters", null)).ToList();
             if (origin.Nics.Any(n => n.Id is not null)) nets.Insert(0, new Named(Same, "The same as the original", null));
             Net.ItemsSource = nets;
-            Host.SelectedItem = t.Hosts.FirstOrDefault(x => x.Id == origin.Host) ?? t.Hosts.FirstOrDefault();
-            Store.SelectedItem = t.Datastores.FirstOrDefault(x => x.Id == origin.Datastore) ?? t.Datastores.FirstOrDefault();
+            Host.SelectedItem = t.Hosts.FirstOrDefault(x => x.Id == origin.Host) ?? (t.Hosts.Count > 0 ? t.Hosts[0] : null);
+            Store.SelectedItem = t.Datastores.FirstOrDefault(x => x.Id == origin.Datastore) ?? (t.Datastores.Count > 0 ? t.Datastores[0] : null);
             Net.SelectedIndex = 0;
             CodeRow.Visibility = me.Mfa ? Visibility.Visible : Visibility.Collapsed;
             AsInstant.IsEnabled = AsNew.IsEnabled = AsInPlace.IsEnabled = true;

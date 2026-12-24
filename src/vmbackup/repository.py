@@ -31,6 +31,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from hashlib import blake2b
 from pathlib import Path
 
@@ -49,6 +50,7 @@ HEADER = len(MAGIC) + 16
 FOOTER_NONCE = b"\xff" * 12
 ENTRY = struct.Struct(">32sQIIB")
 HOLE = b"\0" * 32
+ZEROS = bytes(BLOCK_SIZE)
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 MIN_PASSPHRASE = 14
 OPEN_FORMAT = 2  # like format 1, but the key is stored as it is, because no passphrase was wanted
@@ -691,8 +693,13 @@ class BlockMap:
 class DiskReader:
     """Random-access, read-only view of a disk as it was at a restore point."""
 
-    def __init__(self, repo: Repository, disk: dict, cache_blocks: int = 64):
+    def __init__(self, repo: Repository, disk: dict, cache_blocks: int = 64, ahead: int = 0):
+        """ahead: how many blocks to fetch in advance when somebody reads the disk from front to back."""
         self.repo = repo
+        self._ahead = ahead
+        self._pool = ThreadPoolExecutor(8, thread_name_prefix="ahead") if ahead else None
+        self._last = self._run = self._upto = 0
+        self._busy: dict[bytes, Future] = {}
         self.map = BlockMap.load(repo, disk)
         self.size = disk["capacity"]
         self._cache: OrderedDict[bytes, bytes] = OrderedDict()
@@ -707,12 +714,63 @@ class DiskReader:
             if cid in self._cache:
                 self._cache.move_to_end(cid)
                 return self._cache[cid]
-        data = self.repo.get(cid)
+            wait = self._busy.get(cid)  # somebody is fetching it already, so do not fetch and decrypt it twice
+            if not wait:
+                mine = self._busy[cid] = Future()
+        if wait:
+            return wait.result()
+        try:
+            data = self.repo.get(cid)
+        except BaseException as e:
+            with self._m:
+                self._busy.pop(cid, None)
+            mine.set_exception(e)
+            raise
         with self._m:
             self._cache[cid] = data
+            self._busy.pop(cid, None)
             while len(self._cache) > self._n:
                 self._cache.popitem(last=False)
+        mine.set_result(data)
         return data
+
+    def _look_ahead(self, i: int) -> None:
+        with self._m:
+            if i == self._last:
+                return
+            # Several requests are under way at once, so front to back arrives slightly out of order.
+            self._run = self._run + 1 if -8 < i - self._last <= 8 else 0
+            self._last = max(i, self._last) if self._run else i
+            if self._run < 3:
+                self._upto = i
+                return
+            end = min(self.map.blocks, self._last + 1 + self._ahead)
+            want = [j for j in range(self._upto + 1, end) if self.map[j] != HOLE]
+            self._upto = max(self._upto, end - 1)
+        for j in want:
+            with contextlib.suppress(RuntimeError):  # closed meanwhile
+                self._pool.submit(self._fetch, j)
+
+    def _fetch(self, i: int) -> None:
+        with contextlib.suppress(Exception):  # whoever really needs the block gets the error
+            self.block(i)
+
+    def view(self, length: int, offset: int) -> memoryview | bytes:
+        """Like pread, without copying when the range lies in one block."""
+        n = min(self.size, offset + length) - offset
+        i, o = divmod(offset, BLOCK_SIZE)
+        if n <= 0:
+            return b""
+        if self._ahead:
+            self._look_ahead(i)
+        if o + n > BLOCK_SIZE:
+            return self.pread(length, offset)
+        b = self.block(i)
+        return memoryview(ZEROS if b is None else b)[o : o + n]
+
+    def close(self) -> None:
+        if self._pool:
+            self._pool.shutdown(wait=False, cancel_futures=True)
 
     def pread(self, length: int, offset: int) -> bytes:
         end = min(self.size, offset + length)

@@ -58,6 +58,14 @@ class CowDisk:
         self.served += len(out)
         return bytes(out)
 
+    def view(self, length: int, offset: int):
+        """Read for sending: without copying, as long as nothing was written there."""
+        if offset < self.size and self.map.find(b"\1", offset // COW, (min(self.size, offset + length) + COW - 1) // COW) < 0:
+            data = self.source.view(length, offset)
+            self.served += len(data)
+            return data
+        return self.pread(length, offset)
+
     def pwrite(self, data: bytes, offset: int) -> None:
         if offset + len(data) > self.size:
             raise OSError(errno.ENOSPC, "write past the end of the disk")
@@ -84,6 +92,8 @@ class CowDisk:
         self.map.flush()
 
     def close(self) -> None:
+        if hasattr(self.source, "close"):
+            self.source.close()
         self.map.close()
         os.close(self.fd)
         os.close(self.mfd)
@@ -133,6 +143,27 @@ class X:
         v = self.b[self.p : self.p + n]
         self.p += (n + 3) & ~3
         return v
+
+
+class Parts:
+    """An answer with a large piece of data, which is sent without copying it into one string first."""
+
+    def __init__(self, head: bytes, data):
+        self.head, self.data = head, data
+
+    def __radd__(self, b: bytes) -> Parts:
+        return Parts(b + self.head, self.data)
+
+    def send(self, c: socket.socket) -> None:
+        pad = -len(self.data) % 4
+        n = len(self.head) + len(self.data) + pad
+        head = u32(0x80000000 | n) + self.head
+        sent = c.sendmsg([head, self.data, bytes(pad)])
+        if sent < n + 4:
+            for part in (head, self.data, bytes(pad)):
+                if sent < len(part):
+                    c.sendall(memoryview(part)[sent:])
+                sent = max(0, sent - len(part))
 
 
 def opaque(b: bytes) -> bytes:
@@ -221,6 +252,7 @@ class NFSServer:
                 c.close()
                 continue
             c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
             self.conns.add(c)
             threading.Thread(target=self._serve, args=(c, ip), daemon=True).start()
 
@@ -233,6 +265,9 @@ class NFSServer:
                 r = self._rpc(msg, ip)
                 if r is not None:
                     with lock:
+                        if isinstance(r, Parts):
+                            r.send(c)
+                            return
                         c.sendall(u32(0x80000000 | len(r)) + r)
             except OSError:
                 pass
@@ -256,7 +291,7 @@ class NFSServer:
             self.conns.discard(c)
             c.close()
 
-    def _rpc(self, msg: bytes, ip: str) -> bytes | None:
+    def _rpc(self, msg: bytes, ip: str) -> bytes | Parts | None:
         try:
             x = X(msg)
             xid, kind, _, prog, ver, proc = (x.u() for _ in range(6))
@@ -438,14 +473,14 @@ class NFSServer:
         e, rel = self._resolve(x.op(64), ip)
         off, n = x.q(), min(x.u(), MAXIO)
         if rel in e.disks:
-            data, size = e.disks[rel].pread(n, off), e.disks[rel].size
+            data, size = e.disks[rel].view(n, off), e.disks[rel].size
         else:
             fd = os.open(e.root / rel, os.O_RDONLY | os.O_NOFOLLOW)
             try:
                 data, size = os.pread(fd, n, off), os.fstat(fd).st_size
             finally:
                 os.close(fd)
-        return self._post(e, rel) + struct.pack(">II", len(data), off + len(data) >= size) + opaque(data)
+        return self._post(e, rel) + struct.pack(">II", len(data), off + len(data) >= size) + Parts(u32(len(data)), data)
 
     def _p7(self, x, ip):  # WRITE
         e, rel = self._resolve(x.op(64), ip)

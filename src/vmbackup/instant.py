@@ -64,7 +64,7 @@ def _publish(engine, name: str, repo, point: dict, allowed: set[str]) -> tuple[E
     try:
         e = Export(name, root, allowed)
         for i, d in enumerate(point["disks"]):
-            e.add_disk(f"disk{i}-flat.vmdk", DiskReader(repo, d, cache_blocks=256))
+            e.add_disk(f"disk{i}-flat.vmdk", DiskReader(repo, d, cache_blocks=256, ahead=32))
             f = root / f"disk{i}.vmdk"
             if not f.exists():
                 f.write_text(descriptor(d["capacity"], f"disk{i}-flat.vmdk"))

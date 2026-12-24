@@ -8,6 +8,7 @@ The console shows the part for each new version before you install it. One line 
 - Restore in place also works for a deleted VM. It is made again where it was, with the same MAC addresses. Backups made from this version on remember the place; for older ones you choose a host and datastore.
 - Restore somewhere else: starts from the original's settings, and you change the name, host, datastore, folder, each network, CPUs or memory.
 - A VM started from a backup can move itself to storage in the background, as an option when you start it. It keeps running meanwhile, and a restart of this server does not stop the move.
+- VMs that run from a backup read their data more than twice as fast, and so does moving them to storage. The server reads ahead and no longer fetches the same block several times.
 - Every progress bar now shows how much is done, the speed, the time left and when it will be ready, how long it has run and what it is doing. A backup of several VMs shows each one, and lists show a small bar too.
 - Checks, clean-ups, offsite copies and moves to storage have a real progress bar. An offsite copy counts only what is new.
 - Cancel now also stops a move to storage. The VM goes on running from the backup.

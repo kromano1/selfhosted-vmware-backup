@@ -2,10 +2,14 @@ import os
 import secrets
 import shutil
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from vmbackup.nfs import Export, NFSServer
+from vmbackup.nfs import CowDisk, Export, NFSServer
+from vmbackup.repository import BLOCK_SIZE as MB
+from vmbackup.repository import HOLE, BlockMap, DiskReader, IntegrityError, Repository, Session
 
 
 class Mem:
@@ -14,6 +18,8 @@ class Mem:
 
     def pread(self, n, off):
         return self.data[off : off + n]
+
+    view = pread
 
 
 @pytest.fixture
@@ -95,3 +101,51 @@ def test_kernel_client(served, tmp_path):
     finally:
         subprocess.run(["umount", str(m)], check=True)
     assert e.disks["disk0-flat.vmdk"].pread(7, 12345) == b"changed"
+
+
+@pytest.fixture
+def disk(tmp_path):
+    repo = Repository.create(tmp_path / "r", "", tmp_path / "c")
+    data = [secrets.token_bytes(MB) if i % 3 else None for i in range(40)] + [secrets.token_bytes(5000)]
+    with Session(repo) as s:
+        m = BlockMap(40 * MB + 5000)
+        for i, d in enumerate(data):
+            m[i] = s.add(d) if d else HOLE
+        seg = m.save(s)
+        s.flush()
+    yield repo, {"capacity": 40 * MB + 5000, "segments": seg}, b"".join(d or bytes(MB) for d in data)
+    repo.close()
+
+
+def test_reading_ahead_gives_the_same_data(disk, tmp_path):
+    repo, spec, data = disk
+    fetched, real = [], repo.get
+    repo.get = lambda cid: fetched.append(cid) or real(cid)
+    r = DiskReader(repo, spec, cache_blocks=64, ahead=8)
+    d = CowDisk(r, tmp_path / "o.vmdk")
+    parts = [(off, 65536) for off in range(0, len(data), 65536)]
+    with ThreadPoolExecutor(8) as ex:
+        got = list(ex.map(lambda p: bytes(d.view(p[1], p[0])), parts))
+    assert b"".join(got) == data and d.served == len(data)
+    assert len(fetched) == len(set(fetched)), "no block is fetched and decrypted twice"
+    for off, n in [(MB - 10, 20), (len(data) - 3, 100), (len(data), 10), (3 * MB, MB), (0, 3 * MB)]:
+        assert bytes(d.view(n, off)) == data[off : off + n]
+    d.pwrite(b"new", 2 * MB + 7)
+    assert bytes(d.view(10, 2 * MB + 5)) == data[2 * MB + 5 : 2 * MB + 7] + b"new" + data[2 * MB + 10 : 2 * MB + 15]
+    d.close()
+
+
+def test_a_damaged_block_is_an_error_for_everybody_who_waits(disk):
+    repo, spec, _ = disk
+    r = DiskReader(repo, spec, ahead=8)
+
+    def broken(cid):
+        time.sleep(0.05)
+        raise IntegrityError("damaged")
+
+    repo.get = broken
+    with ThreadPoolExecutor(4) as ex:
+        jobs = [ex.submit(r.view, 10, MB) for _ in range(4)]
+        assert all(isinstance(j.exception(), IntegrityError) for j in jobs)
+    assert not r._busy, "and the next one tries again"
+    r.close()
