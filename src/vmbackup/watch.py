@@ -166,7 +166,10 @@ def coverage(engine) -> list[dict]:
                     newest[p["vm_key"]] = p
         except Exception as e:  # noqa: BLE001 - one offline repository must not hide the report
             print(f"Coverage: {e}", flush=True)
-    jobs = [json.loads(j["spec"]) for j in engine.db.q("SELECT spec FROM jobs WHERE enabled=1")]
+    jobs = [{**json.loads(j["spec"]), "id": j["id"]} for j in engine.db.q("SELECT id,spec FROM jobs WHERE enabled=1")]
+    from . import goals  # it needs this module too
+
+    aims, now = goals.load(engine.db), time.time()
     never = set(engine.db.setting("exclusions", []))
     standby = {r.get("uuid") for r in instant.replicas(engine)}
     temporary = {s["vm"] for s in instant.live.values()}
@@ -180,21 +183,25 @@ def coverage(engine) -> list[dict]:
         for v in engine.vcenter(vc["id"]).list_vms():
             if v.template:
                 continue
-            ok = any(
+            its = [
+                j for j in mine if
                 (j.get("select") == "all" and v.instance_uuid not in j.get("vms", []))
                 or (j.get("select") == "tag" and v.moref in tags.get(j.get("tag", ""), []))
                 or (j.get("select", "list") == "list" and v.instance_uuid in j.get("vms", []))
-                for j in mine
-            )
+            ]  # fmt: skip
             p = newest.get(v.instance_uuid)
+            aim = goals.for_vm(aims, its)
+            seconds = p.get("seconds") or 0 if p else 0
             own = same_uuid(v.uuid, vc["proxy_uuid"])
             skip = "This backup server" if own else "Replica" if v.instance_uuid in standby else (
                 "Running from a backup" if v.moref in temporary else "Excluded" if v.instance_uuid in never else "")
             out.append({
                 "vcenter": vc["id"], "vcenter_name": vc["name"], "moref": v.moref, "name": v.name, "path": v.path,
                 "key": v.instance_uuid, "uuid": v.uuid, "power": v.power, "guest": v.guest, "tools": v.tools,
-                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "covered": ok,
+                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "covered": bool(its),
                 "last": p["created"] if p else None, "consistency": p.get("consistency") if p else None,
+                "kind": p["kind"] if p else None, "seconds": seconds, "jobs": [j["id"] for j in its], **aim,
+                "late": goals.late(p["created"] if p else None, aim["rpo_hours"] if aims["set"] else None, seconds, now),
             })  # fmt: skip
     return out
 
@@ -235,6 +242,7 @@ def self_check(engine) -> list[dict]:
     if on:
         lost = [c["name"] for c in on if seen.get(c["id"], {}).get("error")]
         rule("Alerts arrive", not lost, f"The last message did not reach {', '.join(lost)}. Send a test to see why.", "alerts")
+    rule("RPO and RTO are chosen", db.setting("goals"), "Say how much work may be lost and how soon a VM must be back.", "goals")
     rule("Audit entries leave this server", (db.setting("syslog") or {}).get("host"), "Forward to a syslog server.", "general")
     up = update.state()
     rule("This server runs the newest version", not up["available"], "Install the new version under Settings, Updates.", "updates")

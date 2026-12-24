@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, alerts, apps, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
+from . import __version__, alerts, apps, goals, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -185,6 +185,8 @@ class JobIn(M):
     workers: Annotated[int, Field(ge=1, le=16)] = 4
     retries: Annotated[int, Field(ge=0, le=5)] = 0
     retry_minutes: Annotated[int, Field(ge=1, le=120)] = 10
+    rpo_hours: Annotated[int, Field(ge=1, le=720)] | None = None  # None: the general goal
+    rto_minutes: Annotated[int, Field(ge=1, le=43200)] | None = None
     boot_test: BootTest | None = None
     replica: Replica | None = None
 
@@ -194,6 +196,26 @@ class JobIn(M):
         if any(".." in re.split(r"[\\/]", p) for p in v):
             raise ValueError("Paths cannot contain ..")
         return v
+
+
+class GoalsIn(M):
+    rpo_hours: Annotated[int, Field(ge=1, le=720)]
+    rto_minutes: Annotated[int, Field(ge=1, le=43200)]
+    time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "01:17"
+    guest_mode: Literal["require", "prefer", "off"] = "prefer"
+    retention: Retention
+    immutable_days: Annotated[int, Field(ge=0, le=3650)] = 7
+    full_every_days: Annotated[int, Field(ge=0, le=365)] = 7
+    retries: Annotated[int, Field(ge=0, le=5)] = 2
+    retry_minutes: Annotated[int, Field(ge=1, le=120)] = 10
+    boot_test: bool = False
+    replica: bool = False
+    proof: Proof
+
+
+class FitJobs(M):
+    jobs: Annotated[list[int], Field(min_length=1, max_length=1000)]
+    parts: Annotated[list[Literal["schedule", "keep", "rest"]], Field(min_length=1)]
 
 
 class PointRef(M):
@@ -954,6 +976,31 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             out.append({"id": j["id"], "name": j["name"], "enabled": bool(j["enabled"]), "next_run": j["next_run"],
                         "last": last, **json.loads(j["spec"])})  # fmt: skip
         return out
+
+    @app.get("/api/goals")
+    def goal_settings(u=View):
+        return goals.load(db)
+
+    @app.get("/api/goals/status")
+    def goal_status(u=View):
+        return goals.status(engine)
+
+    @app.put("/api/goals")
+    def save_goals(b: GoalsIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "goals")
+        db.set_setting("goals", b.model_dump(exclude={"proof"}))
+        try:
+            db.set_setting("goals_told", sorted(goals.behind(engine)))  # the page shows these; an alert is for what changes
+        except Exception as e:  # noqa: BLE001 - vCenter may be away, and the goals are saved all the same
+            print(f"Recovery goals were not checked yet: {msg(e)}", flush=True)
+        log(req, u, "goals changed", f"RPO {goals.words(b.rpo_hours)}, RTO {b.rto_minutes} min")
+        return {"ok": True}
+
+    @app.post("/api/goals/apply")
+    def fit_jobs(b: FitJobs, req: Request, u=Admin):
+        changed = goals.apply(engine, b.jobs, b.parts)
+        log(req, u, "jobs fitted to the goals", f"{', '.join(changed) or 'none'}: {', '.join(b.parts)}")
+        return {"changed": changed}
 
     def _save_job(b: JobIn, jid: int | None) -> int:
         if b.select == "list" and not b.vms:

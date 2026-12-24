@@ -45,6 +45,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - Standby replicas, ready to power on
 
 **Control**
+- [RPO and RTO](docs/goals.md) that set the defaults for jobs, show which VMs are within them, and alert when one falls behind
 - Web console with search across everything, native Windows app and an HTTPS API
 - Automatic retries, a speed limit for working hours, and restore points you can keep for good
 - [Alerts](docs/alerts.md) to Discord, Slack, Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or a webhook

@@ -7,9 +7,9 @@ public sealed record Me(string Name, string Role, bool MustChange, bool NeedMfa,
 public sealed record AppRelease(string Version, long Size, string Sha256);
 
 public sealed record Vm(int Vcenter, string Moref, string Name, string Key, string Guest, string Power, bool Excluded, string Why,
-    bool Covered, double? Last)
+    bool Covered, double? Last, bool? Late = null)
 {
-    public string Status => Excluded ? Why : !Covered ? "No job" : Last is null || Text.Age(Last) > TimeSpan.FromDays(2) ? "Overdue" : "Protected";
+    public string Status => Excluded ? Why : !Covered ? "No job" : (Late ?? (Last is null || Text.Age(Last) > TimeSpan.FromDays(2))) ? "Overdue" : "Protected";
     public string Newest => Text.Ago(Last);
 }
 

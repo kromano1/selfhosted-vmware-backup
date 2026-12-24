@@ -2,6 +2,15 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.3.0
+
+- RPO and RTO have their own page in the menu. Choose how much work may be lost and how soon a VM must be back, and new jobs start with a schedule, retention and protection to match.
+- The page shows for every VM whether it is within both goals, how it would come back quickest, and about how long that takes here.
+- Jobs that run too rarely for the RPO are pointed out, and can be changed together. Your existing jobs stay as they are until you do that.
+- A job can have goals of its own, for example for a database that needs a backup every hour.
+- Once you have chosen your goals, a VM counts as overdue by its RPO instead of after two days, and you get an alert when one falls behind and when all have caught up.
+- The job form explains what application-aware processing does.
+
 ## 1.2.0
 
 - Restore in place: puts a VM back and keeps its name, host, storage, network and identity. You see these before you confirm.

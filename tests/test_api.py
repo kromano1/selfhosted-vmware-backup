@@ -661,3 +661,20 @@ def test_activity_says_where_a_run_went(world):
         db.x("INSERT INTO runs(job,kind,title,status,started,user,stats) VALUES(?,'backup','n','success',?,'scheduler',?)",
              j, i, json.dumps(stats))  # fmt: skip
     assert [r["repo"] for r in a("GET", "/api/runs?limit=5000")] == ["Old NAS", "Main NAS"]
+
+
+def test_goals_set_what_jobs_start_with(world):
+    _, db, _, a, _ = world
+    a.enrol()
+    g = a("GET", "/api/goals")
+    assert not g["set"] and g["rpo_hours"] == 24
+    del g["set"]
+    a("PUT", "/api/goals", {**g, "rpo_hours": 0, "proof": a.proof(db)}, status=422)
+    a("PUT", "/api/goals", {**g, "rpo_hours": 4, "proof": {"password": "wrong"}}, status=403)
+    a("PUT", "/api/goals", {**g, "rpo_hours": 4, "rto_minutes": 15, "boot_test": True, "proof": a.proof(db)})
+    g = a("GET", "/api/goals")
+    assert g["set"] and g["rpo_hours"] == 4 and g["boot_test"]
+    assert a("GET", "/api/goals/status")["vms"] == []
+    assert a("POST", "/api/goals/apply", {"jobs": [1], "parts": ["schedule"]}) == {"changed": []}
+    assert any("RPO 4 hours, RTO 15 min" in x["detail"] for x in a("GET", "/api/audit")["entries"])
+    assert next(r for r in a("GET", "/api/checkup") if r["name"] == "RPO and RTO are chosen")["ok"]

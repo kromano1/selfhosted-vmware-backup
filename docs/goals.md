@@ -1,0 +1,30 @@
+# RPO and RTO
+
+Two questions decide what a good backup plan is:
+
+- **RPO, the recovery point objective: how much work may be lost?** After a failure you go back to the newest backup, so the RPO is how old that backup may be.
+- **RTO, the recovery time objective: how soon must a VM be back?**
+
+Choose both on the **RPO and RTO** page. Until you do, the defaults are a backup every night, and a VM counts as overdue after two days.
+
+## What they change
+
+| Goal | Sets for new jobs |
+|---|---|
+| RPO under a day | A run every that many hours, and enough restore points for at least a day |
+| RPO of a day or a week | One run at the start time you choose |
+| RTO of an hour or less | Boot tests, because you then count on starting VMs from their backups |
+| RTO of 5 minutes | A powered-off replica as well |
+
+You can adjust everything before you save. Jobs that already exist stay as they are. **Change these jobs** brings the ones that run too rarely in line, and never makes a job run less often.
+
+A job can have its own RPO and RTO. If a VM is in several jobs, the strictest goal counts, and the job that runs most often has to reach it.
+
+## How it is measured
+
+- **RPO:** the age of the newest backup. The next backup gets the time that the last one took, plus half an hour, before the VM counts as behind.
+- **RTO:** an estimate of the quickest way back, which is starting the replica or starting the VM from its backup. It uses the times and speeds measured on your own server where there are any, and adds two minutes for the operating system. Only a test shows the real time.
+
+You get an alert when a VM falls behind its RPO, and one when all have caught up. A VM that is new to a job first gets the time of one RPO for its first backup.
+
+A backup every hour reads only what changed, but each one makes a snapshot. Watch how long the runs take before you choose an hour for many busy VMs.

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import alerts, guestfs, instant, offsite, report, update, watch
+from . import alerts, goals, guestfs, instant, offsite, report, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -1376,6 +1376,7 @@ class Engine:
         self.agents.reap()
         offsite.tick(self, now)
         report.tick(self, now)
+        goals.tick(self, now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)

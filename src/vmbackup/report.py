@@ -66,7 +66,7 @@ def facts(engine, since: float) -> dict:
     db, now = engine.db, time.time()
     runs = db.q("SELECT title,kind,status,error,started FROM runs WHERE started>? "
                 "AND kind IN ('backup','verify','maintenance','offsite','boot test')", since)  # fmt: skip
-    out = {"runs": runs, "repos": [], "vcenter": "", "vms": []}
+    out = {"runs": runs, "repos": [], "vcenter": "", "vms": [], "late": "No backup within the RPO" if db.setting("goals") else ""}
     try:
         out["vms"] = [v for v in watch.coverage(engine) if not v["excluded"]]
     except Exception as e:  # noqa: BLE001 - reported below
@@ -79,6 +79,10 @@ def facts(engine, since: float) -> dict:
         except Exception as e:  # noqa: BLE001
             out["repos"].append({"name": r["name"], "error": str(e)[:200]})
     return out
+
+
+def is_late(v: dict, now: float) -> bool:
+    return v["late"] if "late" in v else not v["last"] or now - v["last"] > 2 * DAY
 
 
 def problems(f: dict, now: float) -> list[str]:
@@ -95,9 +99,9 @@ def problems(f: dict, now: float) -> list[str]:
             out.append(f"Repository {r['name']} will be full in about {r['days']} days")
         elif r["total"] and r["free"] < 0.05 * r["total"]:
             out.append(f"Repository {r['name']} has only {gb(r['free'])} free")
-    late = [v["name"] for v in f["vms"] if v["covered"] and (not v["last"] or now - v["last"] > 2 * DAY)]
+    late = [v["name"] for v in f["vms"] if v["covered"] and is_late(v, now)]
     if late:
-        out.append(f"No backup in the last two days: {', '.join(late[:20])}{' and more' if len(late) > 20 else ''}")
+        out.append(f"{f.get('late') or 'No backup in the last two days'}: {', '.join(late[:20])}{' and more' if len(late) > 20 else ''}")
     return out
 
 
@@ -105,10 +109,11 @@ def summary(engine, days: int) -> tuple[str, str]:
     now = time.time()
     f = facts(engine, now - days * DAY)
     bad, vms = problems(f, now), f["vms"]
-    good = sum(1 for v in vms if v["covered"] and v["last"] and now - v["last"] <= 2 * DAY)
+    good = sum(1 for v in vms if v["covered"] and not is_late(v, now))
     failed = [r for r in f["runs"] if r["status"] == "failed"]
     span = "24 hours" if days == 1 else f"{days} days"
-    lines = [f"{good} of {len(vms)} virtual machines have a backup from the last two days." if vms else "No virtual machines to report on."]
+    fresh = "a recent enough backup for your RPO" if f["late"] else "a backup from the last two days"
+    lines = [f"{good} of {len(vms)} virtual machines have {fresh}." if vms else "No virtual machines to report on."]
     if bad:
         lines += ["", "Needs attention:", *(f"- {b}" for b in bad)]
     lines += ["", f"In the last {span}: {len(f['runs'])} runs, {len(failed)} failed."]
