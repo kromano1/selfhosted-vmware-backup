@@ -178,7 +178,8 @@ class Target:
         return "".join(out)
 
     def explain(self, code: int, text: str) -> str:
-        last = text.splitlines()[-1] if text else f"rsync ended with code {code}"
+        lines = text.splitlines()
+        last = next((ln for ln in lines if ln.startswith("rsync: ")), lines[-1] if lines else f"rsync ended with code {code}")
         if "Host key verification failed" in text:
             return "The NAS's SSH key has changed. If you did not change it, someone may be intercepting the connection."
         if "Permission denied (" in text:
@@ -315,6 +316,8 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> list[int] | None:
             raise OffsiteError(f"The other NAS has {space[0] / 1e9:.0f} GB free, and {total / 1e9:.0f} GB is to be copied")
         run.bump(total=max(1, total))
         t.run(copy, f"{repo.path}/vmbackup-repo.json", f"{t.dest}/", None, run.check)
+        # All folders first, or the connections below get in each other's way while each makes the same ones.
+        t.run(["-r", "--exclude=.partial", "--include=*/", "--exclude=*", "--chmod=D700"], f"{repo.path}/", f"{t.dest}/", None, run.check)
         if engine.db.setting(deep):  # a check found damage, which size alone does not reveal
             run.now("Comparing every file, because the last check found damage")
             t.run([*copy, *speed, "-r", "--checksum", "--exclude=.*.tmp", "--exclude=.partial"], f"{repo.path}/packs/",
