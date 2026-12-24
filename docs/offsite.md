@@ -1,33 +1,66 @@
-# Automatic copy to an offsite NAS
+# Copy your backups to another NAS
 
-Each repository can keep an up-to-date copy on a second NAS. It starts by itself, either as soon as each backup job finishes or at a time you choose.
+Each repository can keep an up-to-date copy on a second NAS. It starts by itself, either as soon as each backup job finishes or at a time you choose. Set it up under **Repositories > Set up offsite copy**.
 
-![Setting up the offsite copy](images/offsite.png)
+![Choosing how to reach the other NAS](images/offsite.png)
 
-## What it does
+## Which way to choose
 
-- Sends only new files. The first copy is the big one; if you can, make it on the local network, then move the NAS.
-- Tries again by itself after a dropped connection, for up to an hour without any progress, and carries on where it stopped.
-- Copies data first and restore points last, so the offsite side is usable at every moment.
-- Keeps each backup there for 30 days, or as long as you choose. What is deleted here stays there until then, and can be restored from there.
-- Refuses to run if the offsite share is not mounted, instead of filling this server's disk.
-- Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase.
+| Over the internet | When | What you do |
+|---|---|---|
+| **Open a port on the router here** | You control this router | Open one UDP port here, and paste a text into the other NAS |
+| **Open a port on the router there** | You control the other router | Open one UDP port there, and paste a text into the other NAS |
+| **No open port, with Tailscale** | Neither router can open one: Starlink, 5G, a shared address | Paste a key from a free Tailscale account here, and a text into the other NAS |
 
-## Set it up over SSH
+| On your network, or through a VPN you have | When | What you do |
+|---|---|---|
+| **SSH** | The NAS has SSH and rsync | Make a user there and give it this server's key |
+| **An NFS or SMB share** | Any NAS | Enter the NAS and the share. This server connects it |
+| **A folder already on this server** | You mounted it yourself | Enter the folder |
 
-SSH suits a VPN or a slow link best, because a dropout cannot hang this server.
+You can change to another way later. If you give the same folder on the other NAS, the copy that is there goes on being used.
 
-1. **On the offsite NAS**, create a user such as `backup-store` and a folder it owns, such as `/mnt/tank/backup-store-offsite`. Turn on SSH. rsync must be installed; TrueNAS has it.
-2. **In the console**, open **Repositories > Set up offsite copy**. Copy the public key shown there into that user's authorised keys. On TrueNAS: **Credentials > Users > Edit > Authorized Keys**.
+## Over the internet
+
+You need no VPN of your own, no user on the other NAS, and no keys to copy by hand.
+
+1. Choose one of the three ways. Enter the folder on the other NAS and, for an open port, the address of the place where it is. **Find my address** fills in this place's. If an address changes now and then, use a dynamic DNS name.
+2. **Open the port** that the console shows. It is UDP 51820 unless you change it. Forward it to this server, or to the other NAS.
+3. **On the other NAS**, paste the text that the console made:
+   - **TrueNAS:** make a dataset for the copy. Open **Apps > Discover Apps**, choose **Install via YAML** in the menu beside **Custom App**, name it `offsite-backup`, paste and save.
+   - **Anything else with Docker:** save it as `compose.yaml` in a folder of its own and run `docker compose up -d`. Synology, Unraid and Portainer have a page to paste it into.
+4. The console says **Connected** as soon as the other NAS makes contact, and the first copy starts by itself. If nothing happens within a minute or two, it says what to check.
+
+### What the link is
+
+A WireGuard tunnel between this server and one small container on the other NAS. Inside it, the container offers one folder and nothing else.
+
+- **The open port answers nobody** who does not have the right key, so a scan does not find it.
+- **The other NAS cannot open anything here.** This server drops everything that comes through the link and is not an answer.
+- **The text holds keys.** Whoever has it can read and change that copy, so send it the way you would send a password. **Make new keys** locks the old text out.
+- The keys of this server's side are in `/etc/vmbackup/links`, which only root can read.
+- With an open port, no other company is involved.
+
+### With Tailscale
+
+Tailscale finds a way between two places that cannot open a port. The WireGuard link above runs inside it, so Tailscale never sees your files.
+
+1. Make an account at tailscale.com, open **Settings > Keys** and choose **Generate auth key**. Turn on **Reusable**, because two machines use it.
+2. Paste it in the form. The first time, this server installs Tailscale from Tailscale's own package source.
+3. **Turn off key expiry** for both machines on Tailscale's **Machines** page. Otherwise it signs them out after about half a year. The console warns you 60 days ahead.
+
+No other machine in your Tailscale network can connect to this server. If the server was in one already, its settings are left as they are.
+
+If you run your own Headscale, put its address, such as `https://headscale.example.net`, in `/etc/vmbackup/tailscale-server` first.
+
+## Over SSH
+
+1. **On the other NAS**, create a user such as `backup-store` and a folder it owns, such as `/mnt/tank/backup-store-offsite`. Turn on SSH. rsync must be installed; TrueNAS has it.
+2. **In the console**, copy the key shown in the form into that user's authorised keys. On TrueNAS: **Credentials > Users > Edit > Authorized Keys**.
 3. Enter the address, user and folder, then choose **Read the NAS's SSH key**. Compare the fingerprint with the NAS itself:
    ```bash
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
    ```
-4. Choose when to copy, set a speed limit if the link is shared, and save. The connection is tested before anything is stored.
-
-Allow TCP port 22 from the backup server to the offsite NAS, and nothing else.
-
-### Limit what the key can do
 
 To stop the key from doing anything except rsync into one folder, put this in front of it in `authorized_keys`, all on one line:
 
@@ -37,24 +70,37 @@ command="rrsync /mnt/tank/backup-store-offsite",restrict ssh-ed25519 AAAA...
 
 With `rrsync`, enter the folder in the console relative to that root, starting with `/`: for example `/mnt/repo` for `/mnt/tank/backup-store-offsite/mnt/repo`.
 
-### Over the internet
+Do not open SSH to the internet for this. The links above are safer and need less work.
 
-The copy is made for a slow link: only new data goes over it, already compressed and encrypted.
+## On a share
 
-- **Use a VPN between the sites** and enter the NAS's address inside it. Do not open SSH to the whole internet. If you have no VPN, forward a port on the far router that accepts only your own address, enter that port in the form, and turn off password sign-in for SSH on the NAS.
-- **Set a speed limit** a little under your upload speed, so that other traffic keeps working. 1 TB takes about a day at 100 Mbit/s, and about nine days at 10 Mbit/s.
-- **Make the first copy at home** if you can. Put the other NAS on the local network, let it finish, then move the NAS and change only its address in the form.
-- Compare the size of a normal night under **Activity** with what your link can carry in a day.
+Choose the NAS and the share, and this server connects it, the same way as for a repository. Use a share only on your own network or a good VPN: when a line drops, a share can hang, and the other ways do not.
 
-## Or use a mounted share
+## What it does
 
-Mount the share on the backup server under `/mnt`, choose **A share already mounted on this server**, and enter where it is mounted.
+- Sends only new files, already compressed and encrypted.
+- Sends four files at once, because one connection alone cannot fill a long line.
+- Tries again by itself after a dropped connection, for up to an hour without any progress, and carries on where it stopped.
+- Copies data first and restore points last, so the other side never lists a backup it cannot restore.
+- Refuses to run if a share is not connected, instead of filling this server's disk.
+- Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase.
 
-This suits a NAS on the same network. Over the internet use SSH, because a mounted share can hang when the link drops.
+### How fast it is
 
-## How long backups are kept there
+Measured on a simulated line of 200 Mbit/s with a round trip of 80 milliseconds, where 1 in 5000 packets got lost: 21 MB per second, which is nearly all of the line. A plain rsync over one connection managed 2 MB per second there. On a clean line with the same delay, SSH went from 23 to 72 MB per second.
 
-The general default is on the **RPO and RTO** page, and a repository can have its own number of days.
+The first copy is the big one. 1 TB takes about a day at 100 Mbit/s, and about nine days at 10 Mbit/s. If you can, make it on your own network first: choose **SSH** or a share, let it finish, move the NAS, then choose **Reach the other NAS another way**.
+
+## Settings
+
+Tick **Change when it copies, how fast, or how long backups are kept there** for these:
+
+- **Copy only between certain hours.** What is not finished goes on the next night. A copy that you start yourself runs at once.
+- **Speed limit.** A little under your upload speed keeps other traffic going.
+- **Compare the whole copy** every 30 days. This reads every file on both sides, sends only checksums over the line, and replaces what is damaged.
+- **How long backups are kept there.** The general default is on the **RPO and RTO** page.
+
+### How long backups are kept there
 
 - The days count from the day of the backup. With 14 days here and 90 there, the other NAS holds about three months of history.
 - Whatever is still kept here stays there too, however old it is.
@@ -64,21 +110,22 @@ The general default is on the **RPO and RTO** page, and a repository can have it
 
 An offsite copy that was set up before version 1.4 keeps its old number of days for deleted files until you save its settings again.
 
-## Protect the offsite side from this server
+## Get backups back
 
-The backup server can write to the offsite NAS, so an attacker who takes over the backup server could damage both. Close that gap with **periodic ZFS snapshots on the offsite NAS**, which the `backup-store` user cannot delete. A daily snapshot kept for 30 days is enough for most people.
+- **A backup that expired or was deleted here:** choose **Offsite copy > Bring backups back**. It lists what is only on the other NAS any more, and fetches only the data that is missing here. The backup then stays until you let it expire.
+- **This NAS is gone:** the copy is an ordinary repository, in a folder named after the repository's ID. Connect the other NAS and add it under **Repositories** as an existing one, or read it with no server at all:
+  ```bash
+  vmbackup recover /mnt/offsite/0123456789abcdef
+  ```
+- **This server is gone:** see [disaster recovery](disaster-recovery.md). Links to other NASes have to be set up again, because their keys were only on the old server.
 
-## Check it
+Versions before 1.4 moved deleted files into a `.deleted` folder. To bring something back from `.deleted/2027-01-15`, copy the `packs` and `points` folders inside it back over the ones beside `.deleted`.
 
-- **Check offsite copy** reads every file on both sides and compares them. Anything damaged is replaced by the next copy. Run it once a quarter.
-- A failed copy sends the same notice as a failed backup.
+## Protect the other side from this server
 
-## Use it
+This server can write to the other NAS, so an attacker who takes over this server could damage both copies. Close that gap with **periodic ZFS snapshots on the other NAS**, which this server cannot delete. A daily snapshot kept for 30 days is enough for most people.
 
-The copy is an ordinary repository, in a folder named after the repository's ID. Mount or copy it anywhere, then either add it under **Repositories** as an existing one, or read it with no server at all:
+## How you notice a problem
 
-```bash
-vmbackup recover /mnt/offsite/0123456789abcdef
-```
-
-Versions before 1.4 moved deleted files into a `.deleted` folder instead. To bring something back from `.deleted/2027-01-15`, copy the `packs` and `points` folders inside it back over the ones beside `.deleted`.
+- A copy that fails, or a check that finds damage, sends the same alert as a failed backup.
+- The daily or weekly summary shows how old each copy is and how much room there is on the other NAS. A copy that is three days behind or an almost full NAS is listed as a problem.

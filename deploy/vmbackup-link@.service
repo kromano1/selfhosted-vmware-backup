@@ -1,0 +1,25 @@
+[Unit]
+Description=Make a private link for Selfhosted VMware Backup
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/vmbackup/link.py socket
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=6min
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ConfigurationDirectory=vmbackup/links
+ConfigurationDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import time
 from datetime import datetime
@@ -66,7 +67,8 @@ def facts(engine, since: float) -> dict:
     db, now = engine.db, time.time()
     runs = db.q("SELECT title,kind,status,error,started FROM runs WHERE started>? "
                 "AND kind IN ('backup','verify','maintenance','offsite','boot test')", since)  # fmt: skip
-    out = {"runs": runs, "repos": [], "vcenter": "", "vms": [], "late": "No backup within the RPO" if db.setting("goals") else ""}
+    out = {"runs": runs, "remote": remote(engine, now), "repos": [], "vcenter": "", "vms": [],
+           "late": "No backup within the RPO" if db.setting("goals") else ""}
     try:
         out["vms"] = [v for v in watch.coverage(engine) if not v["excluded"]]
     except Exception as e:  # noqa: BLE001 - reported below
@@ -78,6 +80,22 @@ def facts(engine, since: float) -> dict:
                                  "days": days_left(db.setting(f"space:{r['id']}", []), now)})  # fmt: skip
         except Exception as e:  # noqa: BLE001
             out["repos"].append({"name": r["name"], "error": str(e)[:200]})
+    return out
+
+
+def remote(engine, now: float) -> list[dict]:
+    """The copies on other NASes: how old each is, and whether restore points have waited for too long to get there."""
+    out = []
+    for r in engine.db.q("SELECT id,name FROM repos ORDER BY name"):
+        cfg, st = engine.db.setting(f"offsite:{r['id']}") or {}, engine.db.setting(f"offsite_state:{r['id']}") or {}
+        if not cfg.get("enabled"):
+            continue
+        done, space = st.get("done"), st.get("space")
+        with contextlib.suppress(Exception):  # the repository being away is reported by itself
+            waiting = [p["created"] for p in engine.points(r["id"]) if p["created"] > (st.get("asof") or done or 0)]
+            late = bool(waiting) and now - min(waiting) > 3 * DAY
+            busy = st.get("run") in engine.active
+            out.append({"name": r["name"], "done": done, "late": late and not busy, "busy": busy, "space": space})
     return out
 
 
@@ -99,6 +117,12 @@ def problems(f: dict, now: float) -> list[str]:
             out.append(f"Repository {r['name']} will be full in about {r['days']} days")
         elif r["total"] and r["free"] < 0.05 * r["total"]:
             out.append(f"Repository {r['name']} has only {gb(r['free'])} free")
+    for r in f["remote"]:
+        if r["late"]:
+            age = f"is {round((now - r['done']) / DAY)} days old" if r["done"] else "was never finished"
+            out.append(f"The offsite copy of {r['name']} {age}")
+        if r["space"] and r["space"][0] < 0.05 * r["space"][1]:
+            out.append(f"The other NAS with the copy of {r['name']} has only {gb(r['space'][0])} free")
     late = [v["name"] for v in f["vms"] if v["covered"] and is_late(v, now)]
     if late:
         out.append(f"{f.get('late') or 'No backup in the last two days'}: {', '.join(late[:20])}{' and more' if len(late) > 20 else ''}")
@@ -124,6 +148,13 @@ def summary(engine, days: int) -> tuple[str, str]:
     for r in f["repos"]:
         when = f", full in about {r['days']} days at this pace" if r.get("days") is not None else ""
         lines.append(f"- {r['name']}: " + (r["error"] if "error" in r else f"{gb(r['free'])} of {gb(r['total'])} free{when}"))
+    if f["remote"]:
+        lines += ["", "Offsite copies:"]
+        for r in f["remote"]:
+            state = f"finished {datetime.fromtimestamp(r['done']):%a %d %b %H:%M}" if r["done"] else "not finished yet"
+            state = "copying now" if r["busy"] else state
+            room = f", {gb(r['space'][0])} of {gb(r['space'][1])} free there" if r["space"] else ""
+            lines.append(f"- {r['name']}: {state}{room}")
     if new := update.available():
         lines += ["", f"Version {new} is ready to install under Settings, Updates."]
     title = "Backups need attention" if bad or failed else FINE

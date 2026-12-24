@@ -96,6 +96,7 @@ The Windows app and guest agents pin the certificate, so they must be told about
 | From | To | Port | For |
 |---|---|---|---|
 | Your management network | This server | 8443/tcp | Console, Windows app |
+| The internet, only for an [offsite link](offsite.md) with the port here | This server | 51820/udp | The other NAS |
 | Machines with the agent | This server | 8443/tcp | Agent backups |
 | This server | vCenter | 443/tcp | Everything |
 | This server | ESXi hosts | 443/tcp | Files and scripts in guests |

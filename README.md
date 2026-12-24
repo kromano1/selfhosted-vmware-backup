@@ -41,7 +41,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 **Protect the backups**
 - AES-256-GCM encryption before anything is written, with deduplication and compression
 - Restore points that cannot be deleted until a date you set
-- An automatic [offsite copy to another NAS](docs/offsite.md), over SSH or to a mounted share, plus an optional second repository on site
+- An automatic [copy to another NAS](docs/offsite.md): over the internet without a VPN of your own, over SSH, or on a share. Plus an optional second repository on site
 - Boot tests, block-by-block verification, and warnings when a VM changes in a way that looks like ransomware
 - Standby replicas, ready to power on
 
@@ -77,7 +77,7 @@ flowchart LR
   AG[Guest agent] -- HTTPS --> WEB
   WIN[Windows app] -- HTTPS --> WEB
   ENG -- encrypted --> NAS[(NAS on site)]
-  NAS -- rsync over SSH --> OFF[(NAS offsite)]
+  NAS -- WireGuard or SSH --> OFF[(NAS offsite)]
   ENG -. runs VMs from backup .-> ESX
 ```
 

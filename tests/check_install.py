@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import check_link
 import check_shares
 
 SRC = Path(sys.argv[1])
@@ -129,6 +130,9 @@ assert subprocess.run(["runuser", "-u", "nobody", "--", "python3", "-c", knock],
 
 print("== repositories on a NAS, from the console alone", flush=True)
 check_shares.main(call, lambda: {"password": PW, "code": code()})
+
+print("== copies to a NAS at another place", flush=True)
+check_link.main(call, lambda: {"password": PW, "code": code()})
 
 print("== nothing is offered before a key is trusted", flush=True)
 release("900.0.1")

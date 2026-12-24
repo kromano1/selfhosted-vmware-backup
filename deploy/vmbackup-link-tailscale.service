@@ -1,0 +1,9 @@
+[Unit]
+Description=Install Tailscale for Selfhosted VMware Backup, when an administrator chooses it in the console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/vmbackup/link.py tailscale
+TimeoutStartSec=5min

@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the private links of Selfhosted VMware Backup up
+
+[Timer]
+OnBootSec=5s
+OnActiveSec=5s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

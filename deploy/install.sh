@@ -88,7 +88,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -yq --no-install-recommends open-vm-tools python3-venv python3-guestfs libguestfs-tools \
   qemu-system-x86 qemu-utils linux-image-virtual ntfs-3g xfsprogs btrfs-progs nfs-common \
-  rsync openssh-client git cifs-utils smbclient
+  rsync openssh-client git cifs-utils smbclient wireguard-tools nftables
 
 say "Keeping this server from touching attached disks"
 # Without these, Linux may start LVM, RAID or multipath on another VM's disk the moment it appears.
@@ -109,6 +109,12 @@ if [[ -f /etc/mdadm/mdadm.conf ]] && ! grep -q '^md' /proc/mdstat 2>/dev/null; t
   grep -q '^AUTO -all' /etc/mdadm/mdadm.conf || echo 'AUTO -all' >>/etc/mdadm/mdadm.conf
 fi
 
+say "Preparing for long lines"
+# Lets the offsite copy use BBR, which keeps its speed when a packet is lost. Nothing else on this server changes.
+echo tcp_bbr >/etc/modules-load.d/vmbackup.conf
+echo 'net.ipv4.tcp_allowed_congestion_control = reno cubic bbr' >/etc/sysctl.d/60-vmbackup.conf
+{ modprobe tcp_bbr && sysctl -q -p /etc/sysctl.d/60-vmbackup.conf; } || echo "Note: this Linux has no BBR. Offsite copies work without it."
+
 say "Installing the new version beside the old one"
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
 [[ "$version" =~ ^[0-9.]+$ ]] || die "pyproject.toml has no version"
@@ -125,8 +131,8 @@ cp -R src pyproject.toml README.md LICENSE "$new/build/"
 "$new/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
 "$new/venv/bin/pip" install -q --no-deps "$new/build"
 rm -rf "$new/build"
-install -m 644 deploy/vmbackup.service deploy/vmbackup-update* deploy/vmbackup-storage* "$new/units/"
-install -m 755 deploy/updater.py deploy/storage.py "$new/"
+install -m 644 deploy/vmbackup.service deploy/vmbackup-update* deploy/vmbackup-storage* deploy/vmbackup-link* "$new/units/"
+install -m 755 deploy/updater.py deploy/storage.py deploy/link.py "$new/"
 echo "$version" >"$new/VERSION"
 
 # Rebuilt only when the packages it is made from have changed.
@@ -193,13 +199,13 @@ fi
 ln -sfn current/venv $root/venv
 install -m 644 /sys/class/dmi/id/product_uuid /etc/vmbackup/proxy-uuid
 activate "$new"
-systemctl enable -q vmbackup vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.socket vmbackup-storage.timer
+systemctl enable -q vmbackup vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.{socket,timer} vmbackup-link.{socket,timer}
 # This returns only once the console answers, or fails.
 systemctl start vmbackup
 sleep 5
 systemctl is-active -q vmbackup
 trap - ERR
-systemctl start vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.socket vmbackup-storage.timer
+systemctl start vmbackup-update.socket vmbackup-update-check.timer vmbackup-storage.{socket,timer} vmbackup-link.{socket,timer}
 for old in "$root"/releases/*; do
   [[ "$old" == "$new" || "$old" == "$previous" ]] || rm -rf "$old"
 done

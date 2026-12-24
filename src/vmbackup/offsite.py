@@ -1,8 +1,11 @@
 """Keep an automatic copy of a repository on another NAS.
 
-The copy is made with rsync, either over SSH or to a mounted share. Files are already encrypted, so
+The copy is made with rsync: over a private link to another place, over SSH, or to a mounted share. Files are already encrypted, so
 the far side never needs the passphrase. The result is an ordinary repository that any server, or
 the ``vmbackup recover`` command, can open.
+
+Data files are sent by several connections at once, because one alone cannot fill a long line. Each carries a small
+batch at a time, so that a copy can stop at the end of its hours and go on the next day.
 
 Order matters. New data goes first and restore points last, so an interrupted copy never lists a
 restore point it cannot restore. What disappears here stays there for the number of days that backups
@@ -14,20 +17,26 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
-from datetime import date, timedelta
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import goals
+from . import goals, link
 from .policy import next_run
+from .repository import RepositoryError
 
 MARKER = ".vmbackup-offsite"
 GONE = ".deleted"
-LISTED = re.compile(r"^-\S+\s+[\d,.]+ (\d{4}/\d\d/\d\d) \d\d:\d\d:\d\d (.+)$")
+LISTED = re.compile(r"^-\S+\s+([\d,.]+) (\d{4}/\d\d/\d\d) \d\d:\d\d:\d\d (.+)$")
 PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,300}$")
 HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$", re.I)
@@ -42,6 +51,12 @@ class LinkDown(OffsiteError):
     """The connection failed, as it now and then does over the internet. Worth trying again."""
 
 
+class Paused(Exception):
+    """The hours in which this copy may run are over. It is no failure: the rest follows when they start again."""
+
+
+STREAMS = 4
+PACE = 60  # seconds of work in one batch, so that a pause or a new speed limit need not wait long
 # Minutes to wait before each new try. It starts over whenever some data got through.
 WAITS = (1, 2, 5, 10, 15, 30)
 
@@ -84,6 +99,8 @@ def scan_host_key(host: str, port: int) -> dict:
 
 
 def check_config(cfg: dict) -> None:
+    if cfg["kind"] == "share":
+        return  # the storage service checked it
     if not PATH.match(cfg["path"]) or ".." in cfg["path"].split("/") or cfg["path"].count("/") < 2:
         raise OffsiteError("Enter a full folder path, such as /mnt/tank/backup-store-offsite")
     if cfg["kind"] == "ssh":
@@ -101,17 +118,30 @@ class Target:
         self.cfg = cfg
         # No --protect-args: rrsync refuses it, and PATH already limits what a path can contain.
         self.base = [_tool("rsync"), "--timeout=120"]
+        self.env = None
         root = cfg["path"].rstrip("/")
+        if cfg["kind"] == "link":
+            try:
+                r = link.ask("show", name=link.name(cfg["repo"]))["receiver"]
+            except link.LinkError as e:
+                raise OffsiteError(str(e)) from None
+            self.base.append("--contimeout=20")
+            self.env = {**os.environ, "RSYNC_PASSWORD": r["password"]}
+            root = f"rsync://backup@{r['theirs']}/store"
         if cfg["kind"] == "ssh":
             d = _dir(engine)
             public_key(engine)
             known = d / f"known_hosts-{repo_id}"
             name = cfg["host"] if cfg["port"] == 22 else f"[{cfg['host']}]:{cfg['port']}"
             known.write_text(f"{name} {cfg['host_key']}\n")
+            conf = d / f"config-{repo_id}"
+            conf.write_text(f'ProxyCommand "{sys.executable}" -I "{Path(__file__).with_name("dial.py")}" %h %p\nProxyUseFdpass yes\n')
+            # AES-GCM is the quickest cipher on any CPU of the last decade.
             ssh = [_tool("ssh"), "-p", str(cfg["port"]), "-i", str(d / "id_ed25519"), "-o", "BatchMode=yes",
                    "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
                    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
-                   "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-F", "/dev/null"]  # fmt: skip
+                   "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+                   "-o", "Ciphers=^aes128-gcm@openssh.com,aes256-gcm@openssh.com", "-F", str(conf)]  # fmt: skip
             if any(" " in a for a in ssh if a.startswith("/")):
                 raise OffsiteError("The server's state folder cannot contain spaces")
             self.base += ["-e", " ".join(ssh)]
@@ -119,17 +149,19 @@ class Target:
         self.root = root
         self.dest = f"{root}/{repo_id}"
 
-    def run(self, args: list[str], src: str, dst: str | None, tick=None, check=None) -> str:
+    def run(self, args: list[str], src: str, dst: str | None, tick=None, check=None, given: str = "") -> str:
         cmd = [*self.base, *args, src] + ([dst] if dst else [])
-        with tempfile.TemporaryFile("w+") as err:
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1)
+        with tempfile.TemporaryFile("w+") as err, tempfile.TemporaryFile("w+") as names:
+            names.write(given)
+            names.seek(0)
+            p = subprocess.Popen(cmd, stdin=names, stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1, env=self.env)
             out: list[str] = []
             try:
                 for ln in p.stdout:
                     m = PROGRESS.match(ln) if tick else None
                     if m:
                         tick(int(m[1].replace(",", "")))
-                    elif len(out) < 200000:
+                    elif len(out) < 2_000_000:
                         out.append(ln)
                     if check:
                         check()
@@ -151,6 +183,8 @@ class Target:
             return "The NAS's SSH key has changed. If you did not change it, someone may be intercepting the connection."
         if "Permission denied (" in text:
             return "The NAS refused this server's SSH key. Add the public key to that user on the NAS."
+        if "@ERROR" in text or code == 5:
+            return f"The other NAS refused the connection. Paste its text again. ({last[:200]})"
         if code in (10, 12, 30, 35, 255):
             return f"The connection to the NAS failed or dropped. The next run carries on from here. ({last[:200]})"
         if "No space left" in text:
@@ -160,7 +194,7 @@ class Target:
 
 def prepare(engine, repo, cfg: dict) -> None:
     """Prove that the destination works, and leave a marker there."""
-    if cfg["kind"] == "folder":
+    if cfg["kind"] in ("folder", "share"):
         p = Path(cfg["path"])
         if not p.is_dir():
             raise OffsiteError(f"{p} does not exist on this server. Mount the offsite share first.")
@@ -175,7 +209,86 @@ def prepare(engine, repo, cfg: dict) -> None:
         t.run(["-r"], f"{d}/", f"{t.root}/")
 
 
-def mirror(engine, run, repo, cfg: dict) -> None:
+class Count:
+    """Adds up what several connections report, each of which counts its own bytes from nothing."""
+
+    def __init__(self, run):
+        self.run, self.total, self.lock = run, 0, threading.Lock()
+
+    def stream(self):
+        seen = [0]
+
+        def tick(n: int) -> None:
+            new = max(0, n - seen[0])
+            seen[0] += new
+            with self.lock:
+                self.total += new
+            self.run.bump(done=new)
+
+        return tick
+
+
+def _here(folder: Path) -> dict[str, os.stat_result]:
+    return {str(f.relative_to(folder)): f.stat() for f in folder.rglob("*")
+            if f.is_file() and not (f.name[0] == "." and f.name.endswith(".tmp"))}  # fmt: skip
+
+
+def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None) -> None:
+    """Send files over several connections at once, in batches that take about a minute."""
+    left, lock, stop = deque(sizes.items()), threading.Lock(), threading.Event()
+
+    def batch(rate: float) -> list[str]:
+        room, out = max(rate * PACE, 4 * 64e6), []
+        with lock:
+            while left and (not out or (room >= left[0][1] and len(out) < 512)):
+                name, size = left.popleft()
+                room -= size
+                out.append(name)
+        return out
+
+    def check() -> None:
+        run.check()
+        if stop.is_set():
+            raise LinkDown("Another connection failed")
+
+    def work() -> None:
+        rate = 0.0
+        try:
+            while not stop.is_set() and (names := batch(rate)):
+                if hours and not hours():
+                    raise Paused
+                t0 = time.monotonic()
+                send("\n".join(names), sent.stream(), check)
+                rate = sum(sizes[n] for n in names) / max(0.1, time.monotonic() - t0)
+        except BaseException:
+            stop.set()  # the others stop as well, and what failed first is what gets reported
+            raise
+
+    with ThreadPoolExecutor(STREAMS, thread_name_prefix="stream") as pool:
+        jobs = [pool.submit(work) for _ in range(min(STREAMS, len(sizes)))]
+    failed = [e for j in jobs if (e := j.exception())]
+    if failed:
+        raise next((e for e in failed if str(e) != "Another connection failed"), failed[0])
+
+
+def _space(t: Target, cfg: dict) -> list[int] | None:
+    """Free and total bytes on the other side, where there is a way to ask."""
+    try:
+        if cfg["kind"] in ("folder", "share"):
+            u = shutil.disk_usage(cfg["path"])
+            return [u.free, u.total]
+        if cfg["kind"] == "link":
+            with tempfile.TemporaryDirectory() as d:
+                t.run([], t.root.removesuffix("store") + "about/space", f"{d}/space")
+                total, free = (int(x) * 1024 for x in (Path(d) / "space").read_text().split()[:2])
+                return [free, total]
+    except (OSError, ValueError, OffsiteError):
+        pass
+    return None
+
+
+def mirror(engine, run, repo, cfg: dict, hours=None) -> list[int] | None:
+    """Bring the other side up to date. Returns the free and total space there, if it is known."""
     t = Target(engine, repo.id, cfg)
     # A missing marker means the share is not mounted. Copying anyway would fill the local disk.
     try:
@@ -186,39 +299,45 @@ def mirror(engine, run, repo, cfg: dict) -> None:
         raise OffsiteError(f"The offsite folder is not ready: {e}") from e
     if not (repo.path / "vmbackup-repo.json").exists():
         raise OffsiteError("The repository itself is not available")
-    copy = ["-rt", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--no-inc-recursive",
-            "--exclude=.*.tmp", "--exclude=.partial", "--chmod=D700,F600"]  # fmt: skip
+    speed = [f"--bwlimit={max(1, int(cfg['mbit']) * 1000 // 8 // STREAMS)}K"] if cfg.get("mbit") else []
+    copy = ["-t", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--chmod=D700,F600"]
     deep = f"offsite_repair:{repo.id}"
-    if engine.db.setting(deep):
-        copy.append("--checksum")  # a check found damage, which size and date alone would not reveal
-    if cfg.get("mbit"):
-        copy.append(f"--bwlimit={int(cfg['mbit']) * 1000 // 8}K")
-    sent = 0
+    space = _space(t, cfg)
+    began, sent = time.monotonic(), Count(run)
     with repo.lock.shared():  # clean-up here cannot remove packs while they are being copied
         run.now("Comparing both sides to see what is new")
-        used = _news(t, copy, repo) if "--checksum" not in copy else repo.usage()["used"]
-        run.bump(total=used)
-        for part in ("vmbackup-repo.json", "packs/", "settings/", "points/"):
-            src = repo.path / part
-            if not src.exists():
-                continue
-            seen = [0]
-
-            def tick(n: int, seen=seen) -> None:
-                run.bump(done=max(0, n - seen[0]))
-                seen[0] = max(seen[0], n)
-
-            run.now({"packs/": "Copying backup data", "settings/": "Copying the server's settings",
-                     "points/": "Copying the list of restore points"}.get(part, "Copying"))  # fmt: skip
-            t.run(copy, f"{src}{'/' if part.endswith('/') else ''}", f"{t.dest}/{part}", tick, run.check)
-            sent += seen[0]
+        # Read before the data files are: a backup that finishes meanwhile then waits for the next copy, with all its data.
+        lists = {part: _here(repo.path / part) for part in ("points", "settings")}
+        packs, there = _here(repo.path / "packs"), _listing(t, ("packs",), run)["packs"]
+        new = [n for n, f in packs.items() if n not in there or there[n][1] != f.st_size]
+        total = sum(packs[n].st_size for n in new)
+        if space and total > space[0]:
+            raise OffsiteError(f"The other NAS has {space[0] / 1e9:.0f} GB free, and {total / 1e9:.0f} GB is to be copied")
+        run.bump(total=max(1, total))
+        t.run(copy, f"{repo.path}/vmbackup-repo.json", f"{t.dest}/", None, run.check)
+        if engine.db.setting(deep):  # a check found damage, which size alone does not reveal
+            run.now("Comparing every file, because the last check found damage")
+            t.run([*copy, *speed, "-r", "--checksum", "--exclude=.*.tmp", "--exclude=.partial"], f"{repo.path}/packs/",
+                  f"{t.dest}/packs/", sent.stream(), run.check)  # fmt: skip
+        else:
+            run.now("Copying backup data")
+            sizes = {n: packs[n].st_size for n in sorted(new, key=lambda n: packs[n].st_mtime)}
+            _streams(run, sizes, sent, lambda names, tick, check: t.run(
+                [*copy, *speed, "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names), hours)  # fmt: skip
+        for part, words in (("settings", "the server's settings"), ("points", "the list of restore points")):
+            if lists[part]:
+                run.now(f"Copying {words}")
+                t.run([*copy, "--files-from=-"], f"{repo.path}/{part}/", f"{t.dest}/{part}/", None, run.check, "\n".join(lists[part]))
         engine.db.set_setting(deep, False)
         run.now("Removing what has been kept there long enough")
         keep, hold = goals.remote_days(engine.db, cfg)
         extra, removed = _expire(engine, t, repo, keep, hold, run)
     purged = _purge(t, int(cfg.get("keep_deleted_days", 30)), run)  # set aside by version 1.3 and older
-    run.log(f"Offsite copy finished: {sent / 1e6:.1f} MB sent, {removed + purged} expired files removed there, "
+    took = max(0.1, time.monotonic() - began)
+    fast = f" at {sent.total / 1e6 / took:.0f} MB/s" if sent.total > 50e6 else ""
+    run.log(f"Offsite copy finished: {sent.total / 1e6:.1f} MB sent{fast}, {removed + purged} expired files removed there, "
             f"{extra} kept there that are gone here")  # fmt: skip
+    return _space(t, cfg)
 
 
 def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, int]:
@@ -235,9 +354,9 @@ def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, in
         run.log("There are no backups here any more, so nothing was removed from the offsite copy")
         return sum(map(len, listed.values())), 0
     for part, there in listed.items():
-        here = {str(f.relative_to(repo.path / part)) for f in (repo.path / part).rglob("*") if f.is_file()}
+        here = _here(repo.path / part)
         due = []
-        for name, made in there.items():
+        for name, (made, _) in there.items():
             if name in here:
                 continue
             gone = date.fromisoformat(before.get(f"{part}/{name}", today.isoformat()))
@@ -246,23 +365,23 @@ def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, in
                 due.append(name)
             else:
                 after[f"{part}/{name}"] = gone.isoformat()
-        stay += len(there.keys() - here) - len(due)
+        stay += len(there.keys() - here.keys()) - len(due)
         if due:
             done += _delete(t, repo.path / part, part, due, run)
     engine.db.set_setting(key, after)
     return stay, done
 
 
-def _listing(t: Target, parts: tuple[str, ...], run) -> dict[str, dict[str, date]]:
-    """The files there, by part, with their dates. Asked for in one go: a part that was never copied is then no error."""
+def _listing(t: Target, parts: tuple[str, ...], run) -> dict[str, dict[str, tuple[date, int]]]:
+    """The files there, by part, with their dates and sizes. Asked for in one go: a part that was never copied is then no error."""
     only = [f"--include=/{p}/***" for p in parts]
     text = t.run(["-r", "--list-only", "--exclude=.partial", "--exclude=.*.tmp", *only, "--exclude=*"], f"{t.dest}/", None,
-                 check=run.check)  # fmt: skip
-    out: dict[str, dict[str, date]] = {p: {} for p in parts}
+                 check=run and run.check)  # fmt: skip
+    out: dict[str, dict[str, tuple[date, int]]] = {p: {} for p in parts}
     for ln in text.splitlines():
-        if (m := LISTED.match(ln)) and "/" in m[2]:
-            part, name = m[2].split("/", 1)
-            out[part][name] = date.fromisoformat(m[1].replace("/", "-"))
+        if (m := LISTED.match(ln)) and "/" in m[3]:
+            part, name = m[3].split("/", 1)
+            out[part][name] = (date.fromisoformat(m[2].replace("/", "-")), int(re.sub(r"\D", "", m[1])))
     return out
 
 
@@ -278,17 +397,6 @@ def _delete(t: Target, here: Path, part: str, names: list[str], run) -> int:
         out = t.run(["-r", "--delete", "--existing", "--ignore-existing", "--itemize-changes", f"--filter=merge {f.name}"],
                     f"{here}/", f"{t.dest}/{part}/", check=run.check)  # fmt: skip
     return sum(ln.startswith("*deleting") and not ln.rstrip().endswith("/") for ln in out.splitlines())
-
-
-def _news(t: Target, copy: list[str], repo) -> int:
-    """How much is not on the other side yet. Without this the bar would count what is already there."""
-    ask = [a for a in copy if not a.startswith("--info")] + ["--dry-run", "--stats"]
-    try:
-        out = t.run([*ask, "--exclude=lock"], f"{repo.path}/", f"{t.dest}/")
-        m = re.search(r"Total transferred file size: ([\d,.]+)", out)
-        return max(1, int(re.sub(r"\D", "", m[1])))
-    except (OffsiteError, TypeError):
-        return repo.usage()["used"]
 
 
 def _purge(t: Target, days: int, run) -> int:
@@ -328,27 +436,129 @@ def compare(engine, run, repo, cfg: dict) -> None:
 # ---------------------------------------------------------------------- when to run
 
 
-def start(engine, rid: int, user: str, deep: bool = False) -> int:
+def start(engine, rid: int, user: str, what: str = "copy", points: list[dict] | None = None) -> int:
     cfg = engine.db.setting(f"offsite:{rid}")
     if not cfg or not cfg.get("enabled"):
         raise OffsiteError("The offsite copy is turned off")
+    if cfg["kind"] == "link" and not cfg.get("linked"):
+        raise OffsiteError("The other NAS has not made contact yet. Finish its setup first.")
     key = f"offsite_state:{rid}"
-    state = engine.db.setting(key) or {}
-    if state.get("run") in engine.active:
+    if running(engine, rid):
         raise OffsiteError("The offsite copy is already running")
     repo = engine.repo(rid)
     name = engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
+    # Somebody who starts it by hand wants it now, whatever the hours are.
+    hours = (lambda: allowed(cfg, time.time())) if user == "scheduler" and cfg.get("from") else None
+
+    def note(**kw) -> None:
+        engine.db.set_setting(key, {**(engine.db.setting(key) or {}), **kw})
 
     def work(run) -> None:
-        if deep:
+        if what == "bring":
+            _persist(run, lambda: bring(engine, run, rid, repo, cfg, points or []))
+            return
+        if what == "check":
+            note(checked=time.time())
             _persist(run, lambda: compare(engine, run, repo, cfg))
             return
-        _persist(run, lambda: mirror(engine, run, repo, cfg))
-        engine.db.set_setting(key, {**(engine.db.setting(key) or {}), "done": time.time()})
+        asof = time.time()  # what is backed up from now on waits for the next copy
+        try:
+            space = _persist(run, lambda: mirror(engine, run, repo, cfg, hours))
+        except Paused:
+            at = opens(cfg, time.time())
+            engine.db.set_setting(f"offsite_next:{rid}", at)
+            run.log(f"The hours for copying are over. The rest follows {datetime.fromtimestamp(at):%A at %H:%M}.")
+            return
+        note(done=time.time(), asof=asof, space=space)
 
-    r = engine.start("offsite", f"{'Check' if deep else 'Copy'} {name} offsite", user, work)
-    engine.db.set_setting(key, {**state, "run": r})
+    title = {"copy": f"Copy {name} offsite", "check": f"Check {name} offsite", "bring": f"Bring back backups to {name}"}[what]
+    r = engine.start("offsite", title, user, work)
+    note(run=r)
     return r
+
+
+def _minutes(clock: str) -> int:
+    return int(clock[:2]) * 60 + int(clock[3:])
+
+
+def allowed(cfg: dict, now: float) -> bool:
+    """Whether a copy may run at this time of day. The hours may go past midnight."""
+    if not cfg.get("from") or cfg["from"] == cfg["until"]:
+        return True
+    t, a, b = datetime.fromtimestamp(now), _minutes(cfg["from"]), _minutes(cfg["until"])
+    m = t.hour * 60 + t.minute
+    return a <= m < b if a < b else m >= a or m < b
+
+
+def opens(cfg: dict, now: float) -> float:
+    """When the hours for copying start again."""
+    return next_run({"type": "daily", "time": cfg["from"], "days": []}, now) or now
+
+
+def lost(engine, rid: int) -> list[dict]:
+    """The restore points that are only on the other side any more, read from there."""
+    cfg = engine.db.setting(f"offsite:{rid}") or {}
+    if not cfg.get("enabled") or (cfg["kind"] == "link" and not cfg.get("linked")):
+        raise OffsiteError("There is no offsite copy to look in")
+    repo = engine.repo(rid)
+    t = Target(engine, repo.id, cfg)
+    here = _here(repo.path / "points")
+    names = [n for n in _listing(t, ("points",), None)["points"] if n not in here]
+    out = []
+    with tempfile.TemporaryDirectory(dir=_dir(engine)) as d:
+        if names:
+            t.run(["-t", "--files-from=-"], f"{t.dest}/points/", f"{d}/", given="\n".join(names))
+        for f in Path(d).glob("*/*.vmbp"):
+            try:
+                p = repo.read_point(f.read_bytes(), f.parent.name, f.stem)
+            except (RepositoryError, ValueError):
+                continue
+            size = sum(x.get("capacity", 0) for x in p.get("disks", []))
+            out.append({"vm_key": f.parent.name, "point": f.stem, "vm_name": p["vm_name"], "created": p["created"], "size": size})
+    return sorted(out, key=lambda p: p["created"], reverse=True)
+
+
+def bring(engine, run, rid: int, repo, cfg: dict, points: list[dict]) -> None:
+    """Fetch restore points that are only on the other side, with the data files they need.
+
+    Which files those are is written only inside the files themselves. So fetch them in rounds, starting with the
+    ones made just before the restore point, until nothing it needs is missing.
+    """
+    t = Target(engine, repo.id, cfg)
+    got = Count(run)
+    fetch = ["-t", "--partial-dir=.partial", "--info=progress2,name0", "--files-from=-"]
+    with repo.lock.shared():
+        run.now("Looking at what is there")
+        there = _listing(t, ("points", "packs"), run)
+        only = {n: v for n, v in there["packs"].items() if n not in _here(repo.path / "packs")}
+        with tempfile.TemporaryDirectory(dir=_dir(engine)) as d:
+            for p in points:
+                name = f"{p['vm_key']}/{p['point']}.vmbp"
+                if name not in there["points"]:
+                    raise OffsiteError(f"The restore point {p['point']} is not on the other NAS any more")
+                t.run(["-t", "--files-from=-"], f"{t.dest}/points/", f"{d}/", check=run.check, given=name)
+                raw = (Path(d) / name).read_bytes()
+                point = repo.read_point(raw, p["vm_key"], p["point"])
+                label = f"{point['vm_name']} of {datetime.fromtimestamp(point['created']):%d %b %Y %H:%M}"
+                made, n = date.fromtimestamp(point["created"]), 4 * STREAMS
+                order = sorted(only, key=lambda k: (only[k][0] > made, abs((only[k][0] - made).days)))
+                while not repo.complete(point):
+                    if not order:
+                        raise OffsiteError(f"Some data of {label} is on neither side, so it cannot come back")
+                    now, order = order[:n], order[n:]
+                    sizes = {k: only.pop(k)[1] for k in now}
+                    run.bump(total=sum(sizes.values()))
+                    run.now(f"Fetching {label}")
+                    _streams(run, sizes, got, lambda names, tick, check: t.run(
+                        fetch, f"{t.dest}/packs/", f"{repo.path}/packs/", tick, check, names))  # fmt: skip
+                    repo.refresh_index()
+                    n = min(n * 2, 512)
+                kept = engine.db.setting("kept", {})
+                kept[f"{rid}/{p['vm_key']}/{p['point']}"] = "Brought back from the offsite copy"
+                engine.db.set_setting("kept", kept)  # first, or the job's rules could remove it again at once
+                repo.add_point(raw, p["vm_key"], p["point"])
+                run.log(f"{label} is back. It stays until you let it expire.")
+    run.log(f"Fetched {got.total / 1e6:.1f} MB")
 
 
 def _persist(run, copy) -> None:
@@ -371,10 +581,17 @@ def _persist(run, copy) -> None:
                 run.check()
 
 
+def running(engine, rid: int) -> bool:
+    return (engine.db.setting(f"offsite_state:{rid}") or {}).get("run") in engine.active
+
+
 def after_job(engine, rid: int) -> None:
-    """Copy as soon as a job has finished, if that is what was chosen."""
+    """Copy as soon as a job has finished, if that is what was chosen, or when the hours for copying start."""
     cfg = engine.db.setting(f"offsite:{rid}") or {}
     if cfg.get("enabled") and cfg.get("when") == "after":
+        if not allowed(cfg, time.time()):
+            engine.db.set_setting(f"offsite_next:{rid}", opens(cfg, time.time()))
+            return
         with contextlib.suppress(OffsiteError):
             start(engine, rid, "scheduler")
 
@@ -384,14 +601,46 @@ def tick(engine, now: float) -> None:
         cfg = engine.db.setting(f"offsite:{r['id']}") or {}
         if not cfg.get("enabled"):
             continue
+        if cfg["kind"] == "link" and not cfg.get("linked"):
+            meet(engine, r["id"], cfg)
+            continue
         key = f"offsite_next:{r['id']}"
         due = engine.db.setting(key)
-        if due and due <= now:
+        st = engine.db.setting(f"offsite_state:{r['id']}") or {}
+        if cfg.get("check_days") and st.get("done") and allowed(cfg, now) and not running(engine, r["id"]):
+            if now - (st.get("checked") or st["done"]) > cfg["check_days"] * 86400:
+                with contextlib.suppress(Exception):
+                    start(engine, r["id"], "scheduler", "check")
+                continue
+            if not st.get("checked"):  # the count starts at the first copy, not again at each one
+                engine.db.set_setting(f"offsite_state:{r['id']}", {**st, "checked": st["done"]})
+        if due and due <= now and not allowed(cfg, now):
+            engine.db.set_setting(key, opens(cfg, now))
+        elif due and due <= now:
             engine.db.set_setting(key, first(cfg, now))
             try:
                 start(engine, r["id"], "scheduler")
             except Exception as e:  # noqa: BLE001 - the scheduler must carry on
                 print(f"Offsite copy did not start: {e}", flush=True)
+
+
+def meet(engine, rid: int, cfg: dict) -> None:
+    """Once the other NAS has made contact, prove that the folder there works, and start the first copy."""
+    key = f"offsite_state:{rid}"
+    st = engine.db.setting(key) or {}
+    if link.state(rid, cfg)["state"] != "contact":
+        return
+    try:
+        prepare(engine, engine.repo(rid), cfg)
+    except Exception as e:  # noqa: BLE001 - tried again in a moment, and shown on the page meanwhile
+        engine.db.set_setting(key, {**st, "why": str(e)[:300]})
+        return
+    if engine.db.setting(f"offsite:{rid}") != cfg:
+        return  # changed meanwhile
+    engine.db.set_setting(key, {k: v for k, v in st.items() if k != "why"})
+    engine.db.set_setting(f"offsite:{rid}", {**cfg, "linked": True})
+    engine.db.audit("scheduler", "-", "offsite NAS linked", engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"])
+    start(engine, rid, "scheduler")
 
 
 def first(cfg: dict, now: float) -> float | None:
@@ -402,6 +651,8 @@ def status(engine, rid: int) -> dict:
     cfg = engine.db.setting(f"offsite:{rid}") or {}
     st = engine.db.setting(f"offsite_state:{rid}") or {}
     last = engine.db.one("SELECT id,status,error,started,ended FROM runs WHERE id=?", st["run"]) if st.get("run") else None
-    return {**cfg, "keep": goals.remote_days(engine.db, cfg)[0], "last": last, "done": st.get("done"),
+    linked = {"link": link.state(rid, cfg, st.get("why", ""))} if cfg.get("enabled") and cfg["kind"] == "link" else {}
+    known = {k: st.get(k) for k in ("done", "space", "checked")}
+    return {**cfg, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
             "next": engine.db.setting(f"offsite_next:{rid}")}  # fmt: skip
 

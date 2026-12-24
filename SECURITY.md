@@ -19,6 +19,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 | Covering tracks | The audit log is chained with a keyed hash and can be forwarded to syslog. |
 | A malicious update | The console cannot install anything. A separate root service does, only from the repository root chose, only newer versions, and only if the release tag carries an SSH signature you trust. The version inside the signed text must match its name. The Windows app checks its new copy against a hash the server holds. |
 | The console mounting something harmful | The console cannot mount anything. A separate root service does, only NFS and SMB, only under `/mnt/vmbackup`, and never with programs, devices or setuid files allowed. It checks every part of a request, and keeps NAS passwords where only root can read them. |
+| Someone attacking the open port of an offsite link | It is WireGuard, which answers only the other NAS's key, plus a second shared key. A separate root service makes the link; the console cannot. This server's firewall drops everything that arrives through it and is not an answer, so a taken-over NAS cannot reach the console or SSH. |
 | Supply chain | Dependencies are locked by hash. The console has no third-party JavaScript. The agent uses only the Go standard library. |
 
 ## What is not protected
@@ -26,6 +27,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 - **Root on the backup server.** Root can read the stored vCenter password and repository passphrase, because scheduled jobs need them. Give this VM no other purpose, and patch it.
 - **Immutability against root or the NAS.** The local lock is enforced by this server. Someone with access to the storage itself can delete files. Take ZFS snapshots of the share on both NASes, which this server cannot delete.
 - **NFSv3 while a VM runs from a backup.** NFSv3 has no real authentication. The server answers only the ESXi hosts involved and stops when you finish, but use a private storage network.
+- **The other NAS itself.** Whoever runs it can delete the copy there, and without a passphrase also read it. The container that you paste there has administrator rights inside itself, as WireGuard needs, and sees only the one folder you chose.
 - **A lost passphrase.** Nobody can recover it. Keep it outside this server.
 
 - **A stolen release signing key.** Whoever has it, and can also push to the repository, can offer an update that runs as root. Keep it on your own computer with a passphrase, not on the backup server and not in GitHub.

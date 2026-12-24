@@ -8,11 +8,13 @@
 - Publishing a version and a server picking it up with its Windows app, between real git repositories
 - The NFS server, with an independent NFS client library and mounted by the Linux kernel
 - Sign-in, roles, approvals and the audit log, plus a check that every API route needs a session
-- Offsite copies to a folder and over a real SSH connection: resuming order, how long backups stay there, retries after a dropped connection, damage repair, a changed host key
+- Offsite copies to a folder and over a real SSH connection: resuming order, how long backups stay there, retries after a dropped connection, copy hours, bringing backups back, damage repair, a changed host key
+- Links over the internet: a real WireGuard tunnel between two networks, with the line cut during a copy
 - Directory sign-in with a real OpenLDAP server: roles, wrong and empty passwords, certificates, a server that is down, people who leave
 - The guest agent on real Windows shadow copies and real Linux LVM snapshots
 - That every window of the Windows app opens, and that the running program can replace itself
 - On real Ubuntu 24.04 and 26.04 machines, with real NFS and SMB servers: finding, testing, connecting and removing shares through the console, backing up, reading back and cleaning up data on each, and reconnecting by itself
+- On real Ubuntu 24.04 and 26.04 machines, with Docker as the other NAS and the text from the console pasted into it: a link with the port on either side, a link through Tailscale with a Headscale server, a copy on an NFS share, the link coming back after a restart, and that the other NAS cannot reach the console
 - On real Ubuntu 24.04 and 26.04 machines: the installer, an update started from the console's API, a broken version being undone with its settings, and the updater refusing unsigned, forged, renamed and older releases
 
 **Seen working on a real vSphere 8 with TrueNAS**
@@ -27,7 +29,8 @@
 
 **Not tested anywhere yet**
 - Directory sign-in with a Windows domain controller
-- An offsite copy over a real internet connection
+- An offsite copy between two real places over the internet, and with Tailscale's own service
+- Pasting the text into a real TrueNAS or Synology. Its format is Docker's own, which both use.
 - Restoring a whole VM or a disk on real ESXi hosts, in place or somewhere else. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
 - Alerts to the real services. Their message formats follow each service's documentation, so use **Send a test**.
 - ESXi 7

@@ -2,6 +2,17 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.5.0
+
+- Copy your backups to another NAS over the internet without a VPN of your own. Open one port on either router, or none with a free Tailscale account, and paste one text into the other NAS. The console makes the keys, shows when the other NAS makes contact, and starts the first copy.
+- Set up offsite copy now starts with a choice of six ways to reach the other NAS. A new one is an NFS or SMB share that this server connects for you.
+- Copies are much faster over long lines: several files go at once, and a lost packet no longer slows everything down. On a simulated line with some loss, the speed went from 2 to 21 MB per second.
+- Bring backups back: fetches backups that were deleted or expired here and are still on the other NAS.
+- Copy only between certain hours, and go on the next night.
+- The whole copy is compared with the original every 30 days, or as often as you choose, and damaged files are replaced.
+- The free space on the other NAS and the age of the copy are shown, are in the daily summary, and are a problem when they need attention.
+- Fixed: a backup that finished while an offsite copy was running could be listed on the other NAS before its data was there. The next copy completed it.
+
 ## 1.4.0
 
 - Set in one place how many days backups are kept, here and on the remote copy. It is on the RPO and RTO page, and every job and copy that follows it changes along. Your existing jobs keep their own numbers until you let them follow.

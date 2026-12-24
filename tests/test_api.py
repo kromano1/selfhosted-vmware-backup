@@ -778,3 +778,99 @@ def test_the_offsite_copy_tries_again_after_a_dropped_connection(world, monkeypa
     time.sleep(0.5)
     a("POST", f"/api/runs/{n}/cancel")
     finish(db, engine, n, "cancelled")
+
+
+def test_copying_only_at_night(world, monkeypatch):
+    from datetime import datetime
+
+    from vmbackup import offsite
+
+    def at(h, m=0):
+        return datetime(2026, 12, 22, h, m).timestamp()
+
+    night = {"from": "22:00", "until": "06:00"}
+    assert [offsite.allowed(night, at(h)) for h in (21, 22, 23, 0, 5, 6, 12)] == [False, True, True, True, True, False, False]
+    assert offsite.allowed({"from": "09:00", "until": "17:00"}, at(12)) and not offsite.allowed({"from": "09:00", "until": "17:00"}, at(17))
+    assert offsite.allowed({}, at(3)) and datetime.fromtimestamp(offsite.opens(night, at(12))).hour == 22
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    body = {"kind": "folder", "path": str(tmp / "far")}
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "from": "22:00", "proof": a.proof(db)}, 400)
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, **night, "proof": a.proof(db)})
+    assert a("GET", "/api/repos")[0]["offsite"]["from"] == "22:00"
+
+    # By day nothing starts by itself, and what is running stops after its batch and carries on at night.
+    monkeypatch.setattr(offsite, "allowed", lambda cfg, now: False)
+    offsite.after_job(engine, rid)
+    assert db.setting(f"offsite_next:{rid}") > time.time() and not db.setting(f"offsite_state:{rid}")
+    r = finish(db, engine, offsite.start(engine, rid, "scheduler"))
+    assert "The rest follows" in str(a("GET", f"/api/runs/{r['id']}")) and not list((tmp / "far" / repo.id).glob("points/*/*"))
+    assert not db.setting(f"offsite_state:{rid}").get("done")
+    # A person who asks for it now gets it now.
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+    monkeypatch.setattr(offsite, "allowed", lambda cfg, now: True)
+
+    # The whole copy is checked now and then.
+    st = db.setting(f"offsite_state:{rid}")
+    assert st["space"][1] > 0
+    offsite.tick(engine, time.time())
+    assert db.setting(f"offsite_state:{rid}")["checked"] == st["done"]
+    offsite.tick(engine, time.time() + 31 * 86400)
+    finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
+    assert db.one("SELECT title FROM runs ORDER BY id DESC LIMIT 1")["title"] == "Check r offsite"
+
+
+def test_backups_come_back_from_the_other_side(world, monkeypatch):
+    from vmbackup import offsite
+    from vmbackup.repository import DiskReader
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data = {p: add(p) for p in ("p1", "p2", "p3")}
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "proof": a.proof(db)})
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert a("GET", f"/api/repos/{rid}/offsite/points") == []
+    for p in ("p1", "p2"):
+        repo.delete_point("v", p)
+    repo.collect_garbage()
+    packs = len(list(repo.path.glob("packs/*/*")))
+    there = a("GET", f"/api/repos/{rid}/offsite/points")
+    assert {p["point"] for p in there} == {"p1", "p2"} and there[0]["vm_name"] == "v" and there[0]["size"]
+    a("POST", f"/api/repos/{rid}/offsite/bring", {"points": [{"vm_key": "v", "point": "../x"}]}, 422)
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/bring", {"points": [{"vm_key": "v", "point": "p1"}]})["run"])
+    r = DiskReader(repo, repo.load_point("v", "p1")["disks"][0])
+    assert r.pread(r.size, 0) == data["p1"] and len(list(repo.path.glob("packs/*/*"))) > packs
+    p = next(x for x in a("GET", "/api/points") if x["id"] == "p1")
+    assert p["kept"] == "Brought back from the offsite copy", "or the next run would remove it again"
+    repo.collect_garbage()
+    assert repo.verify_point(repo.load_point("v", "p1"))["errors"] == []
+    assert [x["point"] for x in a("GET", f"/api/repos/{rid}/offsite/points")] == ["p2"]
+
+    # Data that is on neither side is said plainly, and leaves no restore point behind that does not work.
+    for f in (tmp / "far" / repo.id / "packs").rglob("*"):
+        if f.is_file() and not (repo.path / f.relative_to(tmp / "far" / repo.id)).exists():
+            f.unlink()
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/bring", {"points": [{"vm_key": "v", "point": "p2"}]})["run"], "failed")
+    assert "neither side" in r["error"] and len(a("GET", "/api/points")) == 2
+
+
+def test_an_old_or_full_offsite_copy_is_reported(world):
+    from vmbackup import report
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    add("p1")
+    db.set_setting(f"offsite:{rid}", {"enabled": True, "kind": "folder", "path": "/x/y"})
+    old = time.time() - 9 * 86400
+    db.set_setting(f"offsite_state:{rid}", {"done": old, "asof": old, "space": [10, 1000]})
+    assert report.remote(engine, time.time())[0]["late"] is False, "the backup is new, so its copy may still be coming"
+    title, text = report.summary(engine, 1)
+    assert "only 0 GB free" in text and "Offsite copies:" in text
+    then = time.time() + 4 * 86400
+    later = report.remote(engine, then)
+    assert later[0]["late"]
+    assert "13 days old" in " ".join(report.problems({"vcenter": "", "repos": [], "vms": [], "remote": later}, then))

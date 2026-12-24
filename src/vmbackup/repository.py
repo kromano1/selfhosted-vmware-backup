@@ -371,6 +371,21 @@ class Repository:
             raw = self._point_path(vm_key, point_id).read_bytes()
         except FileNotFoundError as e:
             raise RepositoryError("Restore point not found") from e
+        return self.read_point(raw, vm_key, point_id)
+
+    def add_point(self, raw: bytes, vm_key: str, point_id: str) -> None:
+        """Take in a restore point as it was stored somewhere else."""
+        self.read_point(raw, vm_key, point_id)
+        _write_atomic(self._point_path(vm_key, point_id), raw)
+
+    def complete(self, point: dict) -> bool:
+        """Whether everything that a restore point needs is here."""
+        try:
+            return all(self.has(c) for c in self.point_chunks(point))
+        except IntegrityError:
+            return False
+
+    def read_point(self, raw: bytes, vm_key: str, point_id: str) -> dict:
         try:
             body = self._meta.decrypt(raw[:12], raw[12:], f"{vm_key}/{point_id}".encode())
         except InvalidTag as e:
