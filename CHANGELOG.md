@@ -2,8 +2,11 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
-## 1.5.2
+## 1.6.0
 
+- Pause, resume and cancel a running job, right on the Jobs page, in the window about the run and in the Windows app. A paused job goes on where it was, and does so by itself after 4 hours, because the snapshot of the VM grows while it waits.
+- Progress of a job counts all its VMs. It no longer shows 100% while VMs are still to come, and says which one it is at, such as VM 3 of 12.
+- Cancel also works for a guest agent backup.
 - The job form is easier to read. How long backups are kept is now one number of days, and older ones to go back further are optional. A summary below it says in plain words what you can go back to, changes while you type, and points out a number that adds nothing. Settings that rarely need a change are folded away.
 - Jobs that counted backups instead of days show the days that come to the same. Nothing changes until you save the job, and the days are never fewer than what it keeps now.
 - Excluded VMs are named, with the reason, wherever it matters: in their own list on the Virtual machines page, next to each job, in the job form while you choose, in the general settings, and in the log of each run.

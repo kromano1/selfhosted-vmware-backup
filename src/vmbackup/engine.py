@@ -43,6 +43,7 @@ ZERO = bytes(BLOCK_SIZE)
 
 
 INCOMPLETE = " (incomplete restore)"
+HOLD = 4 * 3600  # A paused backup goes on by itself after this: the snapshot of the VM it was reading grows all the while.
 
 
 class EngineError(Exception):
@@ -66,6 +67,9 @@ class Run:
         self.rate: float | None = None
         self.pending: dict[str, int] = {}  # per VM, the disks still to come, whose size is not in the total yet
         self._marks: deque[tuple[float, int]] = deque([(time.monotonic(), 0)])  # how far the work was, over the last minute
+        self.until = 0.0  # when a paused run goes on by itself, or 0 while it is not paused
+        self._since = self._idle = 0.0
+        self._go = threading.Event()
 
     def log(self, text: str, level: str = "info") -> None:
         self.db.x("INSERT INTO runlog VALUES(?,?,?,?)", self.id, time.time(), level, text[:2000])
@@ -113,23 +117,80 @@ class Run:
         now = now or time.monotonic()
         with self._m:
             done, total, marks = self.stats["done"], self.stats["total"], list(self._marks)
+        more = any(list(self.pending.values()))
         recent = next((m for m in marks if now - m[0] <= 10), marks[-1])
-        if 0 < total <= 100 or now - marks[0][0] < 3 or not done:
-            return {"speed": None, "left": None, "more": False}  # some work reports percent, and a first guess is a bad one
+        if self.until or 0 < total <= 100 or now - marks[0][0] < 3 or not done:
+            return {"speed": None, "left": None, "more": more}  # some work reports percent, and a first guess is a bad one
         speed = max(0, done - recent[1]) / max(1.0, now - recent[0])
         steady = max(0, done - marks[0][1]) / (now - marks[0][0])
         left = max(0, total - done) / steady if steady > 0 and total else None
         speed = speed if self.rate is None else self.rate
-        return {"speed": round(speed), "left": round(left) if left is not None else None, "more": any(list(self.pending.values()))}
+        return {"speed": round(speed), "left": round(left) if left is not None else None, "more": more}
 
     def save(self) -> None:
         with self._m:
             text = json.dumps(self.stats)
         self.db.x("UPDATE runs SET stats=? WHERE id=?", text, self.id)
 
+    def percent(self) -> float | None:
+        """How far a job is, counted in VMs: the size of those still to come is not known yet."""
+        with self._m:
+            n, items = self.stats.get("vms", 0), [dict(i) for i in self.stats["items"]]
+        if n < 2:
+            return None
+        parts = (min(0.99, i.get("done", 0) / i["total"]) if i.get("total") else 0 for i in items if i["status"] == "running")
+        return min(100.0, 100 * (sum(i["status"] != "running" for i in items) + sum(parts)) / n)
+
     def check(self) -> None:
+        """Between two pieces of work: stop here if somebody cancelled the run, and wait here while it is paused."""
+        while not self.cancel.is_set() and self.until:
+            left = self.until - time.time()
+            if left <= 0:
+                self.resume("Continued by itself after the longest time that a pause lasts")
+            else:
+                self._go.wait(left)
         if self.cancel.is_set():
             raise Cancelled
+
+    def pause(self, by: str) -> None:
+        with self._m:
+            if self.cancel.is_set():
+                raise EngineError("This run is being cancelled")
+            if not self.until:
+                self._since = time.monotonic()
+            self.until = time.time() + HOLD
+            self._go.clear()
+            self.stats["paused"] = {"by": by, "until": self.until}
+        self.log(f"Paused by {by}. It continues by itself after {HOLD // 3600} hours")
+        self.save()
+
+    def resume(self, why: str) -> None:
+        with self._m:
+            if not self.until:
+                return
+            self._idle += time.monotonic() - self._since
+            self.until = 0.0
+            self.stats.pop("paused", None)
+            self.stats["idle"] = round(self._idle)
+            self._marks.clear()  # the pause says nothing about the speed
+            self._marks.append((time.monotonic(), self.stats["done"]))
+            self._go.set()
+        self.log(why)
+        self.save()
+
+    def stop(self, by: str) -> None:
+        with self._m:
+            if self.cancel.is_set():
+                return
+            self.stats["stopping"] = True
+            self.cancel.set()
+            self._go.set()
+        self.log(f"Cancelled by {by}", "warning")
+
+    def idle(self) -> float:
+        """Seconds that this run was paused, which are not part of how long the work takes."""
+        with self._m:
+            return self._idle + (time.monotonic() - self._since if self.until else 0)
 
 
 class Part:
@@ -276,6 +337,7 @@ class Engine:
         self._m = threading.RLock()
         self._vm_locks: dict[str, threading.Lock] = {}
         self.active: dict[int, Run] = {}
+        self._beat = 0.0
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="run")
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
@@ -388,6 +450,8 @@ class Engine:
                 status, error = "failed", msg(e)
                 run.log(error, "error")
                 traceback.print_exc()
+            for k in ("paused", "stopping"):
+                run.stats.pop(k, None)
             run.save()
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
             self.active.pop(rid, None)
@@ -439,8 +503,9 @@ class Engine:
         return run
 
     def finish_run(self, run: Run, kind: str, title: str, error: str = "") -> None:
+        run.stats.pop("stopping", None)
         run.save()
-        status = "failed" if error else "success"
+        status = "cancelled" if error and run.cancel.is_set() else "failed" if error else "success"
         self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], run.id)
         self.active.pop(run.id, None)
         self.notify(kind, title, status, error, run)
@@ -563,15 +628,14 @@ class Engine:
             raise EngineError("No VMs match this job")
 
         run.pending = {v.moref: 1 for v in vms}
+        run.stats.update(vms=len(vms) + len(run.stats["items"]), can_pause=True)
 
         def one(info) -> None:
             item = {"name": info.name, "status": "running", "read": 0}
             part = Part(run, item)
             run.stats["items"].append(item)
-            if run.cancel.is_set():
-                item["status"] = "cancelled"
-                return
             try:
+                run.check()
                 with self._vm_lock(info.instance_uuid):
                     warn, point = self._backup_vm(part, jid, name, spec, info, repo)
                     item.update(status="warning" if warn else "success", error="; ".join(warn), point=point["id"],
@@ -702,7 +766,7 @@ class Engine:
             cbt = False
             run.log(f"{vm.name}: reading every block, because {msg(e)}", "warning")
 
-        started = time.time()
+        started, idle = time.time(), run.idle()
         pid = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
         row = self.db.x("INSERT INTO inflight(kind,vcenter,vm,data) VALUES('snapshot',?,?,'{}')", vid, vm._moId)
         snap = None
@@ -736,7 +800,7 @@ class Engine:
                 detached = True
                 sess.flush()  # packs are durable before the manifest that refers to them
                 point["stored"] = sess.stored
-                point["seconds"] = round(time.time() - started, 1)
+                point["seconds"] = round(time.time() - started - (run.idle() - idle), 1)
                 repo.save_point(point)
                 run.bump(stored=sess.stored)
             run.log(f"{vm.name}: saved {point['id']} ({sess.stored / 1e6:.1f} MB new)")
@@ -1377,6 +1441,14 @@ class Engine:
             except Exception:  # noqa: BLE001 - the scheduler must survive anything
                 traceback.print_exc()
 
+    def _keep_signed_in(self, now: float) -> None:
+        """vCenter ends a session that is quiet for half an hour, which a paused run or one large disk can be."""
+        if self.active and now >= self._beat:
+            self._beat = now + 300
+            for vc in list(self._vc.values()):
+                with contextlib.suppress(Exception):  # the run itself reports a vCenter that is away
+                    _ = vc.si
+
     def busy(self) -> list[str]:
         """What an update would interrupt."""
         ids = list(self.active)
@@ -1387,6 +1459,7 @@ class Engine:
         if update.running():
             return  # everything due starts right after the update
         self._reap_browsers()
+        self._keep_signed_in(time.monotonic())
         self.agents.reap()
         offsite.tick(self, now)
         report.tick(self, now)

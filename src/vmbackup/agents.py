@@ -100,12 +100,20 @@ class AgentHub:
         s["at"] = time.monotonic()
         return s
 
+    def _going(self, agent: dict, rid: int) -> dict:
+        """The backup, unless somebody cancelled it in the console, which is how the agent hears of that."""
+        s = self._session(agent, rid)
+        if s["run"].cancel.is_set():
+            self.finish(agent, rid, "Cancelled")
+            raise AgentError("This backup was cancelled in the console")
+        return s
+
     def sums(self, agent: dict, rid: int, vol: int) -> bytes:
-        d = self._session(agent, rid)["disks"][vol]
+        d = self._going(agent, rid)["disks"][vol]
         return bytes(d["old_sums"].ids) if d["old_sums"] else b""
 
     def put(self, agent: dict, rid: int, vol: int, n: int, data: bytes) -> None:
-        s = self._session(agent, rid)
+        s = self._going(agent, rid)
         d = s["disks"][vol]
         want = min(BLOCK_SIZE, d["capacity"] - n * BLOCK_SIZE)
         if n < 0 or want <= 0 or len(data) != want:
@@ -117,7 +125,7 @@ class AgentHub:
 
     def seal(self, agent: dict, rid: int, vol: int, sums: bytes) -> None:
         """Accept the final hash list, and check that every block it names is really stored."""
-        s = self._session(agent, rid)
+        s = self._going(agent, rid)
         d = s["disks"][vol]
         m, sm = BlockMap(d["capacity"]), BlockMap(d["capacity"], bytearray(sums))
         if len(sums) != 32 * m.blocks:

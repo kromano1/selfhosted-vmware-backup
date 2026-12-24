@@ -133,7 +133,7 @@ details.how{border:0;background:var(--sunk);padding:.7rem 1rem;margin-bottom:1re
 .tryout{margin-bottom:1rem}.tryout p{margin:0 0 .5rem}
 .kept{background:var(--sunk);border-radius:4px;padding:.8rem 1rem;margin-bottom:1rem}.kept h3{margin:0 0 .5rem}.kept dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem 1.1rem;margin:0}.kept dl>div{display:contents}.kept dt{color:var(--quiet)}.kept dd{margin:0;overflow-wrap:anywhere}.kept p{margin:.6rem 0 0}
 @media(max-width:600px){.kinds{grid-template-columns:1fr}}
-.gauge{margin:0 0 1rem}.gauge p{margin:0 0 .4rem;overflow-wrap:anywhere}.gauge .meter{height:.75rem;border-radius:2px;overflow:hidden}
+.whole{overflow-wrap:break-word}.gauge{margin:0 0 1rem}.gauge p{margin:0 0 .4rem;overflow-wrap:anywhere}.gauge .meter{height:.75rem;border-radius:2px;overflow:hidden}
 .gauge dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.2rem,1fr));gap:.7rem 1rem;margin:.8rem 0 0}.gauge dt{color:var(--quiet);font-size:.9rem}.gauge dd{margin:0;font-weight:650;font-size:1.1rem}.gauge dd .small{font-weight:400}
 .mini{min-width:9rem;max-width:18rem}.mini .meter{height:.35rem}.mini .bar.busy{height:.35rem;margin:.35rem 0}.facts .mini .small{font-size:.9rem;font-weight:400}
 dialog .log+.row{margin-top:.8rem}

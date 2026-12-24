@@ -63,9 +63,18 @@ const fmt = (n) => { if (!n) return "0 MB"; const u = ["B", "KB", "MB", "GB", "T
 const when = (t) => t ? new Date(t * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Never";
 const ago = (t) => { if (!t) return "never"; const m = (Date.now() / 1000 - t) / 60; return m < 1 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${plural(Math.round(m / 1440), "day")} ago`; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-const STATE = { success: ["Succeeded", "good"], warning: ["Finished with warnings", "warn"], failed: ["Failed", "bad"], running: ["Running", ""], queued: ["Waiting", "quiet"], cancelled: ["Cancelled", "quiet"] };
+const STATE = { success: ["Succeeded", "good"], warning: ["Finished with warnings", "warn"], failed: ["Failed", "bad"], running: ["Running", ""], paused: ["Paused", "warn"], stopping: ["Cancelling", "quiet"], queued: ["Waiting", "quiet"], cancelled: ["Cancelled", "quiet"] };
 const MARK = { good: "check", warn: "warn", bad: "cross" };
 const mark = (cls, text) => h(`span.state.${cls}`, null, MARK[cls] && icon(MARK[cls]), text);
+// What a run is doing, which is more than its status says.
+const doing = (r) => r.status !== "running" && r.status !== "queued" ? r.status : r.stats?.stopping ? "stopping" : r.stats?.paused ? "paused" : r.status;
+// Pause, Resume and Cancel, wherever a run is shown. "after" shows the result.
+function runButtons(r, after) {
+  const s = r.stats, act = (what) => async () => { await post(`/api/runs/${r.id}/${what}`); await after(); };
+  if (!["running", "queued"].includes(r.status) || s.stopping || !can("run")) return [];
+  return [r.status === "running" && s.can_pause && (s.paused ? btn("Resume", act("resume"), "main") : btn("Pause", act("pause"))), " ",
+    btn("Cancel", async () => { await ask({ title: `Cancel ${r.title}?`, intro: r.kind === "backup" ? "VMs that are finished keep their new backup. The one being read now does not get one, and its snapshot is removed. Older backups stay as they are." : "The work stops as soon as it safely can.", label: "Cancel it", back: "Keep it going", danger: true, submit: () => post(`/api/runs/${r.id}/cancel`) }); await after(); }, "danger")];
+}
 const state = (s) => mark(STATE[s]?.[1] || "x", STATE[s]?.[0] || s);
 const CONSISTENT = { application: "Application-consistent", filesystem: "Filesystem-consistent", crash: "Crash-consistent" };
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -132,7 +141,7 @@ const PROOF = () => [
 ];
 const takeProof = (v) => { const proof = { password: v.p_pw, code: v.p_code || "" }; delete v.p_pw; delete v.p_code; return { ...v, proof }; };
 
-function ask({ title, intro, fields = [], values, label = "Save", danger, proof, submit, extra, focus }) {
+function ask({ title, intro, fields = [], values, label = "Save", danger, proof, submit, extra, focus, back = "Cancel" }) {
   return new Promise((done) => {
     const f = form([...fields, ...(proof ? PROOF() : [])], values);
     const err = h("p.bad", { role: "alert" });
@@ -145,7 +154,7 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
         catch (x) { err.textContent = x.message; } finally { clearTimeout(slow); ok.disabled = false; ok.textContent = label; }
       },
     }, h("header", null, h("h2", null, title), intro && h("p.quiet", null, intro)), h("div.body", null, f.box, typeof extra === "function" ? extra(f) : extra),
-    h("footer", null, err, h("button", { type: "button", onclick: () => d.close() }, "Cancel"), ok)));
+    h("footer", null, err, h("button", { type: "button", onclick: () => d.close() }, back), ok)));
     d.addEventListener("close", () => { d.remove(); done(null); });
     document.body.append(d); d.showModal();
     const at = f.inputs[focus]?.el; if (at) { at.focus(); at.closest(".f,.chk").classList.add("here"); at.scrollIntoView({ block: "center" }); }
@@ -579,15 +588,16 @@ VIEWS.jobs = async () => {
   const [jobs, vcs, repos, runs, vms] = await Promise.all([get("/api/jobs"), get("/api/vcenters"), get("/api/repos"), get("/api/runs?limit=40"), get("/api/vms").catch(() => [])]);
   if (!jobs.length && (!vcs.length || !repos.length)) return [top("Jobs", "A job says which VMs to back up, when, and how long to keep them. First:"), setupSteps(vcs, repos, jobs)];
   if (jobs.some((j) => ["running", "queued"].includes(j.last?.status))) again(4000);
+  const run = (j) => runs.find((x) => x.id === j.last?.id), busy = (j) => ["running", "queued"].includes(run(j)?.status);
   const except = (j) => {
     const { all, out } = leftOut(vms, j, j.enabled || j.select !== "tag" ? j.id : null), names = out.filter((x) => ["here", "never"].includes(x[1])).map((x) => x[0].name);
     return names.length > 0 && h("div.small", null, h("span.warn", null, j.select === "all" ? "Excluded: " : "Not in this job: "), `${some(names, 3)} `, btn("Show all", () => show(`What ${j.name} leaves out`, h("div.sum", null, whoIsLeftOut(vms, j, j.id, 999).filter(Boolean))), "link"));
   };
   return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")),
-    table(["Job", "Backs up", "Schedule", "Last run", "Next run", ""], jobs.map((j) => h("tr", null, td(h("b", null, j.name), !j.enabled && h("div.small.quiet", null, "Paused")),
+    table(["Job", "Backs up", "Schedule", "Last run", "Next run", ""], jobs.map((j) => h("tr", null, td(h("b.whole", null, j.name), !j.enabled && h("div.small.quiet", null, "Schedule is off")),
       td(j.select === "all" ? "Every VM" : j.select === "tag" ? `Tag ${j.tag}` : plural(j.vms.length, "VM"), h("div.small.quiet", null, j.type === "files" ? "Files and folders" : "Whole VMs"), except(j)), td(scheduleText(j.schedule)),
-      td(j.last ? [btn(STATE[j.last.status][0], async () => watchRun(j.last.id), "link"), j.last.status === "running" && runs.some((x) => x.id === j.last.id) ? mini(runs.find((x) => x.id === j.last.id).stats) : h("div.small.quiet", null, ago(j.last.started))] : "Not yet"), td(j.next_run ? when(j.next_run) : "None"),
-      h("td.act", null, can("run") && btn("Run now", async () => { const r = await post(`/api/jobs/${j.id}/run`); watchRun(r.run); }), " ", can("admin") && btn("Edit", () => editJob(j)), " ", can("admin") && btn("Delete", async () => { await ask({ title: `Delete ${j.name}?`, intro: "Its restore points stay, but they no longer expire by themselves.", label: "Delete job", danger: true, proof: true, submit: (v) => post(`/api/jobs/${j.id}/delete`, v) }); go("jobs"); })))),
+      td(j.last ? [btn(STATE[doing(run(j) || j.last)][0], async () => watchRun(j.last.id), "link"), j.last.status === "running" && run(j) ? mini(run(j).stats) : h("div.small.quiet", null, ago(j.last.started))] : "Not yet"), td(j.next_run ? when(j.next_run) : "None"),
+      h("td.act", null, busy(j) ? runButtons(run(j), () => go("jobs")) : can("run") && btn("Run now", async () => { const r = await post(`/api/jobs/${j.id}/run`); watchRun(r.run); }), " ", can("admin") && btn("Edit", () => editJob(j)), " ", can("admin") && !busy(j) && btn("Delete", async () => { await ask({ title: `Delete ${j.name}?`, intro: "Its restore points stay, but they no longer expire by themselves.", label: "Delete job", danger: true, proof: true, submit: (v) => post(`/api/jobs/${j.id}/delete`, v) }); go("jobs"); })))),
     can("admin") ? "No jobs yet. Create one to start protecting your VMs." : "No jobs yet.")];
 };
 async function editJob(j) {
@@ -752,7 +762,7 @@ VIEWS.activity = async () => {
     const items = r.stats.items || [], bad = items.filter((i) => i.status === "failed").length, why = r.error || items.find((i) => i.error)?.error, live = r.status === "running", s = r.stats;
     return h("tr.pick", { tabindex: "0", onclick: () => watchRun(r.id), onkeydown: (e) => e.key === "Enter" && watchRun(r.id) },
       td(h("b", null, r.title), h("div.small.quiet", null, `${kindOf(r.kind)}, ${r.user === "scheduler" ? "on schedule" : `by ${r.user}`}`)),
-      td(state(r.status), why && r.status !== "success" && h("div.small.quiet.why", { title: why }, why), live && mini(s)),
+      td(state(doing(r)), why && r.status !== "success" && h("div.small.quiet.why", { title: why }, why), live && mini(s)),
       td(items.length ? [items.length === 1 ? items[0].name : plural(items.length, "VM"), bad > 0 && items.length > 1 && h("div.small.bad", null, `${bad} failed`)] : ""), td(when(r.started), h("div.small.quiet", null, ago(r.started))), td(r.status === "queued" ? "" : took(runTime(r))),
       td(s.read ? fmt(s.read) : "", speed(r) && h("div.small.quiet", null, speed(r))), td(s.stored ? fmt(s.stored) : "", s.stored > 0 && s.read > s.stored && h("div.small.quiet", null, `${Math.round(100 * (1 - s.stored / s.read))}% saved`)), td(r.repo || ""));
   };
@@ -778,7 +788,8 @@ VIEWS.activity = async () => {
 const took = (s) => s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 // Speed and time left. Early on, and while a snapshot is made, there is nothing honest to say yet.
 const span = (x) => { const m = x / 60; return x < 60 ? "less than a minute" : m < 90 ? `${Math.round(m)} min` : `${(m / 60).toFixed(1)} h`; };
-const percent = (d) => d.total > 0 ? Math.min(100, 100 * (d.done || 0) / d.total) : null;
+const percent = (d) => d.percent != null ? d.percent : d.total > 0 ? Math.min(100, 100 * (d.done || 0) / d.total) : null;
+const at = (t) => clock(t - Date.now() / 1000);
 const clock = (secs) => new Date(Date.now() + secs * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function meter(p, label = "Progress") {
   if (p == null) return h("div.bar.busy", { role: "progressbar", "aria-label": label }, h("i"));
@@ -788,19 +799,20 @@ function meter(p, label = "Progress") {
 // For a table: a small bar with the essentials under it.
 function mini(d) {
   const p = percent(d); if (p == null && !d.done) return d.now ? h("div.small.quiet", null, d.now) : null;
-  return h("div.mini", null, meter(p), h("div.small.quiet", null, [p == null ? `${fmt(d.done)} so far` : `${Math.round(p)}%`, d.speed != null && `${fmt(d.speed)}/s`, d.left != null && `${d.left < 60 ? "" : "about "}${span(d.left)} left`].filter(Boolean).join(", ")));
+  return h("div.mini", null, meter(p), h("div.small.quiet", null, [p == null ? `${fmt(d.done)} so far` : `${Math.round(p)}%`, d.vms > 1 && `VM ${Math.min(d.vms, Math.max(1, d.items.length))} of ${d.vms}`, d.paused && !d.stopping && `continues by itself around ${at(d.paused.until)}`, d.speed != null && `${fmt(d.speed)}/s`, d.left != null && !(d.more && d.vms > 1) && `${d.left < 60 ? "" : "about "}${span(d.left)} left`].filter(Boolean).join(", ")));
 }
 // For a window about one run: everything that is known.
 function gauge(r) {
   const s = r.stats, p = percent(s), items = s.items || [], over = items.filter((i) => i.status !== "running").length, bytes = s.total > 100 || !s.total;
   const facts = [
-    p != null && ["Done", `${p < 10 ? p.toFixed(1) : Math.round(p)}%`, bytes && `${fmt(s.done)} of ${fmt(s.total)}`], p == null && s.done > 0 && ["Done", fmt(s.done), "so far"],
+    p != null && ["Done", `${p < 10 ? p.toFixed(1) : Math.round(p)}%`, bytes && (s.more ? `${fmt(s.done)} so far` : `${fmt(s.done)} of ${fmt(s.total)}`)], p == null && s.done > 0 && ["Done", fmt(s.done), "so far"],
     s.speed != null && ["Speed", `${fmt(s.speed)}/s`, s.elapsed > 30 && (s.work || 0) + s.done > 0 && `${fmt(((s.work || 0) + s.done) / s.elapsed)}/s on average`],
-    s.left != null ? ["Time left", span(s.left), `Ready around ${clock(s.left)}${s.more ? ", for what has started so far" : ""}`] : p != null && ["Time left", "Working it out", "Known after a few seconds"],
+    s.left != null ? ["Time left", span(s.left), `Ready around ${clock(s.left)}${s.more ? ", for what has started so far" : ""}`] : p != null && !s.paused && !s.stopping && ["Time left", "Working it out", "Known after a few seconds"],
     s.elapsed != null && ["Running for", took(s.elapsed), s.step ? `Step ${s.step} of ${s.of}` : null],
     r.kind === "backup" && s.stored > 0 && ["Newly stored", fmt(s.stored), s.read > s.stored && `${Math.round(100 * (1 - s.stored / s.read))}% saved`],
-    items.length > 1 && ["Machines", `${over} of ${items.length}`, "finished"], s.written > 0 && ["Written", fmt(s.written), "The rest was the same already"]].filter(Boolean);
-  return h("div.gauge", null, s.now && h("p", { role: "status" }, s.now), meter(p), h("dl", null, facts.map(([a, b, c]) => h("div", null, h("dt", null, a), h("dd", null, b, c && h("div.small.quiet", null, c))))));
+    (s.vms || items.length) > 1 && ["Machines", `${over} of ${s.vms || items.length}`, "finished"], s.written > 0 && ["Written", fmt(s.written), "The rest was the same already"]].filter(Boolean);
+  const hold = s.stopping ? "Cancelling. It stops after the current step and removes the snapshot." : s.paused ? `Paused by ${s.paused.by}. It continues by itself around ${at(s.paused.until)}, because the snapshot of the VM grows while it waits.` : s.now;
+  return h("div.gauge", null, hold && h("p", { role: "status" }, hold), meter(p), h("dl", null, facts.map(([a, b, c]) => h("div", null, h("dt", null, a), h("dd", null, b, c && h("div.small.quiet", null, c))))));
 }
 async function watchRun(id) {
   $("dialog")?.close();
@@ -809,11 +821,11 @@ async function watchRun(id) {
     const r = await get(`/api/runs/${id}`), live = ["running", "queued"].includes(r.status), moved = (r.stats.work || 0) + (r.stats.done || 0);
     $("h2", d).textContent = r.title;
     const log = h("div.log", { tabindex: "0", "aria-label": "Log" }, r.log.map((l) => h("div", null, h("span.quiet", null, new Date(l.ts * 1000).toLocaleTimeString()), h(`span${l.level === "error" ? ".bad" : l.level === "warning" ? ".warn" : ""}`, null, l.msg))));
-    body.replaceChildren(h("p", null, state(r.status), r.error ? `: ${r.error}` : ""), ...(r.status === "running" ? [gauge(r)] : r.status === "queued" ? [h("p.quiet", null, "It starts when a running one has finished.")] : []),
+    body.replaceChildren(h("p", null, state(doing(r)), r.error ? `: ${r.error}` : ""), ...(r.status === "running" ? [gauge(r)] : r.status === "queued" ? [h("p.quiet", null, "It starts when a running one has finished.")] : []),
       ...(!live && r.ended && moved > 1e8 ? [h("p.small.quiet", null, `${fmt(moved)} in ${took(r.ended - r.started)}, ${fmt(moved / Math.max(1, r.ended - r.started))}/s on average`)] : []),
       h("p.small.quiet", null, [kindOf(r.kind), r.user === "scheduler" ? "on schedule" : `by ${r.user}`, `started ${when(r.started)}`, r.ended && `took ${took(r.ended - r.started)}`, r.stats.repo && `to ${r.stats.repo}`].filter(Boolean).join(", ")),
       ...(r.stats.items?.length ? [table(["VM", "Result", "Took", "Read", "New data"], r.stats.items.map((i) => h("tr", null, td(h("b", null, i.name), i.size > 0 && h("div.small.quiet", null, fmt(i.size))), td(state(i.status), i.status === "running" && [mini(i), i.now && percent(i) != null && h("div.small.quiet", null, i.now)], i.error ? h("div.small", null, i.error) : i.consistency && h("div.small.quiet", null, `${CONSISTENT[i.consistency]}, ${i.incremental ? "changed blocks only" : "everything read"}`)), td(i.seconds ? took(i.seconds) : ""), td(i.read != null ? fmt(i.read) : ""), td(i.stored != null ? fmt(i.stored) : ""))), "")] : []), r.log.length > 0 && log,
-      h("div.row", null, live && can("run") && btn("Cancel", () => post(`/api/runs/${id}/cancel`), "danger"), !live && r.stats.next && btn("Show the move to storage", async () => watchRun(r.stats.next), "main"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")));
+      h("div.row", null, live && runButtons(r, () => {}), !live && r.stats.next && btn("Show the move to storage", async () => watchRun(r.stats.next), "main"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")));
     log.scrollTop = log.scrollHeight;
     if (!live) break;
     await new Promise((x) => setTimeout(x, 1200));

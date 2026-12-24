@@ -466,3 +466,71 @@ def test_what_is_left_out_is_named_with_the_reason(env):
     assert row()["skip"] == "never" and "Settings" in row()["why"]
     spec = json.loads(e.db.one("SELECT spec FROM jobs WHERE id=?", chosen)["spec"])
     assert e.engine.left_out(spec) == [e.vm.name] and not e.engine.select_vms(spec)
+
+
+def slowed(e, monkeypatch, j):
+    """Start a job that reads slowly, and wait until it is reading."""
+    monkeypatch.setattr(e.engine.pacer, "wait", lambda n, cancel: cancel.wait(0.1))
+    n = e.engine.run_job(j, "t")
+    run = e.engine.active[n]
+    until(lambda: run.stats["done"] > 3 * MB)
+    return n, run
+
+
+def until(true, seconds=20):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "that never happened"
+        time.sleep(0.02)
+
+
+def test_a_job_can_be_paused_and_goes_on_where_it_was(env, monkeypatch):
+    e = env
+    want = fill(e, 0, 22 * MB)
+    n, run = slowed(e, monkeypatch, job(e, workers=2))
+    run.pause("alex")
+    time.sleep(0.3)
+    at = run.stats["done"]
+    time.sleep(1)
+    assert run.stats["done"] == at < run.stats["total"] and run.stats["paused"]["by"] == "alex"
+    assert run.pace()["speed"] is None and e.engine.busy(), "an update has to wait"
+    run.resume("Continued by alex")
+    r = e.wait(n)
+    assert content(e, latest(e))[: len(want)] == want
+    said, stats = str(e.db.q("SELECT msg FROM runlog WHERE run=?", n)), json.loads(r["stats"])
+    assert "Paused by alex" in said and "Continued by alex" in said and "paused" not in stats and stats["idle"] >= 1
+    assert latest(e)["seconds"] < r["ended"] - r["started"] - 0.9, "waiting is not part of how long a backup takes"
+
+
+def test_a_pause_ends_by_itself(env, monkeypatch):
+    fill(env, 0, 20 * MB)
+    n, run = slowed(env, monkeypatch, job(env))
+    monkeypatch.setattr("vmbackup.engine.HOLD", 0.5)
+    run.pause("alex")
+    env.wait(n)
+    assert "Continued by itself" in str(env.db.q("SELECT msg FROM runlog WHERE run=?", n))
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_job_can_be_cancelled(env, monkeypatch, paused):
+    e = env
+    fill(e, 0, 22 * MB)
+    n, run = slowed(e, monkeypatch, job(e))
+    if paused:
+        run.pause("alex")
+    run.stop("alex")
+    r = e.wait(n, ("cancelled",))
+    assert json.loads(r["stats"])["items"][0]["status"] == "cancelled" and "stopping" not in r["stats"]
+    assert not e.vc.own_snapshots(e.vc.vm(e.vm.moref)) and not e.db.q("SELECT 1 FROM inflight"), "nothing is left on the VM"
+    assert not e.engine.repo(1).list_points(e.vm.instance_uuid)
+    with pytest.raises(EngineError, match="being cancelled"):
+        run.pause("alex")
+
+
+def test_progress_counts_vms_that_have_not_started():
+    from vmbackup.engine import Run
+
+    run = Run(None, 1)
+    assert run.percent() is None
+    run.stats.update(vms=4, items=[{"status": "success"}, {"status": "running", "done": 5, "total": 10}])
+    assert run.percent() == 37.5

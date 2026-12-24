@@ -51,7 +51,7 @@ public partial class MainWindow : Window
         }
         (client, me, lastSeenRun) = (w.Client, w.Me, -1);
         Who.Text = $"Signed in as {me.Name} ({me.Role})";
-        RunButton.IsEnabled = CancelButton.IsEnabled = me.Can.Contains("run");
+        RunButton.IsEnabled = me.Can.Contains("run");
         tray.Visible = true;
         timer.Start();
         _ = RefreshAsync(true);
@@ -113,7 +113,8 @@ public partial class MainWindow : Window
             {
                 (vms, points) = (await client.GetAsync<List<Vm>>("api/vms"), await client.GetAsync<List<Point>>("api/points"));
                 var scope = vms.Where(v => !v.Excluded).ToList();
-                Headline.Text = $"{scope.Count(v => v.Status == "Protected")} of {scope.Count} virtual machines are protected";
+                Headline.Text = $"{scope.Count(v => v.Status == "Protected")} of {scope.Count} virtual machines are protected"
+                    + (scope.Count < vms.Count ? $", {vms.Count - scope.Count} excluded" : "");
                 ShowVms();
             }
             if (Tabs.SelectedIndex == 2) await ShowRunAsync();
@@ -189,7 +190,15 @@ public partial class MainWindow : Window
     private async void OnCancelRun(object sender, RoutedEventArgs e)
     {
         if (client is null || Runs.SelectedItem is not Run { Live: true } r) return;
-        await Try(() => client.PostAsync<object>($"api/runs/{r.Id}/cancel"));
+        if (System.Windows.MessageBox.Show(this, $"Cancel {r.Title}? VMs that are finished keep their new backup.", Title, MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        await Try(async () => { await client.PostAsync<object>($"api/runs/{r.Id}/cancel"); await RefreshAsync(true); });
+    }
+
+    private async void OnPauseRun(object sender, RoutedEventArgs e)
+    {
+        if (client is null || Runs.SelectedItem is not Run r || PauseButton.Tag is not string what) return;
+        await Try(async () => { await client.PostAsync<object>($"api/runs/{r.Id}/{what}"); await RefreshAsync(true); });
     }
 
     private async void OnRun(object sender, SelectionChangedEventArgs e) => await Try(ShowRunAsync);
@@ -201,6 +210,11 @@ public partial class MainWindow : Window
         if ((Runs.SelectedItem as Run)?.Id != full.Id) return;
         Progress.Value = full.Live ? full.Percent : 100;
         PaceText.Text = full.Pace;
+        var may = me?.Can.Contains("run") == true;
+        PauseButton.Tag = full.PauseAction;
+        PauseButton.Content = full.Paused ? "Resume this run" : "Pause this run";
+        PauseButton.IsEnabled = may && full.PauseAction is not null;
+        CancelButton.IsEnabled = may && full.Live && !full.Stats.Stopping;
         var lines = full.Stats.Items.Select(i => $"{i.Name}: {VmBackup.Text.State(i.Status)} {i.Error}")
             .Concat((full.Log ?? []).Select(l => $"{VmBackup.Text.When(l.Ts)}  {l.Msg}"));
         LogText.Text = string.Join(Environment.NewLine, lines);

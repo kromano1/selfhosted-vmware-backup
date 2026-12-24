@@ -34,22 +34,29 @@ public sealed record Job(int Id, string Name, bool Enabled, double? NextRun, Las
 
 public sealed record RunItem(string Name, string Status, string? Error);
 public sealed record RunStats(long Read, long Stored, long Total, long Done, IReadOnlyList<RunItem> Items,
-    long? Speed = null, long? Left = null, bool More = false, string? Now = null, long? Elapsed = null);
+    long? Speed = null, long? Left = null, bool More = false, string? Now = null, long? Elapsed = null, double? Percent = null, int Vms = 0,
+    Hold? Paused = null, bool Stopping = false, bool CanPause = false);
+/// <summary>Who paused a run, and when it goes on by itself.</summary>
+public sealed record Hold(string By, double Until);
 public sealed record LogLine(double Ts, string Level, string Msg);
 
 public sealed record Run(long Id, string Kind, string Title, string Status, double Started, double? Ended, string User, string Error,
     RunStats Stats, IReadOnlyList<LogLine>? Log, bool Download)
 {
     public bool Live => Status is "running" or "queued";
-    public string State => Text.State(Status);
+    public bool Paused => Live && Stats is { Paused: not null, Stopping: false };
+    /// <summary>What the button does: a paused run can go on, and only some work can wait.</summary>
+    public string? PauseAction => Status != "running" || Stats.Stopping || !Stats.CanPause ? null : Paused ? "resume" : "pause";
+    public string State => !Live ? Text.State(Status) : Stats.Stopping ? "Cancelling" : Paused ? "Paused" : Text.State(Status);
     public string StartedText => Text.When(Started);
     /// <summary>How far, how fast and how much longer, once the server can tell.</summary>
-    public string Pace => !Live ? "" : string.Join("\n", new[] { Stats.Now, Numbers }.Where(x => !string.IsNullOrEmpty(x)));
+    public string Pace => !Live ? "" : string.Join("\n", new[] { Paused ? $"Paused by {Stats.Paused!.By}. It continues by itself {Text.When(Stats.Paused.Until)}" : Stats.Now, Numbers }.Where(x => !string.IsNullOrEmpty(x)));
     private string Numbers => Stats.Total <= 100 ? (Stats.Done > 0 ? $"{Text.Size(Stats.Done)} so far" : "")
-        : $"{Percent:0}%, {Text.Size(Stats.Done)} of {Text.Size(Stats.Total)}"
+        : $"{Percent:0}%, {Text.Size(Stats.Done)} {(Stats.More ? "so far" : $"of {Text.Size(Stats.Total)}")}"
+        + (Stats.Vms > 1 ? $", VM {Math.Clamp(Stats.Items.Count, 1, Stats.Vms)} of {Stats.Vms}" : "")
         + (Stats.Speed is { } s ? $", {Text.Size(s)}/s" : "")
-        + (Stats.Left is { } l ? $", {Text.Left(l)}{(Stats.More ? " for what has started so far" : "")}" : "");
-    public double Percent => Stats.Total > 0 ? Math.Min(100, 100.0 * Stats.Done / Stats.Total) : 0;
+        + (Stats.Left is { } l && !Stats.More ? $", {Text.Left(l)}" : "");
+    public double Percent => Stats.Percent ?? (Stats.Total > 0 ? Math.Min(100, 100.0 * Stats.Done / Stats.Total) : 0);
 }
 
 public sealed record Started(long Run);

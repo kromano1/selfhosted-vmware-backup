@@ -1251,7 +1251,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             return json.loads(r["stats"])
         with run._m:
             s = json.loads(json.dumps(run.stats))  # it changes while it is read
-        return {**s, **run.pace(), "elapsed": round(time.time() - r["started"])}
+        return {**s, **run.pace(), "percent": run.percent(), "elapsed": round(time.time() - r["started"])}
 
     @app.get("/api/runs")
     def runs(u=View, limit: int = 100):
@@ -1280,9 +1280,25 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.post("/api/runs/{rid}/cancel")
     def cancel(rid: int, req: Request, u=Run):
-        if rid in engine.active:
-            engine.active[rid].cancel.set()
+        if run := engine.active.get(rid):
+            run.stop(u["name"])
             log(req, u, "run cancelled", str(rid))
+        return {"ok": True}
+
+    @app.post("/api/runs/{rid}/pause")
+    def pause(rid: int, req: Request, u=Run):
+        run = engine.active.get(rid)
+        if not run or not run.stats.get("can_pause"):
+            raise EngineError("Only a backup job that is running can be paused")
+        run.pause(u["name"])
+        log(req, u, "run paused", str(rid))
+        return {"until": run.until}
+
+    @app.post("/api/runs/{rid}/resume")
+    def resume(rid: int, req: Request, u=Run):
+        if run := engine.active.get(rid):
+            run.resume(f"Continued by {u['name']}")
+            log(req, u, "run continued", str(rid))
         return {"ok": True}
 
     @app.get("/api/runs/{rid}/download")

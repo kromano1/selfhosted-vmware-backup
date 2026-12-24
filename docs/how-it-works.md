@@ -15,6 +15,15 @@ Every restore point is complete by itself. There is no chain of incrementals to 
 
 Every seven days (you can change this) all allocated blocks are read again, in case vSphere's change tracking missed something. Deduplication means this stores almost nothing.
 
+### Pausing and cancelling
+
+A running job has **Pause** and **Cancel** buttons on the Jobs page, in the window about the run and in the Windows app.
+
+- **Pause** stops reading at once and keeps what was read. **Resume** goes on at the same place. The VM being read keeps its snapshot meanwhile, and a snapshot grows while the VM writes, so a paused job continues by itself after 4 hours. Resume it and pause it again for another 4 hours. An update of the server waits for a paused job.
+- **Cancel** ends the run. VMs that are finished keep their new backup, the one being read gets none, and its snapshot is removed. Older backups are not touched, and the job runs again at its next time.
+
+Restores, offsite copies and guest agent backups can be cancelled, but not paused.
+
 ## The repository
 
 ```

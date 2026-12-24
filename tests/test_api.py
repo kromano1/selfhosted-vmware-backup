@@ -381,6 +381,13 @@ def test_agent_protocol_end_to_end(world, https):
     engine.repo(rid).collect_garbage()
     assert engine.repo(rid).verify_point(engine.repo(rid).load_point("agent-1", pts[0]["id"]))["errors"] == []
 
+    s = a.c.post("/agent/v1/begin", json=info, headers=h).json()
+    assert "can be paused" in str(a("POST", f"/api/runs/{s['run']}/pause", status=409)), "the work is done elsewhere"
+    a("POST", f"/api/runs/{s['run']}/cancel")
+    r = a.c.put(f"/agent/v1/runs/{s['run']}/volumes/0/blocks/0", content=data[0], headers=raw)
+    assert r.status_code == 400 and "cancelled in the console" in r.text
+    assert a("GET", f"/api/runs/{s['run']}")["status"] == "cancelled" and len(engine.points(rid)) == 2
+
     evil = {"Authorization": f"Bearer {other['token']}"}
     assert a.c.get("/agent/v1/points", headers=evil).json() == [], "agents cannot see each other's backups"
     assert a.c.get("/api/jobs", headers=h).status_code == 401, "an agent token is useless on the main API"

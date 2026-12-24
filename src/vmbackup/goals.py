@@ -83,7 +83,8 @@ def speeds(db) -> dict:
     for kind, name in (("restore", "restores"), ("backup", "backups")):
         for r in db.q("SELECT started,ended,stats FROM runs WHERE kind=? AND status IN ('success','warning') "
                       "ORDER BY id DESC LIMIT 20", kind):  # fmt: skip
-            s, t = json.loads(r["stats"]), r["ended"] - r["started"]
+            s = json.loads(r["stats"])
+            t = r["ended"] - r["started"] - s.get("idle", 0)
             n = s.get("read", 0) if kind == "backup" else s.get("work", 0) + s.get("done", 0)
             if n > 1e9 and t > 5:
                 return {**out, "rate": n / t, "rate_from": name}
