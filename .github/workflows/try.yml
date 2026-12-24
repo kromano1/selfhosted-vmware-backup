@@ -1,0 +1,16 @@
+name: Try rsync
+on: {push: {branches: [try-tailscale]}}
+permissions: {contents: read}
+jobs:
+  try:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - run: |
+          rsync --version | head -2; which rsync; ls -l "$(which rsync)"
+          mkdir -p a b c d; head -c 200M /dev/urandom > a/x; head -c 200M /dev/urandom > a/y
+          printf 'x\ny' | rsync -t --omit-dir-times --partial-dir=.partial --info=progress2,name0 --files-from=- a/ b/ | od -c | head -12
+          echo; echo "-- without partial"; printf 'x\ny' | rsync -t --info=progress2,name0 --files-from=- a/ c/ | od -c | head -8
+          echo "-- old way"; rsync -rt --info=progress2,name0 --no-inc-recursive a/ d/ | od -c | head -8
+          rm -rf b c d; mkdir b; printf 'x\ny' | rsync -t --info=progress2 --files-from=- a/ b/ | od -c | head -6
+          rm -rf b; mkdir b; printf 'x\ny' | rsync -t --progress --outbuf=L --files-from=- a/ b/ | od -c | head -6
