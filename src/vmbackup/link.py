@@ -26,11 +26,19 @@ until apk info -e $need >/dev/null || apk add -q --no-cache $need; do
   say "Cannot download what this needs. Trying again in 30 seconds."
   sleep 30
 done
-echo "$KEY" >/run/key; echo "$SHARED" >/run/shared; echo "backup:$PASSWORD" >/run/password
+echo "backup:$PASSWORD" >/run/password
 ip link del wg0 2>/dev/null || true
 ip link add wg0 type wireguard 2>/dev/null || { apk add -q --no-cache wireguard-go; wireguard-go wg0; }
-wg set wg0 private-key /run/key ${LISTEN:+listen-port "$LISTEN"} \
-  peer "$SERVER" preshared-key /run/shared allowed-ips "$THEIRS/32" persistent-keepalive 25
+wg setconf wg0 /dev/stdin <<END
+[Interface]
+PrivateKey = $KEY
+${LISTEN:+ListenPort = $LISTEN}
+[Peer]
+PublicKey = $SERVER
+PresharedKey = $SHARED
+AllowedIPs = $THEIRS/32
+PersistentKeepalive = 25
+END
 find_server() { [ -z "$ADDRESS" ] || wg set wg0 peer "$SERVER" endpoint "$ADDRESS" || say "Cannot find $ADDRESS"; }
 find_server
 ip address add "$OURS/32" dev wg0
