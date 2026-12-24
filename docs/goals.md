@@ -11,7 +11,7 @@ Choose both on the **RPO and RTO** page. Until you do, the defaults are a backup
 
 | Goal | Sets for new jobs |
 |---|---|
-| RPO under a day | A run every that many hours, and enough restore points for at least a day |
+| RPO under a day | A run every that many hours |
 | RPO of a day or a week | One run at the start time you choose |
 | RTO of an hour or less | Boot tests, because you then count on starting VMs from their backups |
 | RTO of 5 minutes | A powered-off replica as well |
@@ -19,6 +19,17 @@ Choose both on the **RPO and RTO** page. Until you do, the defaults are a backup
 You can adjust everything before you save. Jobs that already exist stay as they are. **Change these jobs** brings the ones that run too rarely in line, and never makes a job run less often.
 
 A job can have its own RPO and RTO. If a VM is in several jobs, the strictest goal counts, and the job that runs most often has to reach it.
+
+## How long backups are kept
+
+The same page holds two general numbers:
+
+- **Here, keep every backup for this many days** (14 to begin with). After that, one a day, a week, a month or a year can stay for longer. The newest few always stay, however old they are, so a job that has stopped running never loses its last backups.
+- **On the remote copy, keep backups for this many days** (30 to begin with). See [the offsite copy](offsite.md#how-long-backups-are-kept-there).
+
+New jobs, guest agents and remote copies follow these numbers. When you change them, everything that follows them changes too, and older backups go after the next run. A job, an agent or a remote copy can have its own numbers instead.
+
+Jobs from before version 1.4 keep the numbers they have. Choose **Give existing jobs these defaults** and tick **How long backups are kept and locked** to let them follow. Locked backups and the ones you chose to keep are never removed.
 
 ## How it is measured
 

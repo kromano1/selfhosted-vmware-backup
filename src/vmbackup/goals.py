@@ -15,16 +15,30 @@ HOUR = 3600
 BOOT = 120  # what the operating system itself needs to start, which nobody can measure from outside
 SLACK = 1800
 START = 60  # starting a VM from a backup, until this server has done it itself
+HOLD = 7  # days that a file stays on the remote copy after it disappeared here, even if it was old enough to go
 DEFAULTS = {
     "rpo_hours": 24, "rto_minutes": 240, "time": "01:17", "guest_mode": "prefer",
-    "retention": {"last": 7, "daily": 7, "weekly": 4, "monthly": 6, "yearly": 0},
+    "retention": {"days": 14, "last": 7, "daily": 0, "weekly": 4, "monthly": 6, "yearly": 0}, "remote_days": 30,
     "immutable_days": 7, "full_every_days": 7, "retries": 2, "retry_minutes": 10, "boot_test": False, "replica": False,
 }  # fmt: skip
 
 
 def load(db) -> dict:
-    saved = db.setting("goals")
-    return {**DEFAULTS, **(saved or {}), "set": saved is not None}
+    saved = db.setting("goals") or {}
+    return {**DEFAULTS, **saved, "retention": {**DEFAULTS["retention"], **saved.get("retention", {})}, "set": bool(saved)}
+
+
+def retention(db, policy: dict) -> dict:
+    """The rules of a job. One that follows the general default changes along with it."""
+    return load(db)["retention"] if policy.get("follow") else policy
+
+
+def remote_days(db, cfg: dict) -> tuple[int, int]:
+    """How many days a backup stays on the remote copy, and the days that anything stays there after it disappeared here."""
+    if "keep_days" not in cfg and "keep_deleted_days" in cfg:  # set up before version 1.4, and not changed since
+        return int(cfg["keep_deleted_days"]), int(cfg["keep_deleted_days"])
+    days = int(cfg.get("keep_days") or load(db)["remote_days"])
+    return days, min(HOLD, days)
 
 
 def gap(schedule: dict) -> float:
@@ -109,10 +123,17 @@ def status(engine) -> dict:
         last = db.one("SELECT started,ended FROM runs WHERE job=? AND status IN ('success','warning') ORDER BY id DESC LIMIT 1", j["id"])
         took = last["ended"] - last["started"] if last else 0
         jobs.append({"id": j["id"], "name": j["name"], "enabled": bool(j["enabled"]), "schedule": spec["schedule"], "rpo_hours": rpo,
-                     "own": bool(spec.get("rpo_hours")), "gap": None if most == float("inf") else most, "took": took,
+                     "own": bool(spec.get("rpo_hours")), "follows": bool(spec.get("retention", {}).get("follow")),
+                     "gap": None if most == float("inf") else most, "took": took,
                      "ok": most <= rpo or held.get(j["id"]) is False, "slow": took > rpo * HOUR,
                      "better": schedule_for(rpo, _start(spec["schedule"], g))})  # fmt: skip
-    return {"vms": vms, "jobs": jobs, "speeds": sp}
+    copies = []
+    for r in db.q("SELECT id,name FROM repos ORDER BY name"):
+        cfg = db.setting(f"offsite:{r['id']}") or {}
+        if cfg.get("enabled"):
+            follows = "keep_deleted_days" not in cfg and not cfg.get("keep_days")
+            copies.append({**r, "follows": follows, "keep": remote_days(db, cfg)[0]})
+    return {"vms": vms, "jobs": jobs, "speeds": sp, "copies": copies}
 
 
 def _replicas(engine) -> list[dict]:
@@ -134,7 +155,8 @@ def apply(engine, ids: list[int], parts: list[str]) -> list[str]:
         if "schedule" in parts and gap(spec["schedule"]) > rpo:
             spec["schedule"] = schedule_for(rpo, _start(spec["schedule"], g))
         if "keep" in parts:
-            spec.update(retention=dict(g["retention"]), immutable_days=g["immutable_days"], full_every_days=g["full_every_days"])
+            spec.update(retention={**g["retention"], "follow": True}, immutable_days=g["immutable_days"],
+                        full_every_days=g["full_every_days"])
         if "rest" in parts:
             spec.update(retries=g["retries"], retry_minutes=g["retry_minutes"], guest={**spec.get("guest", {}), "mode": g["guest_mode"]})
         if spec != json.loads(j["spec"]):

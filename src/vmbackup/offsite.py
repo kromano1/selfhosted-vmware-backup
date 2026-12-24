@@ -5,8 +5,8 @@ the far side never needs the passphrase. The result is an ordinary repository th
 the ``vmbackup recover`` command, can open.
 
 Order matters. New data goes first and restore points last, so an interrupted copy never lists a
-restore point it cannot restore. Files that disappear here are moved aside there, and really
-deleted only after a waiting period: an attacker who empties this repository does not empty that one.
+restore point it cannot restore. What disappears here stays there for the number of days that backups
+are kept on that side, so it holds more history, and whoever empties this repository does not empty that one.
 """
 
 from __future__ import annotations
@@ -22,10 +22,12 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
+from . import goals
 from .policy import next_run
 
 MARKER = ".vmbackup-offsite"
 GONE = ".deleted"
+LISTED = re.compile(r"^-\S+\s+[\d,.]+ (\d{4}/\d\d/\d\d) \d\d:\d\d:\d\d (.+)$")
 PATH = re.compile(r"^/[A-Za-z0-9._/@+-]{1,300}$")
 HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 USER = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$", re.I)
@@ -34,6 +36,14 @@ PROGRESS = re.compile(r"^\s*([\d,]+)\s+\d+%")
 
 class OffsiteError(Exception):
     pass
+
+
+class LinkDown(OffsiteError):
+    """The connection failed, as it now and then does over the internet. Worth trying again."""
+
+
+# Minutes to wait before each new try. It starts over whenever some data got through.
+WAITS = (1, 2, 5, 10, 15, 30)
 
 
 def _tool(name: str) -> str:
@@ -131,7 +141,8 @@ class Target:
             err.seek(0)
             text = err.read().strip()
         if p.returncode not in (0, 24):  # 24: a file vanished while copying, which clean-up can cause
-            raise OffsiteError(self.explain(p.returncode, text))
+            dropped = p.returncode in (10, 12, 30, 35, 255) and "Permission denied (" not in text and "key verification failed" not in text
+            raise (LinkDown if dropped else OffsiteError)(self.explain(p.returncode, text))
         return "".join(out)
 
     def explain(self, code: int, text: str) -> str:
@@ -169,10 +180,10 @@ def mirror(engine, run, repo, cfg: dict) -> None:
     # A missing marker means the share is not mounted. Copying anyway would fill the local disk.
     try:
         t.run(["--list-only"], f"{t.dest}/{MARKER}", None, check=run.check)
-    except OffsiteError as e:
-        if cfg["kind"] == "folder" or "failed or dropped" not in str(e):
-            raise OffsiteError(f"The offsite folder is not ready: {e}") from e
+    except LinkDown:
         raise
+    except OffsiteError as e:
+        raise OffsiteError(f"The offsite folder is not ready: {e}") from e
     if not (repo.path / "vmbackup-repo.json").exists():
         raise OffsiteError("The repository itself is not available")
     copy = ["-rt", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--no-inc-recursive",
@@ -182,8 +193,6 @@ def mirror(engine, run, repo, cfg: dict) -> None:
         copy.append("--checksum")  # a check found damage, which size and date alone would not reveal
     if cfg.get("mbit"):
         copy.append(f"--bwlimit={int(cfg['mbit']) * 1000 // 8}K")
-    aside = f"{t.dest}/{GONE}/{date.today().isoformat()}"
-    aside_path = aside.split(":", 1)[1] if cfg["kind"] == "ssh" else aside
     sent = 0
     with repo.lock.shared():  # clean-up here cannot remove packs while they are being copied
         run.now("Comparing both sides to see what is new")
@@ -204,17 +213,71 @@ def mirror(engine, run, repo, cfg: dict) -> None:
             t.run(copy, f"{src}{'/' if part.endswith('/') else ''}", f"{t.dest}/{part}", tick, run.check)
             sent += seen[0]
         engine.db.set_setting(deep, False)
-        # Now remove what is gone: restore points first, then the data only they needed.
-        run.now("Setting aside what was deleted here")
-        removed = 0
-        for part in ("points/", "packs/", "settings/"):
-            if (repo.path / part).exists():
-                out = t.run(["-r", "--delete", "--existing", "--ignore-existing", "--backup", f"--backup-dir={aside_path}/{part}",
-                             "--itemize-changes", "--exclude=.partial"], f"{repo.path / part}/", f"{t.dest}/{part}",
-                            check=run.check)  # fmt: skip
-                removed += sum(ln.startswith("*deleting") and not ln.rstrip().endswith("/") for ln in out.splitlines())
-    purged = _purge(t, int(cfg.get("keep_deleted_days", 30)), run)
-    run.log(f"Offsite copy finished: {sent / 1e6:.1f} MB sent, {removed} old files set aside, {purged} expired days removed")
+        run.now("Removing what has been kept there long enough")
+        keep, hold = goals.remote_days(engine.db, cfg)
+        extra, removed = _expire(engine, t, repo, keep, hold, run)
+    purged = _purge(t, int(cfg.get("keep_deleted_days", 30)), run)  # set aside by version 1.3 and older
+    run.log(f"Offsite copy finished: {sent / 1e6:.1f} MB sent, {removed + purged} expired files removed there, "
+            f"{extra} kept there that are gone here")  # fmt: skip
+
+
+def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, int]:
+    """Remove what is gone here and old enough there. Returns how many such files stay, and how many were removed.
+
+    A restore point goes when it is old enough. The data files it needs are not known here any more, but each of them
+    disappeared here after the restore point was made. So a data file that waits for the full time from its own
+    disappearance always outlives every restore point that needs it.
+    """
+    key, today, stay, done = f"offsite_gone:{repo.id}", date.today(), 0, 0
+    before, after = engine.db.setting(key) or {}, {}
+    listed = _listing(t, ("points", "packs", "settings"), run)
+    if listed["packs"] and not any(f.is_file() for f in (repo.path / "packs").rglob("*")):
+        run.log("There are no backups here any more, so nothing was removed from the offsite copy")
+        return sum(map(len, listed.values())), 0
+    for part, there in listed.items():
+        here = {str(f.relative_to(repo.path / part)) for f in (repo.path / part).rglob("*") if f.is_file()}
+        due = []
+        for name, made in there.items():
+            if name in here:
+                continue
+            gone = date.fromisoformat(before.get(f"{part}/{name}", today.isoformat()))
+            age, away = (today - made).days, (today - gone).days
+            if (age >= keep and away >= hold) if part == "points" else away >= max(keep, hold):
+                due.append(name)
+            else:
+                after[f"{part}/{name}"] = gone.isoformat()
+        stay += len(there.keys() - here) - len(due)
+        if due:
+            done += _delete(t, repo.path / part, part, due, run)
+    engine.db.set_setting(key, after)
+    return stay, done
+
+
+def _listing(t: Target, parts: tuple[str, ...], run) -> dict[str, dict[str, date]]:
+    """The files there, by part, with their dates. Asked for in one go: a part that was never copied is then no error."""
+    only = [f"--include=/{p}/***" for p in parts]
+    text = t.run(["-r", "--list-only", "--exclude=.partial", "--exclude=.*.tmp", *only, "--exclude=*"], f"{t.dest}/", None,
+                 check=run.check)  # fmt: skip
+    out: dict[str, dict[str, date]] = {p: {} for p in parts}
+    for ln in text.splitlines():
+        if (m := LISTED.match(ln)) and "/" in m[2]:
+            part, name = m[2].split("/", 1)
+            out[part][name] = date.fromisoformat(m[1].replace("/", "-"))
+    return out
+
+
+def _delete(t: Target, here: Path, part: str, names: list[str], run) -> int:
+    """Delete exactly these files there. Everything else is protected, whatever the difference between both sides."""
+    with tempfile.NamedTemporaryFile("w", suffix=".rules") as f:
+        for n in names:
+            if not re.fullmatch(r"[A-Za-z0-9._/@+-]+", n):
+                raise OffsiteError(f"Unexpected file name on the offsite NAS: {n[:80]!r}")
+            f.write(f"R /{n}\n")
+        f.write("P *\n")
+        f.flush()
+        out = t.run(["-r", "--delete", "--existing", "--ignore-existing", "--itemize-changes", f"--filter=merge {f.name}"],
+                    f"{here}/", f"{t.dest}/{part}/", check=run.check)  # fmt: skip
+    return sum(ln.startswith("*deleting") and not ln.rstrip().endswith("/") for ln in out.splitlines())
 
 
 def _news(t: Target, copy: list[str], repo) -> int:
@@ -278,14 +341,34 @@ def start(engine, rid: int, user: str, deep: bool = False) -> int:
 
     def work(run) -> None:
         if deep:
-            compare(engine, run, repo, cfg)
+            _persist(run, lambda: compare(engine, run, repo, cfg))
             return
-        mirror(engine, run, repo, cfg)
+        _persist(run, lambda: mirror(engine, run, repo, cfg))
         engine.db.set_setting(key, {**(engine.db.setting(key) or {}), "done": time.time()})
 
     r = engine.start("offsite", f"{'Check' if deep else 'Copy'} {name} offsite", user, work)
     engine.db.set_setting(key, {**state, "run": r})
     return r
+
+
+def _persist(run, copy) -> None:
+    """Try again after a dropped connection. What was sent already is kept on the other side, so each try goes on from there."""
+    tries = 0
+    while True:
+        before = run.stats["done"] + run.stats.get("work", 0)
+        try:
+            return copy()
+        except LinkDown as e:
+            if run.stats["done"] + run.stats.get("work", 0) > before:
+                tries = 0
+            if tries == len(WAITS):
+                raise
+            wait = WAITS[tries]
+            tries += 1
+            run.log(f"{e} Trying again in {wait} min.", "warning")
+            run.phase(f"The connection dropped. Trying again at {time.strftime('%H:%M', time.localtime(time.time() + wait * 60))}")
+            if run.cancel.wait(wait * 60):
+                run.check()
 
 
 def after_job(engine, rid: int) -> None:
@@ -319,5 +402,6 @@ def status(engine, rid: int) -> dict:
     cfg = engine.db.setting(f"offsite:{rid}") or {}
     st = engine.db.setting(f"offsite_state:{rid}") or {}
     last = engine.db.one("SELECT id,status,error,started,ended FROM runs WHERE id=?", st["run"]) if st.get("run") else None
-    return {**cfg, "last": last, "done": st.get("done"), "next": engine.db.setting(f"offsite_next:{rid}")}
+    return {**cfg, "keep": goals.remote_days(engine.db, cfg)[0], "last": last, "done": st.get("done"),
+            "next": engine.db.setting(f"offsite_next:{rid}")}  # fmt: skip
 

@@ -51,7 +51,9 @@ jobs:
         timeout-minutes: 30
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends python3-guestfs libguestfs-tools qemu-system-x86 qemu-utils linux-image-virtual libnfs-utils nfs-common rsync openssh-server
+          sudo apt-get install -yq --no-install-recommends python3-guestfs libguestfs-tools qemu-system-x86 qemu-utils linux-image-virtual libnfs-utils nfs-common rsync openssh-server slapd ldap-utils
+          sudo systemctl disable --now slapd || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.slapd || true  # it allows only the system's own directory
           sudo chmod 0644 /boot/vmlinuz*
           sudo chmod 0666 /dev/kvm || true
       - name: Install, checking every hash

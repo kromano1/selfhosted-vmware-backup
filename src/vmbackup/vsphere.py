@@ -654,7 +654,7 @@ class VCenter:
             else:
                 backing = D.VirtualEthernetCard.NetworkBackingInfo(deviceName=net.name, network=net)
             dev = allowed.get(nic["type"], D.VirtualVmxnet3)(key=-400 - n, backing=backing)
-            on = nic.get("connected", True) if as_before else bool(t.get("connect_nics"))
+            on = nic.get("connected", True) and not t.get("unplugged") if as_before else bool(t.get("connect_nics"))
             dev.connectable = D.VirtualDevice.ConnectInfo(startConnected=on, allowGuestControl=True, connected=False)
             if t.get("keep_mac") and nic.get("mac"):
                 dev.addressType, dev.macAddress = nic.get("address_type") or mac_type(nic["mac"]), nic["mac"]
@@ -801,6 +801,17 @@ class VCenter:
                 with contextlib.suppress(Exception):
                     call("DELETE", "/api/session", None, token)
             c.close()
+
+    def connect_nics(self, vm, on: bool) -> int:
+        """Whether a powered-off VM's network adapters are connected when it starts. Returns how many had to change."""
+        change = []
+        for d in vm.config.hardware.device:
+            if isinstance(d, vim.vm.device.VirtualEthernetCard) and d.connectable and bool(d.connectable.startConnected) != on:
+                d.connectable.startConnected = on
+                change.append(vim.vm.device.VirtualDeviceSpec(operation="edit", device=d))
+        if change:
+            self.wait(vm.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=change)))
+        return len(change)
 
     def power_on(self, vm) -> None:
         self.wait(vm.PowerOnVM_Task(), 600)

@@ -2,6 +2,15 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.4.0
+
+- Set in one place how many days backups are kept, here and on the remote copy. It is on the RPO and RTO page, and every job and copy that follows it changes along. Your existing jobs keep their own numbers until you let them follow.
+- The remote copy can now hold more history than this server. What expires here stays there, ready to restore, until its own number of days has passed.
+- Every way of restoring a VM can leave its network card disconnected: in place, somewhere else, started from the backup, and replicas. It is ticked for you while the original VM still exists, except for a restore in place and a replica.
+- Sign in with Active Directory, Samba, OpenLDAP or FreeIPA. Groups decide the role, connections are always encrypted, and your local administrator keeps working. See Settings, Users.
+- The offsite copy tries again by itself when the connection drops, for example over the internet, and no longer holds up other work meanwhile.
+- Tables fit better on a phone.
+
 ## 1.3.0
 
 - RPO and RTO have their own page in the menu. Choose how much work may be lost and how soon a VM must be back, and new jobs start with a schedule, retention and protection to match.

@@ -11,6 +11,7 @@ import pyotp
 from argon2 import PasswordHasher
 from argon2.exceptions import Argon2Error, InvalidHashError
 
+from . import directory
 from .db import Database
 
 ROLES = {
@@ -55,16 +56,48 @@ class Auth:
         )  # fmt: skip
 
     def set_password(self, uid: int, password: str, must_change: bool = False, keep: bytes = b"") -> None:
-        u = self.db.one("SELECT name FROM users WHERE id=?", uid)
+        u = self.db.one("SELECT name,source FROM users WHERE id=?", uid)
+        if u["source"] == "ldap":
+            raise AuthError("This password is kept in your directory. Change it there.", 409)
         check_password_rules(u["name"], password)
         self.db.x("UPDATE users SET pwhash=?, must_change=? WHERE id=?", _ph.hash(password), int(must_change), uid)
         self.db.x("DELETE FROM sessions WHERE user=? AND token<>?", uid, keep)
 
     def _verify(self, user: dict | None, password: str) -> bool:
+        if user and user["source"] == "ldap":
+            return self._from_directory(user["name"], password, "", user) is not None
         try:
             return _ph.verify(user["pwhash"] if user else _DUMMY, password) and user is not None
         except (Argon2Error, InvalidHashError):
             return False
+
+    def _from_directory(self, name: str, password: str, ip: str, known: dict | None = None) -> dict | None:
+        """Sign in with the directory. The account here holds the role, two-factor sign-in and the history."""
+        if not directory.is_on(self.db):
+            return None
+        try:
+            who, why = directory.sign_in(self.db, name, password)
+        except (directory.DirectoryError, OSError, ValueError) as e:
+            print(f"Directory sign-in failed: {e}", flush=True)
+            raise AuthError("Your directory cannot be reached now. An account that belongs to this server still works.", 503) from e
+        if not who:
+            self.db.audit(name[:64], ip or "-", "directory refused", why)
+            return None
+        if not who["role"]:
+            raise AuthError("Your account is not in a group that may use this server. Ask its administrator.", 403)
+        u = known or self.db.one("SELECT * FROM users WHERE name=?", who["name"])
+        if u and (u["source"] != "ldap" or u["ext"] != who["id"]):
+            raise AuthError("Another account with that name exists on this server. Ask an administrator to remove it first.", 409)
+        if not u:
+            uid = self.db.x("INSERT INTO users(name,role,pwhash,created,source,ext) VALUES(?,?,'',?,'ldap',?)",
+                            who["name"], who["role"], time.time(), who["id"])  # fmt: skip
+            self.db.audit(who["name"], ip or "-", "user added", f"from the directory, as {who['role']}")
+        else:
+            uid = u["id"]
+            if u["role"] != who["role"]:
+                self.db.x("UPDATE users SET role=? WHERE id=?", who["role"], uid)
+                self.db.audit(who["name"], ip or "-", "role changed", f"{u['role']} to {who['role']}, by the directory")
+        return self.db.one("SELECT * FROM users WHERE id=?", uid)
 
     # ------------------------------------------------------------------ throttling
 
@@ -133,10 +166,16 @@ class Auth:
     # ------------------------------------------------------------------ sessions
 
     def login(self, name: str, password: str, code: str, ip: str, agent: str) -> tuple[str, dict]:
-        keys = (f"u:{name.lower()}", f"ip:{ip}")
+        # EXAMPLE\sam, sam@example.lan and sam are one person, who gets one set of tries.
+        keys = (f"u:{name.lower().rsplit(chr(92), 1)[-1].split('@')[0]}", f"ip:{ip}")
         self._check_throttle(*keys)
         u = self.db.one("SELECT * FROM users WHERE name=?", name)
-        if not self._verify(u, password) or u["disabled"]:
+        if directory.is_on(self.db) and (not u or u["source"] == "ldap"):
+            u = self._from_directory(name, password, ip)
+            good = u is not None
+        else:
+            good = self._verify(u, password)
+        if not good or u["disabled"]:
             self._fail(*keys)
             raise AuthError("Wrong user name, password or code")
         if u["mfa"]:
@@ -162,7 +201,7 @@ class Auth:
         now = time.time()
         k = self.key(token)
         r = self.db.one(
-            "SELECT u.id,u.name,u.role,u.mfa,u.must_change,u.disabled,s.created,s.seen FROM sessions s"
+            "SELECT u.id,u.name,u.role,u.source,u.mfa,u.must_change,u.disabled,s.created,s.seen FROM sessions s"
             " JOIN users u ON u.id=s.user WHERE s.token=?", k,
         )  # fmt: skip
         if not r:

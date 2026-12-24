@@ -48,6 +48,7 @@ public partial class RestoreWindow : Window
             Host.SelectedItem = t.Hosts.FirstOrDefault(x => x.Id == origin.Host) ?? (t.Hosts.Count > 0 ? t.Hosts[0] : null);
             Store.SelectedItem = t.Datastores.FirstOrDefault(x => x.Id == origin.Datastore) ?? (t.Datastores.Count > 0 ? t.Datastores[0] : null);
             Net.SelectedIndex = 0;
+            Disconnected.IsChecked = origin.Exists;
             CodeRow.Visibility = me.Mfa ? Visibility.Visible : Visibility.Collapsed;
             AsInstant.IsEnabled = AsNew.IsEnabled = AsInPlace.IsEnabled = true;
         }
@@ -102,6 +103,7 @@ public partial class RestoreWindow : Window
                 await client.PostAsync<Started>("api/restore/in-place", new
                 {
                     repo = point.Repo, vm_key = point.VmKey, point = point.Id, vcenter, power_on = PowerOn.IsChecked == true,
+                    disconnect_nics = Unplugged.IsChecked == true,
                     proof = new { password = Password.Password, code = Code.Text.Trim() },
                 });
                 DialogResult = true;
@@ -112,7 +114,7 @@ public partial class RestoreWindow : Window
             var networks = same ? origin.Nics.Select((x, i) => (Key: $"{i}", x.Id)).ToDictionary(x => x.Key, x => x.Id) : null;
             if (same) net = origin.Nics.First(x => x.Id is not null).Id;
             string host = (Host.SelectedItem as Named)?.Id ?? throw new BackupException("Choose a host");
-            bool connect = Connect.IsChecked == true && net is not null;
+            bool connect = Disconnected.IsChecked != true && net is not null;
             string name = NewName.Text.Trim();
             if (AsInstant.IsChecked == true)
                 await client.PostAsync<Started>("api/instant", new

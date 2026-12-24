@@ -148,6 +148,14 @@ def test_in_place_brings_back_a_deleted_vm_as_it_was(env):
     assert not latest(e)["incremental"] and latest(e)["vm_key"] == key
     e.wait(e.engine.restore_in_place(1, key, p1["id"], e.vid, False, "t"))
     assert e.storage.path(big.file).read_bytes() == first
+    assert nics(e.vc.vm(info.moref))[0].connectable.startConnected, "in place changes no settings"
+    e.wait(e.engine.restore_in_place(1, key, p1["id"], e.vid, True, "t", unplugged=True))
+    vm = e.vc.vm(info.moref)
+    assert not nics(vm)[0].connectable.startConnected and vm.runtime.powerState == "poweredOn" and network(vm) == was["net"]
+    e.vc.destroy(vm)
+    e.wait(e.engine.restore_in_place(1, key, p2["id"], e.vid, False, "t", unplugged=True))
+    vm = e.vc.vm(next(v for v in e.vc.list_vms() if v.instance_uuid == key).moref)
+    assert not nics(vm)[0].connectable.startConnected and network(vm) == was["net"], "the card is there, but not connected"
     assert sum(v.instance_uuid == key for v in e.vc.list_vms()) == 1
 
 

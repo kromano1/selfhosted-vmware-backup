@@ -14,7 +14,7 @@ import time
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import __version__, alerts, guestfs, instant, update
+from . import __version__, alerts, directory, guestfs, instant, update
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -101,6 +101,7 @@ def save_settings(engine, rid: int) -> None:
         "creds": {r["id"]: db.unseal(r["password"], f"cred:{r['id']}") for r in db.q("SELECT * FROM creds")},
         "totp": {r["id"]: db.unseal(r["totp"], f"totp:{r['id']}") for r in db.q("SELECT * FROM users") if r["totp"]},
         "alerts": alerts.export_secrets(db),
+        "ldap": db.unseal(bytes.fromhex(ldap["sealed"]), "ldap") if (ldap := db.setting("ldap")) else None,
     }
     body = json.dumps({"version": __version__, "sql": out.getvalue(), "secrets": stored}).encode()
     kdf = {"t": 3, "m": 262144, "p": 4, "salt": secrets.token_hex(16)}
@@ -123,6 +124,7 @@ def load_settings(path, passphrase: str, db) -> None:
     src.executescript(body["sql"])
     with db.lock:
         src.backup(db.c)
+        db.upgrade()
     src.close()
     s = body["secrets"]
     for r in db.q("SELECT id,host FROM vcenters"):
@@ -136,6 +138,8 @@ def load_settings(path, passphrase: str, db) -> None:
     for r in db.q("SELECT id FROM users WHERE totp IS NOT NULL"):
         db.x("UPDATE users SET totp=? WHERE id=?", db.seal(s["totp"][str(r["id"])], f"totp:{r['id']}"), r["id"])
     alerts.import_secrets(db, s.get("alerts", {}))
+    if s.get("ldap") and (ldap := db.setting("ldap")):
+        db.set_setting("ldap", {**ldap, "sealed": db.seal(s["ldap"], "ldap").hex()})
     if old := db.setting("notify"):  # a copy made by version 1.1 or older
         old.pop("smtp_password", None)
         db.set_setting("notify", old)
@@ -217,6 +221,10 @@ def self_check(engine) -> list[dict]:
 
     users = db.q("SELECT role,mfa,disabled,name FROM users WHERE disabled=0")
     rule("Every account uses two-factor sign-in", all(u["mfa"] for u in users), "Each user can turn it on under Account.", "account")
+    if directory.is_on(db):
+        safe = any(u["role"] == "admin" and u["source"] == "local" and u["mfa"] for u in db.q("SELECT * FROM users WHERE disabled=0"))
+        rule("A local administrator with two-factor sign-in exists", safe,
+             "It is your way in when the directory is down or taken over.", "users")  # fmt: skip
     rule("No more than three administrators", sum(u["role"] == "admin" for u in users) <= 3, "Give others smaller roles.", "users")
     rule("A second person must approve deletions", db.setting("four_eyes", False),
          "Turn on approvals in Settings once two administrators exist.", "general")  # fmt: skip

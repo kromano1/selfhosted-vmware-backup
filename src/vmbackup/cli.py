@@ -191,7 +191,7 @@ def admin(a) -> int:
         load_settings(Path(a.file), _passphrase(), db)
         print("Settings restored. Start the service and sign in with your old account.")
         return 0
-    u = db.one("SELECT id,name FROM users WHERE name=?", a.user or "")
+    u = db.one("SELECT id,name,source FROM users WHERE name=?", a.user or "")
     if not u:
         print("User not found", file=sys.stderr)
         return 1

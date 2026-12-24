@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyVmomi import vmodl
 from starlette.background import BackgroundTask
 
-from . import __version__, alerts, apps, goals, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
+from . import __version__, alerts, apps, directory, goals, guestfs, instant, offsite, report, storage, update, vcenter_role, viewer, watch
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
@@ -74,6 +74,34 @@ class UserEdit(M):
     password: Secret | None = None
     reset_mfa: bool = False
     proof: Proof
+
+
+class LdapIn(M):
+    enabled: bool = True
+    kind: Literal["ad", "ldap"] = "ad"
+    servers: Annotated[list[Annotated[str, Field(max_length=260)]], Field(max_length=6)]
+    security: Literal["ldaps", "starttls"] = "ldaps"
+    ca: Annotated[str, Field(max_length=40000)] = ""
+    fingerprints: Annotated[list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]], Field(max_length=6)] = []
+    base: Annotated[str, Field(min_length=3, max_length=500, pattern=r"^[^\x00-\x1f]+$")]
+    attribute: Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9-]{0,63}$")] = "uid"
+    user: Annotated[str, Field(min_length=1, max_length=500, pattern=r"^[^\x00-\x1f]+$")]
+    password: Secret = ""
+    groups: dict[Literal["admin", "restorer", "operator", "viewer"], Annotated[str, Field(max_length=500)]]
+
+
+class LdapSave(LdapIn):
+    proof: Proof
+
+
+class LdapTry(LdapIn):
+    try_name: Annotated[str, Field(max_length=128)] = ""
+    try_password: Secret = ""
+
+
+class LdapLook(M):
+    servers: Annotated[list[Annotated[str, Field(max_length=260)]], Field(max_length=6)]
+    security: Literal["ldaps", "starttls"] = "ldaps"
 
 
 class PasswordChange(M):
@@ -137,6 +165,8 @@ class Guest(M):
 
 
 class Retention(M):
+    follow: bool = False  # use the general default, also when that changes later
+    days: Annotated[int, Field(ge=0, le=3650)] = 0
     last: Annotated[int, Field(ge=1, le=1000)] = 7
     daily: Annotated[int, Field(ge=0, le=1000)] = 0
     weekly: Annotated[int, Field(ge=0, le=1000)] = 0
@@ -204,6 +234,7 @@ class GoalsIn(M):
     time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "01:17"
     guest_mode: Literal["require", "prefer", "off"] = "prefer"
     retention: Retention
+    remote_days: Annotated[int, Field(ge=1, le=3650)] = 30
     immutable_days: Annotated[int, Field(ge=0, le=3650)] = 7
     full_every_days: Annotated[int, Field(ge=0, le=365)] = 7
     retries: Annotated[int, Field(ge=0, le=5)] = 2
@@ -253,6 +284,7 @@ class RestoreInPlace(PointRef):
     host: str | None = None  # only for a deleted VM whose old place is not known or gone
     datastore: str | None = None
     new_tpm: bool = False
+    disconnect_nics: bool = False
     proof: Proof
 
 
@@ -361,7 +393,7 @@ class OffsiteIn(M):
     time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "03:00"
     days: list[Annotated[int, Field(ge=0, le=6)]] = []
     mbit: Annotated[int, Field(ge=0, le=100000)] = 0
-    keep_deleted_days: Annotated[int, Field(ge=1, le=3650)] = 30
+    keep_days: Annotated[int, Field(ge=1, le=3650)] | None = None  # None: the general default
     proof: Proof
 
 
@@ -413,7 +445,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return r
 
     for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
-                        (instant.InstantError, 409), (offsite.OffsiteError, 409),
+                        (instant.InstantError, 409), (offsite.OffsiteError, 409), (directory.DirectoryError, 409),
                         (update.UpdateError, 409), (alerts.AlertError, 409),
                         (storage.StorageError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
 
@@ -579,7 +611,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.get("/api/me")
     def me(u: dict = Depends(partial)):
         required = bool(db.setting("require_mfa", False))
-        return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "must_change": bool(u["must_change"]),
+        return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "source": u["source"], "must_change": bool(u["must_change"]),
                 "mfa_required": required, "need_mfa": required and not u["mfa"], "can": sorted(ROLES[u["role"]]),
                 "version": __version__, "fingerprint": fingerprint,
                 "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
@@ -618,7 +650,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/users")
     def users(u=Admin):
-        return db.q("SELECT id,name,role,mfa,disabled,created FROM users ORDER BY name")
+        return db.q("SELECT id,name,role,mfa,disabled,created,source FROM users ORDER BY name")
 
     @app.post("/api/users")
     def add_user(b: UserIn, req: Request, u=Admin):
@@ -630,7 +662,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return {"id": uid}
 
     def _last_admin(uid: int) -> bool:
-        return not db.one("SELECT 1 FROM users WHERE role='admin' AND disabled=0 AND id<>?", uid)
+        """Whether this is the only administrator that works without the directory. One such account always stays."""
+        return not db.one("SELECT 1 FROM users WHERE role='admin' AND source='local' AND disabled=0 AND id<>?", uid)
 
     @app.patch("/api/users/{uid}")
     def edit_user(uid: int, b: UserEdit, req: Request, u=Admin):
@@ -638,7 +671,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         t = db.one("SELECT * FROM users WHERE id=?", uid)
         if not t:
             raise HTTPException(404, "User not found")
-        if t["role"] == "admin" and (b.disabled or (b.role and b.role != "admin")) and _last_admin(uid):
+        if t["source"] == "ldap" and (b.password or (b.role and b.role != t["role"])):
+            raise AuthError("The directory decides this account's password and role. Change it there.", 409)
+        if t["role"] == "admin" and t["source"] == "local" and (b.disabled or (b.role and b.role != "admin")) and _last_admin(uid):
             raise AuthError("At least one administrator must remain", 409)
         if b.role:
             db.x("UPDATE users SET role=? WHERE id=?", b.role, uid)
@@ -656,11 +691,49 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.post("/api/users/{uid}/delete")
     def delete_user(uid: int, b: Only, req: Request, u=Admin):
         prove(req, u, b.proof, "delete user")
-        if uid == u["id"] or _last_admin(uid):
+        t = db.one("SELECT name,source FROM users WHERE id=?", uid)
+        if uid == u["id"] or (t and t["source"] == "local" and _last_admin(uid)):
             raise AuthError("You cannot delete this account", 409)
-        t = db.one("SELECT name FROM users WHERE id=?", uid)
         db.x("DELETE FROM users WHERE id=?", uid)
         log(req, u, "user deleted", t["name"] if t else str(uid))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ directory sign-in
+
+    @app.get("/api/ldap")
+    def ldap(u=Admin):
+        return directory.public(db)
+
+    @app.post("/api/ldap/certificates")
+    def ldap_certificates(b: LdapLook, u=Admin):
+        return directory.certificates(directory.names(b.model_dump()))
+
+    @app.post("/api/ldap/try")
+    def ldap_try(b: LdapTry, req: Request, u=Admin):
+        auth._check_throttle("ldap-try")
+        d = b.model_dump()
+        name, password = d.pop("try_name").strip(), d.pop("try_password")
+        r = directory.check(db, directory.draft(db, d), name, password)
+        if r.get("password") is False:
+            auth._fail("ldap-try")  # not a place to guess passwords either
+        log(req, u, "directory sign-in tested", name)
+        return r
+
+    @app.put("/api/ldap")
+    def ldap_save(b: LdapSave, req: Request, u=Admin):
+        prove(req, u, b.proof, "directory sign-in")
+        if not b.enabled:
+            if c := directory.load(db):
+                db.set_setting("ldap", {**c, "enabled": False})
+            db.x("DELETE FROM sessions WHERE user IN (SELECT id FROM users WHERE source='ldap')")
+            log(req, u, "directory sign-in turned off")
+            return {"ok": True}
+        c = directory.draft(db, b.model_dump())
+        c["groups"] = directory.check(db, c)["groups"]
+        directory.save(db, c)
+        # Whoever was let in under the old rules signs in again under the new ones.
+        db.x("DELETE FROM sessions WHERE token<>? AND user IN (SELECT id FROM users WHERE source='ldap')", u["key"])
+        log(req, u, "directory sign-in changed", f"{', '.join(c['servers'])}: " + "; ".join(f"{r} {g}" for r, g in c["groups"].items()))
         return {"ok": True}
 
     # ------------------------------------------------------------------ vCenter
@@ -988,13 +1061,14 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.put("/api/goals")
     def save_goals(b: GoalsIn, req: Request, u=Admin):
         prove(req, u, b.proof, "goals")
-        db.set_setting("goals", b.model_dump(exclude={"proof"}))
+        db.set_setting("goals", b.model_dump(exclude={"proof": True, "retention": {"follow"}}))
         try:
             db.set_setting("goals_told", sorted(goals.behind(engine)))  # the page shows these; an alert is for what changes
         except Exception as e:  # noqa: BLE001 - vCenter may be away, and the goals are saved all the same
             print(f"Recovery goals were not checked yet: {msg(e)}", flush=True)
-        log(req, u, "goals changed", f"RPO {goals.words(b.rpo_hours)}, RTO {b.rto_minutes} min")
-        return {"ok": True}
+        log(req, u, "goals changed", f"RPO {goals.words(b.rpo_hours)}, RTO {b.rto_minutes} min, "
+            f"kept {b.retention.days} days here and {b.remote_days} remotely")
+        return goals.load(db)
 
     @app.post("/api/goals/apply")
     def fit_jobs(b: FitJobs, req: Request, u=Admin):
@@ -1151,7 +1225,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.post("/api/restore/in-place")
     def in_place(b: RestoreInPlace, req: Request, u=Restore):
         prove(req, u, b.proof, f"restore {b.vm_key} in place")
-        rid = engine.restore_in_place(b.repo, b.vm_key, b.point, b.vcenter, b.power_on, u["name"], b.host, b.datastore, b.new_tpm)
+        rid = engine.restore_in_place(b.repo, b.vm_key, b.point, b.vcenter, b.power_on, u["name"], b.host, b.datastore, b.new_tpm,
+                                      b.disconnect_nics)  # fmt: skip
         log(req, u, "VM restore in place", f"{b.vm_key} to {b.point}")
         return {"run": rid}
 

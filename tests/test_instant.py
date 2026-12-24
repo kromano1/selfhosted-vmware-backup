@@ -114,6 +114,11 @@ def test_replica_follows_the_source(nfs):
     nic = next(d for d in vm.config.hardware.device if isinstance(d, vim.vm.device.VirtualEthernetCard)) if any(
         isinstance(d, vim.vm.device.VirtualEthernetCard) for d in vm.config.hardware.device) else None  # fmt: skip
     assert nic is None or nic.connectable.startConnected
+    if nic:
+        e.vc.power_off(vm, 0)
+        e.wait(e.engine.start("restore", "f", "t", lambda r: instant.failover(e.engine, r, rep["key"], False)))
+        nic = next(d for d in vm.config.hardware.device if isinstance(d, vim.vm.device.VirtualEthernetCard))
+        assert not nic.connectable.startConnected, "disconnected, also when it was connected the last time"
     r = e.wait(e.engine.run_job(j, "t"), ("failed",))
     assert "powered on, so it was not updated" in r["stats"], "a live failover is never overwritten"
     assert rep["uuid"] not in {v.instance_uuid for v in e.engine.select_vms({"vcenter": e.vid, "select": "all"})}

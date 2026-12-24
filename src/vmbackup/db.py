@@ -70,8 +70,16 @@ class Database:
         self.c.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.c.executescript(SCHEMA)
+        self.upgrade()
         self._aead = AESGCM(hashlib.blake2b(b"secrets", key=master, digest_size=32).digest())
         self._mac = hashlib.blake2b(b"audit", key=master, digest_size=32).digest()
+
+    def upgrade(self) -> None:
+        """Add what older databases do not have yet. Also for one that came back from a settings copy."""
+        have = {r["name"] for r in self.q("PRAGMA table_info(users)")}
+        for name, default in (("source", "local"), ("ext", "")):
+            if name not in have:
+                self.x(f"ALTER TABLE users ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
 
     def q(self, sql: str, *a) -> list[dict]:
         with self.lock:

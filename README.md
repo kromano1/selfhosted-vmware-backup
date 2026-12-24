@@ -35,6 +35,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - Look inside a backup and view files without downloading them
 - One disk, or files and folders, downloaded or copied into a running VM through VMware Tools
 - A SQL Server database or table, or an Exchange mailbox or folder *(experimental)*
+- Any of these with the network card left disconnected, to look at the VM first
 - Everything, from the repository alone, if the backup server is gone: [disaster recovery](docs/disaster-recovery.md)
 
 **Protect the backups**
@@ -45,12 +46,13 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - Standby replicas, ready to power on
 
 **Control**
-- [RPO and RTO](docs/goals.md) that set the defaults for jobs, show which VMs are within them, and alert when one falls behind
+- [RPO and RTO](docs/goals.md) that set the defaults for jobs, show which VMs are within them, and alert when one falls behind. One place to set how many days backups are kept, here and on the remote copy
 - Web console with search across everything, native Windows app and an HTTPS API
 - Automatic retries, a speed limit for working hours, and restore points you can keep for good
 - [Alerts](docs/alerts.md) to Discord, Slack, Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or a webhook
 - A daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
 - [Updates from the console](docs/updates.md), published only after every check passes, undone automatically if the new version does not start
+- Sign-in with [Active Directory or LDAP](docs/directory.md), with roles by group
 - Optional two-factor sign-in, four roles, second-person approval for deletions, and an audit log that shows tampering
 
 | Restore points for one VM | Choosing how to restore |

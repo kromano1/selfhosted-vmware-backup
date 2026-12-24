@@ -8,7 +8,8 @@
 - Publishing a version and a server picking it up with its Windows app, between real git repositories
 - The NFS server, with an independent NFS client library and mounted by the Linux kernel
 - Sign-in, roles, approvals and the audit log, plus a check that every API route needs a session
-- Offsite copies to a folder and over a real SSH connection: resuming order, held-back deletions, damage repair, a changed host key
+- Offsite copies to a folder and over a real SSH connection: resuming order, how long backups stay there, retries after a dropped connection, damage repair, a changed host key
+- Directory sign-in with a real OpenLDAP server: roles, wrong and empty passwords, certificates, a server that is down, people who leave
 - The guest agent on real Windows shadow copies and real Linux LVM snapshots
 - That every window of the Windows app opens, and that the running program can replace itself
 - On real Ubuntu 24.04 and 26.04 machines, with real NFS and SMB servers: finding, testing, connecting and removing shares through the console, backing up, reading back and cleaning up data on each, and reconnecting by itself
@@ -21,7 +22,12 @@
 - An update from the console, from 0.3.0 to 1.0.0
 - Starting a VM from its backup, with ESXi mounting it over NFS
 
+**Tried once by hand**
+- Directory sign-in with a Samba domain controller, which behaves like Active Directory: groups within groups, `EXAMPLE\sam` and `sam@example.lan`, disabled accounts, LDAPS and StartTLS
+
 **Not tested anywhere yet**
+- Directory sign-in with a Windows domain controller
+- An offsite copy over a real internet connection
 - Restoring a whole VM or a disk on real ESXi hosts, in place or somewhere else. The simulator has no guest OS, block data or change tracking, so those parts are stand-ins.
 - Alerts to the real services. Their message formats follow each service's documentation, so use **Send a test**.
 - ESXi 7

@@ -5,6 +5,7 @@ import socket
 import subprocess
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -455,7 +456,7 @@ def test_offsite_folder_copy(world, monkeypatch):
     db, engine, a, tmp, rid, repo, add = seeded(world)
     one, two = add("p1"), add("p2")
     far = tmp / "far"
-    body = {"kind": "folder", "path": str(far), "keep_deleted_days": 5}
+    body = {"kind": "folder", "path": str(far), "keep_days": 5}
     a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)}, 409)  # not mounted
     far.mkdir()
     r = a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)}, 409)
@@ -467,15 +468,43 @@ def test_offsite_folder_copy(world, monkeypatch):
     assert read_copy(copy, tmp, "p1") == one and read_copy(copy, tmp, "p2") == two
     finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/check")["run"])
 
-    # Deletions here are held back there.
+    # What is deleted here stays there, and can still be restored from there.
+    def sync():
+        return finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+
+    def later(days, old):
+        """Let time pass: files on the far side get older, and so does the note of when they disappeared here."""
+        key, then = f"offsite_gone:{repo.id}", (date.today() - timedelta(days=days)).isoformat()
+        db.set_setting(key, dict.fromkeys(db.setting(key), then))
+        os.utime(copy / "points" / "v" / "p1.vmbp", (time.time() - old * 86400,) * 2)
+
+    packs = {f.name for f in (repo.path / "packs").rglob("*") if f.is_file()}
     repo.delete_point("v", "p1")
     repo.collect_garbage()
-    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    only_there = packs - {f.name for f in (repo.path / "packs").rglob("*") if f.is_file()}
+    assert only_there
+    sync()
+    assert read_copy(copy, tmp, "p1") == one and read_copy(copy, tmp, "p2") == two
+    later(4, 100)
+    sync()
+    assert read_copy(copy, tmp, "p1") == one, "old enough, but it has not been gone for long"
+    later(5, 4)
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "keep_days": 6, "proof": a.proof(db)})
+    sync()
+    assert read_copy(copy, tmp, "p1") == one, "not old enough"
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)})
+    later(5, 6)
+    (copy / "packs" / "stranger").write_text("not ours to judge, but known")
+    r = sync()
     assert not (copy / "points" / "v" / "p1.vmbp").exists() and read_copy(copy, tmp, "p2") == two
-    today = next((copy / ".deleted").iterdir())
-    assert (today / "points" / "v" / "p1.vmbp").exists() and list((today / "packs").rglob("*"))
-    today.rename(today.with_name("2020-01-01"))
-    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert not only_there & {f.name for f in (copy / "packs").rglob("*")} and (copy / "packs" / "stranger").exists()
+    assert set(db.setting(f"offsite_gone:{repo.id}")) == {"packs/stranger"}
+    (copy / "packs" / "stranger").unlink()
+    assert next(x for x in a("GET", "/api/repos"))["offsite"]["keep"] == 5
+
+    # What an older version had set aside still goes in the end.
+    (copy / ".deleted" / "2020-01-01" / "points").mkdir(parents=True)
+    sync()
     assert list((copy / ".deleted").iterdir()) == []
 
     # Damage on the far side is found, and then repaired by a deep check followed by a copy.
@@ -533,10 +562,17 @@ def test_offsite_copy_over_ssh(world, locked):
         a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": k["host_key"], "proof": a.proof(db)})
         finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
         assert read_copy(home / repo.id, tmp, "p1") == data
+        add("p0")
         repo.delete_point("v", "p1")
         repo.collect_garbage()
         finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
-        assert list((home / repo.id / ".deleted").rglob("p1.vmbp")) and not (home / repo.id / "points" / "v" / "p1.vmbp").exists()
+        assert read_copy(home / repo.id, tmp, "p1") == data, "it stays there after it is deleted here"
+        key, far = f"offsite_gone:{repo.id}", home / repo.id / "points" / "v" / "p1.vmbp"
+        db.set_setting(key, dict.fromkeys(db.setting(key), "2020-01-01"))
+        os.utime(far, (0, 0))
+        add("p2")
+        finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+        assert not far.exists() and (far.parent / "p2.vmbp").exists()
         # Another machine answering at that address is refused.
         other = "ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAIJ1lb2x0aGVydGhhbnRoZXJlYWxrZXlmb3J0aGlzdGVzdHgx"
         r = a("PUT", f"/api/repos/{rid}/offsite", {**body, "host_key": other, "proof": a.proof(db)}, 409)
@@ -678,3 +714,67 @@ def test_goals_set_what_jobs_start_with(world):
     assert a("POST", "/api/goals/apply", {"jobs": [1], "parts": ["schedule"]}) == {"changed": []}
     assert any("RPO 4 hours, RTO 15 min" in x["detail"] for x in a("GET", "/api/audit")["entries"])
     assert next(r for r in a("GET", "/api/checkup") if r["name"] == "RPO and RTO are chosen")["ok"]
+
+
+def test_the_offsite_copy_is_never_emptied_because_this_side_is(world, monkeypatch):
+    import os
+
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data = add("p1")
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "keep_days": 1, "proof": a.proof(db)})
+    copy = tmp / "far" / repo.id
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    for part in ("packs", "points"):
+        for f in (repo.path / part).rglob("*"):
+            if f.is_file():
+                f.unlink()
+    db.set_setting(f"offsite_gone:{repo.id}", {str(f.relative_to(copy)): "2020-01-01" for f in copy.rglob("*") if f.is_file()})
+    os.utime(copy / "points" / "v" / "p1.vmbp", (0, 0))
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert "nothing was removed" in str(a("GET", f"/api/runs/{r['id']}"))
+    assert read_copy(copy, tmp, "p1") == data
+
+
+def test_how_long_backups_are_kept_on_the_other_side(world):
+    from vmbackup.goals import remote_days
+
+    _, db, *_ = world
+    assert remote_days(db, {"keep_days": None}) == (30, 7) and remote_days(db, {"keep_days": 3}) == (3, 3)
+    db.set_setting("goals", {"remote_days": 90})
+    assert remote_days(db, {"keep_days": None}) == (90, 7)
+    assert remote_days(db, {"keep_deleted_days": 45}) == (45, 45), "an older setup keeps its promise until it is changed"
+
+
+def test_the_offsite_copy_tries_again_after_a_dropped_connection(world, monkeypatch):
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data = add("p1")
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "proof": a.proof(db)})
+    real, left = offsite.Target.run, [3]
+
+    def flaky(self, args, *rest, **kw):
+        if "--info=progress2,name0" in args and left[0]:
+            left[0] -= 1
+            raise offsite.LinkDown("The connection to the NAS failed or dropped.")
+        return real(self, args, *rest, **kw)
+
+    monkeypatch.setattr(offsite.Target, "run", flaky)
+    monkeypatch.setattr(offsite, "WAITS", (0.001, 0.001, 0.001))
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert read_copy(tmp / "far" / repo.id, tmp, "p1") == data
+    assert str(a("GET", f"/api/runs/{r['id']}")).count("Trying again") >= 3
+    left[0] = 99
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"], "failed")
+    assert "dropped" in r["error"] and left[0] == 95, "it gives up in the end, and says why"
+    monkeypatch.setattr(offsite, "WAITS", (60,))
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    time.sleep(0.5)
+    a("POST", f"/api/runs/{n}/cancel")
+    finish(db, engine, n, "cancelled")

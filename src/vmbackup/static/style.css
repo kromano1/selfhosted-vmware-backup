@@ -34,7 +34,7 @@ main{padding:1.75rem 2rem 4rem;max-width:90rem;min-width:0}
 .top{display:flex;gap:1rem;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;margin-bottom:1.25rem}
 .row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 .quiet{color:var(--quiet)}.small{font-size:.9rem}
-.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}.block{display:block}
 .state{font-weight:600;white-space:nowrap}
 .sheet{background:var(--surface);border:1px solid var(--line);margin-bottom:1.5rem;overflow-x:auto}
 .pad{padding:1rem 1.15rem}
@@ -99,7 +99,7 @@ code.cmd,.hint .cmd{display:block;background:var(--soft);border-radius:4px;width
 .facts{display:grid;grid-template-columns:repeat(4,1fr);margin:0 0 1.5rem;background:var(--surface);border:1px solid var(--line);border-top:4px solid var(--rail)}
 .facts>div{padding:.85rem 1.15rem;border-left:1px solid var(--line);min-width:0}.facts>div:first-child{border-left:0}
 .facts dt{color:var(--quiet);font-size:.9rem}.facts dd{margin:.1rem 0 0;font-size:1.2rem;font-weight:600;overflow-wrap:anywhere}.facts dd .small{font-size:.9rem;font-weight:400}.facts dd button.link{font-size:inherit;padding:0;text-align:left}
-.facts.in{border:0;margin:.75rem 0 0}.facts.in>div{padding-top:.25rem;padding-bottom:0}.facts.in>div:first-child{padding-left:0}
+.facts.six{grid-template-columns:repeat(3,1fr)}.facts.six>div:nth-child(3n+1){border-left:0}.facts.six>div:nth-child(n+4){border-top:1px solid var(--line)}.facts.in{border:0;margin:.75rem 0 0}.facts.in>div{padding-top:.25rem;padding-bottom:0}.facts.in>div:first-child{padding-left:0}
 .volume{display:grid;grid-template-columns:repeat(30,minmax(5px,1fr));gap:2px;height:3.4rem;align-items:end;border-bottom:1px solid var(--line);min-width:15rem}.volume i{background:var(--act)}
 .axis{display:grid;grid-template-columns:repeat(30,minmax(5px,1fr));gap:2px;font-size:.8rem;color:var(--quiet);margin-top:.2rem;min-width:15rem;white-space:nowrap}.axis span:last-child{text-align:right}
 .big{margin-top:.75rem;display:grid;gap:.3rem}.big .volume{height:5.5rem}.big .strip{height:2.4rem}
@@ -110,7 +110,7 @@ code.cmd,.hint .cmd{display:block;background:var(--soft);border-radius:4px;width
 .steps{padding-left:1.4rem;max-width:40rem}.steps li{padding:.3rem 0 .3rem .5rem;font-size:1.05rem}.steps b{margin-right:.6rem}.steps p{margin:.1rem 0 .4rem;font-size:1rem}
 .gate .box img.logo{display:block;margin-bottom:1rem}
 .sheet{border-radius:4px}.facts{border-radius:4px}
-@media(max-width:860px){.facts{grid-template-columns:1fr 1fr}.facts>div:nth-child(odd){border-left:0}.facts>div:nth-child(n+3){border-top:1px solid var(--line)}.rail .who{grid-template-columns:auto auto auto}.rail .who .links{grid-column:auto}}
+@media(max-width:860px){.facts,.facts.six{grid-template-columns:1fr 1fr}.facts.six>div:nth-child(even){border-left:1px solid var(--line)}.facts>div:nth-child(odd){border-left:0}.facts>div:nth-child(n+3){border-top:1px solid var(--line)}.rail .who{grid-template-columns:auto auto auto}.rail .who .links{grid-column:auto}}
 .axis span{grid-row:1}.facts .state{white-space:normal}
 .rail .find{border:1px solid #ffffff3d;margin-bottom:.7rem}.rail kbd{margin-left:auto;font:inherit;font-size:.8rem;opacity:.75}
 dialog.finder{margin-top:10vh;width:min(42rem,calc(100vw - 2rem));max-height:75vh;overflow:hidden}

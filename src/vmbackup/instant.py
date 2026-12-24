@@ -352,13 +352,8 @@ def failover(engine, run, key: str, connect: bool) -> None:
     if not info:
         raise InstantError("The replica VM no longer exists")
     vm = vc.vm(info.moref)
-    if connect:
-        ch = []
-        for d in vm.config.hardware.device:
-            if isinstance(d, vim.vm.device.VirtualEthernetCard):
-                d.connectable.startConnected = True
-                ch.append(vim.vm.device.VirtualDeviceSpec(operation="edit", device=d))
-        if ch:
-            vc.wait(vm.ReconfigVM_Task(vim.vm.ConfigSpec(deviceChange=ch)))
+    vc.connect_nics(vm, connect)
+    if not connect:
+        run.log("The network adapters are left disconnected")
     vc.power_on(vm)
     run.log(f"{rec['name']} is running, as of {rec['point']}")

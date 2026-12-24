@@ -69,7 +69,7 @@ def test_jobs_are_changed_only_where_asked(engine):
     assert read(e, often)[0]["schedule"]["hours"] == 2 and read(e, other) == (spec(), 5)
     goals.apply(e, [other], ["keep", "rest"])
     s = read(e, other)[0]
-    assert s["schedule"]["time"] == "22:05" and s["retention"]["daily"] == 7 and s["immutable_days"] == 7
+    assert s["schedule"]["time"] == "22:05" and s["retention"]["follow"] and s["retention"]["days"] == 14 and s["immutable_days"] == 7
     assert s["guest"] == {"mode": "prefer", "pre": "x"} and s["retries"] == 2, "its scripts stay"
 
 
@@ -137,3 +137,11 @@ def test_the_summary_speaks_of_the_goal(engine, monkeypatch):
 
 def test_words():
     assert [goals.words(n) for n in (1, 4, 24, 48, 168, 36)] == ["1 hour", "4 hours", "1 day", "2 days", "1 week", "36 hours"]
+
+
+def test_jobs_that_follow_the_default_change_with_it(engine):
+    db = engine.db
+    own, follow = {"last": 3}, {"follow": True, "days": 99}
+    assert goals.retention(db, own) is own and goals.retention(db, follow)["days"] == 14
+    db.set_setting("goals", {"retention": {"days": 60}})
+    assert goals.retention(db, follow)["days"] == 60 and goals.retention(db, follow)["weekly"] == 4, "goals saved by 1.3 have no days"

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import alerts, goals, guestfs, instant, offsite, report, update, watch
+from . import alerts, directory, goals, guestfs, instant, offsite, report, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -277,6 +277,7 @@ class Engine:
         self._vm_locks: dict[str, threading.Lock] = {}
         self.active: dict[int, Run] = {}
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="run")
+        self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
         self.agents = AgentHub(self)
@@ -396,7 +397,7 @@ class Engine:
             if kind == "backup" and run.repo:
                 offsite.after_job(self, run.repo)
 
-        self.pool.submit(body)
+        (self.far if kind == "offsite" else self.pool).submit(body)
         return rid
 
     def notify(self, kind: str, title: str, status: str, error: str, run: Run) -> None:
@@ -873,7 +874,7 @@ class Engine:
         pts = [p for p in self.points(rid) if p["vm_key"] == vm_key and p.get("job") == jid]
         kept = self.db.setting("kept", {})
         pts = [p for p in pts if f"{rid}/{vm_key}/{p['id']}" not in kept]  # these neither expire nor use up a place
-        keep = keep_points(pts, policy)
+        keep = keep_points(pts, goals.retention(self.db, policy))
         for p in pts:
             if p["id"] not in keep and p.get("immutable_until", 0) <= time.time():
                 with repo.lock.shared():
@@ -1042,7 +1043,8 @@ class Engine:
         run.log(f"{name} is restored")
 
     def restore_in_place(self, rid: int, vm_key: str, pid: str, vid: int, power_on: bool, user: str,
-                         host: str | None = None, datastore: str | None = None, new_tpm: bool = False) -> int:  # fmt: skip
+                         host: str | None = None, datastore: str | None = None, new_tpm: bool = False,
+                         unplugged: bool = False) -> int:  # fmt: skip
         """Put a VM back as it was. One that still exists keeps its settings and only its changed blocks are written.
         One that was deleted is made again with its own name, place, network addresses and identity."""
         repo = self.repo(rid)
@@ -1058,7 +1060,7 @@ class Engine:
             return self.restore_vm(rid, vm_key, pid, vid, {
                 "name": o["name"], "host": at, "datastore": store, "disk_datastores": [x or store for x in o["disk_datastores"]] or None,
                 "folder": o["folder"], "pool": self._usable_pool(vid, o["pool"], at), "networks": nets, "notes": o["lost"],
-                "as_before": True, "keep_mac": True, "keep_uuid": True, "new_tpm": new_tpm, "power_on": power_on,
+                "as_before": True, "keep_mac": True, "keep_uuid": True, "new_tpm": new_tpm, "power_on": power_on, "unplugged": unplugged,
             }, user)  # fmt: skip
         point = repo.load_point(vm_key, pid)
         info = next(v for v in self.vcenter(vid).list_vms() if v.instance_uuid == vm_key)
@@ -1096,6 +1098,8 @@ class Engine:
                         write_blocks(run, r, dev, range(r.map.blocks), compare=True)
                 if vm.name.endswith(INCOMPLETE):  # an earlier restore in place stopped halfway
                     vc.wait(vm.Rename_Task(point["vm_name"]))
+                if unplugged and vc.connect_nics(vm, False):
+                    run.log("The network adapters are left disconnected. Connect them in vCenter when you are ready.")
                 if power_on:
                     vc.power_on(vm)
                 run.log(f"{vm.name} is restored in place, with the settings it had")
@@ -1377,6 +1381,7 @@ class Engine:
         offsite.tick(self, now)
         report.tick(self, now)
         goals.tick(self, now)
+        directory.tick(self.db, now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)

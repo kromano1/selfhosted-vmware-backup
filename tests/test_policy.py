@@ -14,6 +14,15 @@ def test_retention_gfs():
     assert keep_points([], {"last": 1}) == set()
 
 
+def test_retention_in_days():
+    now = datetime(2026, 12, 20, 12)
+    pts = [{"id": str(i), "created": (now - timedelta(hours=6 * i)).timestamp()} for i in range(200)]
+    keep = keep_points(pts, {"days": 14, "last": 3}, now.timestamp())
+    assert keep == {str(i) for i in range(57)}, "every one of the last 14 days, however many a day"
+    assert keep_points(pts, {"days": 14, "last": 3}, now.timestamp() + 100 * 86400) == {"0", "1", "2"}, "never all of them"
+    assert len(keep_points(pts, {"days": 14, "weekly": 6}, now.timestamp()) - keep) >= 3
+
+
 def test_schedule():
     now = datetime(2026, 12, 22, 14, 0).timestamp()  # Tuesday
     assert datetime.fromtimestamp(next_run({"type": "daily", "time": "01:30"}, now)) == datetime(2026, 12, 23, 1, 30)

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta
 
 
-def keep_points(points: list[dict], policy: dict) -> set[str]:
-    """Ids to keep under a grandfather-father-son policy. The newest point is always kept."""
+def keep_points(points: list[dict], policy: dict, now: float | None = None) -> set[str]:
+    """Ids to keep: everything of the last days, some of the newest, and one per day, week, month and year for longer.
+    The newest point is always kept."""
     pts = sorted(points, key=lambda p: p["created"], reverse=True)
     keep = {p["id"] for p in pts[: max(1, int(policy.get("last", 0)))]}
+    since = (now or time.time()) - int(policy.get("days", 0)) * 86400
+    keep |= {p["id"] for p in pts if p["created"] >= since}
     rules = {
         "daily": lambda d: d.date(),
         "weekly": lambda d: d.isocalendar()[:2],
