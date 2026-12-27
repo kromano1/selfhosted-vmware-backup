@@ -279,6 +279,15 @@ class PointRef(M):
     point: str
 
 
+class ForgetVM(M):
+    vm_key: Annotated[str, Field(min_length=1, max_length=100)]
+    proof: Proof
+
+
+class KeepVM(M):
+    vm_key: Annotated[str, Field(min_length=1, max_length=100)]
+
+
 class KeepPoint(PointRef):
     keep: bool
     note: Annotated[str, Field(max_length=200, pattern=r"^[^\x00-\x1f]*$")] = ""
@@ -557,17 +566,21 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def _delete_point(a: dict) -> None:
         engine.repo(a["repo"]).delete_point(a["vm_key"], a["point"])
 
+    def _delete_vm(a: dict) -> dict:
+        return engine.forget_vm(a["vm_key"], a["name"], a["by"])
+
     def _delete_repo(a: dict) -> None:
         engine.close_repo(a["id"])
         db.x("DELETE FROM repos WHERE id=?", a["id"])
         if s := db.setting(f"share:{a['id']}"):
             storage.ask("remove", name=s["name"])
         _forget(a["id"], db.setting(f"offsite:{a['id']}") or {})
-        for k in ("offsite", "offsite_next", "offsite_state", "share", "nas"):
+        for k in ("offsite", "offsite_next", "offsite_state", "share", "nas", "newest"):
             db.x("DELETE FROM settings WHERE k=?", f"{k}:{a['id']}")
 
     def _delete_job(a: dict) -> None:
         db.x("DELETE FROM jobs WHERE id=?", a["id"])
+        db.x("DELETE FROM settings WHERE k=?", f"seen:{a['id']}")
 
     def _offsite_off(a: dict) -> None:
         cfg = db.setting(f"offsite:{a['id']}") or {}
@@ -577,7 +590,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def _four_eyes_off(_a: dict) -> None:
         db.set_setting("four_eyes", False)
 
-    ACTIONS = {"delete restore point": _delete_point, "remove repository": _delete_repo, "delete job": _delete_job,
+    ACTIONS = {"delete restore point": _delete_point, "delete all backups of a VM": _delete_vm, "remove repository": _delete_repo,
+               "delete job": _delete_job,
                "turn off offsite copy": _offsite_off, "turn off approvals": _four_eyes_off}  # fmt: skip
 
     def guarded(req: Request, u: dict, action: str, title: str, args: dict) -> dict:
@@ -587,9 +601,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                        time.time(), u["name"], action, title, json.dumps(args))  # fmt: skip
             log(req, u, "approval requested", f"{action}: {title}")
             return {"waiting": aid, "message": "Another administrator must approve this"}
-        ACTIONS[action](args)
+        did = ACTIONS[action](args) or {}
         log(req, u, action, title)
-        return {"ok": True}
+        return {"ok": True, **did}
 
     @app.get("/api/approvals")
     def approvals(u=Admin):
@@ -1360,10 +1374,11 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/points")
     def points(u=View):
-        out, kept = [], db.setting("kept", {})
+        out, kept, leaving = [], db.setting("kept", {}), db.setting("leaving", {})
         for r in db.q("SELECT id,name FROM repos"):
             try:
-                out += [{**p, "repo_name": r["name"], "kept": kept.get(f"{r['id']}/{p['vm_key']}/{p['id']}")}
+                out += [{**p, "repo_name": r["name"], "leaving": p["created"] <= leaving.get(p["vm_key"], {}).get("ts", -1),
+                         "kept": kept.get(f"{r['id']}/{p['vm_key']}/{p['id']}")}
                         for p in engine.points(r["id"])]  # fmt: skip
             except (EngineError, RepositoryError, OSError):
                 continue
@@ -1394,6 +1409,19 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if f"{b.repo}/{b.vm_key}/{b.point}" in db.setting("kept", {}):
             raise EngineError("This restore point is marked to be kept. Let it expire first, then delete it.")
         return guarded(req, u, "delete restore point", f"{p['vm_name']} {b.point}", b.model_dump(exclude={"proof"}))
+
+    @app.post("/api/points/delete-vm")
+    def delete_vm(b: ForgetVM, req: Request, u=Admin):
+        """All backups of one VM, in every repository. What is locked goes when its lock ends."""
+        name = next((p["vm_name"] for p in points(u) if p["vm_key"] == b.vm_key and p["kind"] != "damaged"), b.vm_key)
+        prove(req, u, b.proof, f"delete all backups of {name}")
+        return guarded(req, u, "delete all backups of a VM", name, {"vm_key": b.vm_key, "name": name, "by": u["name"]})
+
+    @app.post("/api/points/keep-vm")
+    def keep_vm(b: KeepVM, req: Request, u=Admin):
+        engine.keep_vm(b.vm_key)
+        log(req, u, "backups of a VM are kept after all", b.vm_key)
+        return {"ok": True}
 
     @app.post("/api/points/origin")
     def origin(b: PointRef, u=Restore, vcenter: int | None = None):

@@ -326,7 +326,8 @@ VIEWS.vms = async () => {
   const open = inScope.filter((v) => !v.covered), stale = inScope.filter((v) => v.covered && late(v));
   const rank = (v) => v.excluded ? 3 : !v.covered ? 0 : late(v) ? 1 : 2;
   vms.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  const good = inScope.length - open.length - stale.length, vol = volume(points);
+  const have = inScope.filter((v) => v.last), never = stale.filter((v) => !v.last), old = stale.length - never.length, everyone = (n) => n === inScope.length ? `All ${n}` : `${n} of ${inScope.length}`;
+  const vol = volume(points);
   const gone = [...by.keys()].filter((k) => !vms.some((v) => v.key === k) && !k.startsWith("agent-"));
   const next = jobs.filter((j) => j.next_run).sort((a, b) => a.next_run - b.next_run)[0], last = runs.find((r) => r.kind === "backup" && r.ended);
   const failed = runs.filter((r) => r.status === "failed" && now - r.started < 86400).length;
@@ -335,11 +336,11 @@ VIEWS.vms = async () => {
   const row = (v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
     td(h("b", null, v.name), h("div.small.quiet", null, [v.guest || "Unknown guest", v.size && fmt(v.size)].filter(Boolean).join(", "))), td(strip(by.get(v.key) || [])),
     td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(by.get(v.key)?.length ? plural(by.get(v.key).length, "point") : "None"),
-    td(!v.covered ? mark("bad", "No job") : late(v) ? mark("warn", "Overdue") : mark("good", "Protected")));
+    td(!v.covered ? mark("bad", "No job") : !v.last ? mark("warn", "No backup yet") : late(v) ? mark("warn", "Out of date") : mark("good", "Protected")));
   const body = h("tbody", null, vms.filter((v) => !v.excluded).map(row)), out = vms.filter((v) => v.excluded);
   return [
-    top(open.length || stale.length ? `${good} of ${inScope.length} virtual machines are protected` : `All ${inScope.length} virtual machines are protected`,
-      [open.length && `${open.length} not in any job`, stale.length && `${stale.length} without a recent enough backup`, out.length && `${out.length} excluded: ${some(out.map((v) => v.name))}`].filter(Boolean).join(", ") || "Every VM has a recent enough backup.",
+    top(open.length || stale.length ? `${everyone(have.length)} virtual machines have a backup` : `All ${inScope.length} virtual machines are protected`,
+      [old && `${old === have.length && old > 1 ? "all" : old} out of date, the newest from ${ago(Math.max(...have.map((v) => v.last)))}`, never.length && `${never.length} not backed up yet`, open.length && `${open.length} not in any job`, vms.some((v) => v.away) && "as last seen, because a repository is not connected now", out.length && `${out.length} excluded: ${some(out.map((v) => v.name))}`].filter(Boolean).join(", ") || "Every VM has a recent enough backup.",
       h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
     h("dl.facts", null,
       live ? fact("Running now", btn(live.title, async () => watchRun(live.id), "link"), mini(live.stats) || "Starting") : fact("Last run", last ? state(last.status) : "Not yet", last && `${last.title}, ${ago(last.ended)}`),
@@ -352,8 +353,11 @@ VIEWS.vms = async () => {
     out.length > 0 && [h("h2", null, `Excluded VMs, which are not backed up (${out.length})`), h("p.quiet", null, "Left out on purpose, so they do not count above and cause no warnings."),
       table(["Virtual machine", "Why", "Newest backup", ""], out.map((v) => h("tr", null, td(btn(v.name, () => go("point", v.key, v), "link")), td(v.why), td(v.last ? ago(v.last) : "Never"),
         h("td.act", null, can("admin") && v.skip === "job" && btn("Change the job", () => editJob(jobs.find((j) => j.id === v.skip_job))), can("admin") && v.skip === "never" && btn("Change the setting", () => { tab = "general"; go("settings"); })))), "")],
-    gone.length > 0 && [h("h2", null, "Deleted or missing VMs with backups"), h("p.quiet", null, "These are no longer in vCenter, but you can still restore them."),
-      table(["Virtual machine", "Last 30 days", "Newest backup"], gone.map((k) => { const p = by.get(k)[0]; return h("tr.pick", { tabindex: "0", onclick: () => go("point", k, null), onkeydown: (e) => e.key === "Enter" && go("point", k, null) }, td(h("b", null, p.vm_name)), td(strip(by.get(k))), td(ago(p.created))); }), "")],
+    gone.length > 0 && [h("h2", null, "Deleted or missing VMs with backups"), h("p.quiet", null, "These are no longer in vCenter, but you can still restore them. Their backups stay until you delete them."),
+      table(["Virtual machine", "Last 30 days", "Newest backup", ""], gone.map((k) => { const pts = by.get(k), p = pts[0], good = pts.find((x) => x.kind !== "damaged"), leaving = pts.filter((x) => x.leaving);
+        return h("tr", null, td(btn(p.vm_name, () => go("point", k, null), "link")), td(strip(pts)), td(ago(p.created), h("div.small.quiet", null, plural(pts.length, "restore point")), leaving.length > 0 && h("div.small.warn", null, `Being deleted. The last one goes on ${day(Math.max(...leaving.map((x) => x.immutable_until || 0)))}`)),
+          h("td.act", null, can("restore") && good && [btn("Restore", () => restoreMenu(good, pointRef(good), null), "main"), " ", btn("Files", () => openFiles(good, pointRef(good)))], " ", btn("Choose a date", () => go("point", k, null)),
+            can("admin") && [" ", leaving.length ? btn("Keep them", async () => { await post("/api/points/keep-vm", { vm_key: k }); toast("They are kept"); go("vms"); }) : btn("Delete backups", () => forgetVM(p.vm_name, k, pts), "danger")])); }), "")],
   ];
 };
 
@@ -381,6 +385,14 @@ async function backupNow(vm) {
   if (!jobs.length) throw new Error(`${vm.name} is not in any job yet. Add it to one under Jobs, then it can be backed up at any time.`);
   const id = jobs.length === 1 ? jobs[0].id : (await ask({ title: `Back up ${vm.name} now`, intro: "It is in more than one job. The job decides where the backup goes and how long it is kept.", label: "Back up now", fields: [{ k: "id", label: "Job", type: "select", options: jobs.map((j) => [j.id, j.name]) }], submit: async (x) => x }))?.id;
   if (id) watchRun((await post(`/api/jobs/${id}/run?vm=${encodeURIComponent(vm.key)}`)).run);
+}
+const day = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+async function forgetVM(name, key, pts) {
+  const now = Date.now() / 1000, kept = pts.filter((p) => p.kept != null), locked = pts.filter((p) => p.kept == null && p.immutable_until > now), free = pts.length - kept.length - locked.length;
+  const r = await ask({ title: `Delete every backup of ${name}?`, label: "Delete backups", danger: true, proof: true, intro: "They cannot be brought back, and this VM can then no longer be restored from here.", submit: (v) => post("/api/points/delete-vm", { vm_key: key, ...v }),
+    fields: [{ k: "n", note: h("div.kept", null, h("ul", null, free > 0 && h("li", null, `${plural(free, "restore point")} ${free === 1 ? "is" : "are"} deleted now.`), locked.length > 0 && h("li", null, locked.length === 1 ? `1 restore point is still locked against deletion. It goes by itself when its lock ends, on ${day(locked[0].immutable_until)}. Until then you can change your mind.` : `${locked.length} restore points are still locked against deletion. They go by themselves as each lock ends, the last on ${day(Math.max(...locked.map((p) => p.immutable_until)))}. Until then you can change your mind.`), kept.length > 0 && h("li", null, `${plural(kept.length, "restore point")} marked to be kept ${kept.length === 1 ? "stays" : "stay"}.`), h("li", null, "The space is free after the next daily clean-up. A copy on another NAS stays there for its own time."))) }] });
+  if (r && !r.waiting) toast(r.deleted ? `${plural(r.deleted, "restore point")} deleted${r.locked ? `, ${r.locked} to follow` : ""}` : r.locked ? "They are deleted when their lock ends" : "Nothing was deleted");
+  if (r) go("vms");
 }
 const pointRef = (p) => ({ repo: p.repo, vm_key: p.vm_key, point: p.id });
 const choice = (label, text, fn, ic = "check") => h("button.choice", { type: "button", onclick: async () => { $("dialog")?.close(); try { await fn(); } catch (e) { toast(e.message); } } }, icon(ic), h("span", null, h("b", null, label), h("span.quiet.small", null, text)));
@@ -587,7 +599,8 @@ function whoIsLeftOut(vms, spec, id, n = 40) {
   const here = pick("here"), other = here.filter((v) => v.jobs.some((x) => x !== id)), none = here.filter((v) => !other.includes(v));
   const lines = [[`By a word in the name (${(spec.skip_words || []).join(", ")})`, pick("word"), "warn"], [HERE[spec.select], none, "warn"], [`${HERE[spec.select]}, but in another job`, other], ["Never backed up, by a general setting", pick("never"), "warn"], ["This backup server, which cannot back itself up", pick("self")], ["Replicas that this server keeps", pick("replica")], ["Running from a backup right now", pick("temporary")]].filter((l) => l[1].length);
   const known = spec.select !== "tag" || id || spec.tagged;
-  return [h("p", null, h("b", null, known ? `Backs up ${all - out.length} of ${plural(all, "VM")}.` : "Backs up every VM that has this tag."), lines.length ? " Not backed up by this job:" : " None is left out."),
+  const every = spec.select === "list" && all > 1 && !here.length;
+  return [every && h("p", null, "You chose every VM, so new VMs in vCenter are added to this job by themselves."), h("p", null, h("b", null, known ? `Backs up ${all - out.length} of ${plural(all, "VM")}.` : "Backs up every VM that has this tag."), lines.length ? " Not backed up by this job:" : " None is left out."),
     lines.length > 0 && h("ul", null, lines.map(([why, l, cls]) => h("li", null, h(cls ? `span.${cls}` : "span", null, `${why}: `), some(l.map((v) => v.name), n))))];
 }
 VIEWS.jobs = async () => {
@@ -649,7 +662,8 @@ async function editJob(j) {
     { k: "g6", group: "More settings, which rarely need a change", fold: true },
     keepLeast(mine, own), fullField(aim.full_every_days), ...retryFields(j ? 0 : aim.retries, aim.retry_minutes),
     { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." }],
-  submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", skip_words: v.select === "list" ? [] : wordsOf(v.words), vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => (v.select === "all" ? v.omit : v.vms).includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
+  submit: (v) => { if (v.select === "list" && here.length > 1 && here.every((x) => v.vms.includes(x.key))) Object.assign(v, { select: "all", omit: [], words: "" });
+    const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", skip_words: v.select === "list" ? [] : wordsOf(v.words), vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => (v.select === "all" ? v.omit : v.vms).includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
     guest: { mode: v.g_mode, vss: v.g_vss, creds: v.g_creds, pre: v.g_creds ? v.g_pre : "", post: v.g_creds ? v.g_post : "" }, retention: { ...keepOf(v), follow: v.keep_by === "general" }, schedule: { type: v.s_type, time: v.s_time || "01:00", days: v.s_days.sort(), hours: v.s_hours || 24 }, immutable_days: v.immutable_days, full_every_days: v.full_every_days, retries: v.retries, retry_minutes: v.retry_minutes || 10, rpo_hours: v.rpo_hours, rto_minutes: v.rto_minutes, parallel: j?.parallel || 1, workers: j?.workers || 4,
     boot_test: v.bt && img(v) ? { host: v.bt_host, minutes: v.bt_min } : null, replica: v.rp && img(v) ? { host: v.rp_host, datastore: v.rp_ds, network: v.rp_net } : null }; return j ? api("PUT", `/api/jobs/${j.id}`, body) : post("/api/jobs", body); } });
   if (res) { toast(j ? "Job saved" : "Job created"); go("jobs"); }

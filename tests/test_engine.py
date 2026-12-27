@@ -615,3 +615,36 @@ def test_the_log_says_what_was_done_and_how_long_it_took(env):
     text = report.log_text(e.engine, e.db.one("SELECT * FROM runs WHERE id=?", n))
     assert text.count("\n") > 15 and "Result: success" in text and second.splitlines()[0] in text and f"  {e.vm.name}: success" in text
     assert r["status"] == "success"
+
+
+def test_new_vms_join_a_job_for_every_vm_and_are_named(env):
+    e = env
+    base = {"select": "all", "vms": [], "schedule": {"type": "manual"}}
+    others = [v.name for v in e.vc.list_vms() if v.instance_uuid != e.vm.instance_uuid]
+    j = job(e, **base, skip_words=others)
+    logs = lambda n: str(e.db.q("SELECT msg FROM runlog WHERE run=?", n))  # noqa: E731
+    n = e.engine.run_job(j, "t")
+    e.wait(n)
+    assert "New since" not in logs(n), "there is nothing to compare the first run with"
+    e.db.set_setting(f"seen:{j}", {"gone-id": "old-vm"})
+    n = e.engine.run_job(j, "t")
+    e.wait(n)
+    assert f"New since the last run, and added by itself: {e.vm.name}" in logs(n) and "Not in this job any more: old-vm" in logs(n)
+    n = e.engine.run_job(j, "t")
+    e.wait(n)
+    assert "New since" not in logs(n)
+
+
+def test_backups_are_not_forgotten_while_their_nas_is_off(env):
+    e = env
+    e.wait(e.engine.run_job(job(e, schedule={"type": "manual"}), "t"))
+    row = lambda: next(v for v in watch.coverage(e.engine) if v["key"] == e.vm.instance_uuid)  # noqa: E731
+    was = row()
+    assert was["last"] and not was["away"]
+    place = e.engine.repo(1).path
+    place.rename(place.with_name("away"))
+    time.sleep(2.1)
+    now = row()
+    assert now["away"] and (now["last"], now["consistency"], now["seconds"]) == (was["last"], was["consistency"], was["seconds"])
+    place.with_name("away").rename(place)
+    assert not row()["away"]

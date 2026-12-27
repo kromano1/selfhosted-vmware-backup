@@ -164,13 +164,21 @@ def same_uuid(a: str, b: str) -> bool:
 def coverage(engine) -> list[dict]:
     """Every VM in every vCenter, with its newest restore point and whether a job covers it."""
     newest: dict[str, dict] = {}
+    away = False
     for r in engine.db.q("SELECT id FROM repos"):
+        key, mine = f"newest:{r['id']}", {}
         try:
             for p in engine.points(r["id"]):
-                if p["created"] > newest.get(p["vm_key"], {"created": 0})["created"]:
-                    newest[p["vm_key"]] = p
-        except Exception as e:  # noqa: BLE001 - one offline repository must not hide the report
+                if p["created"] > mine.get(p["vm_key"], {"created": 0})["created"]:
+                    mine[p["vm_key"]] = {k: p.get(k) for k in ("created", "consistency", "kind", "seconds")}
+            if mine != engine.db.setting(key, {}):
+                engine.db.set_setting(key, mine)
+        except Exception as e:  # noqa: BLE001 - the backups are still there while their NAS is off, so go by what was seen last
             print(f"Coverage: {e}", flush=True)
+            mine, away = engine.db.setting(key, {}), True
+        for k, p in mine.items():
+            if p["created"] > newest.get(k, {"created": 0})["created"]:
+                newest[k] = p
     rows = engine.db.q("SELECT id,name,spec FROM jobs WHERE enabled=1")
     jobs = [{**json.loads(j["spec"]), "id": j["id"], "name": j["name"]} for j in rows]
     from . import goals  # it needs this module too
@@ -208,7 +216,7 @@ def coverage(engine) -> list[dict]:
                 "vcenter": vc["id"], "vcenter_name": vc["name"], "moref": v.moref, "name": v.name, "path": v.path,
                 "key": v.instance_uuid, "uuid": v.uuid, "power": v.power, "guest": v.guest, "tools": v.tools,
                 "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "skip": kind,
-                "skip_job": by[0]["id"] if by else None, "covered": bool(its),
+                "skip_job": by[0]["id"] if by else None, "away": away, "covered": bool(its),
                 "last": p["created"] if p else None, "consistency": p.get("consistency") if p else None,
                 "kind": p["kind"] if p else None, "seconds": seconds, "jobs": [j["id"] for j in its], **aim,
                 "late": goals.late(p["created"] if p else None, aim["rpo_hours"] if aims["set"] else None, seconds, now),

@@ -4,6 +4,11 @@ The console shows the part for each new version before you install it. One line 
 
 ## 1.9.0
 
+- VMs that are no longer in vCenter have buttons on the Virtual machines page: Restore, Files, Choose a date and Delete backups.
+- Delete backups removes every restore point of such a VM. Those that are locked go by themselves on the day their lock ends, and until then you can change your mind. Restore points that you marked to be kept stay.
+- The Virtual machines page says how many VMs have a backup, and then how many are out of date. It no longer says that 0 are protected because the last job failed.
+- While a NAS is off, the pages go by what was there when it was last seen, instead of showing no backups.
+- If you tick every VM in a job, new VMs in vCenter are added to it by themselves. The log names the VMs that are new since the last run, and those that are gone.
 - A job whose NAS is still switched off or starting now waits for it, up to 2 hours, instead of failing at once. Change the time under Settings, General.
 - A share that leads nowhere after the NAS restarted (stale file handle), or to an empty folder because its pool came later, is now connected afresh by itself.
 - The console no longer stands still while a NAS is off.

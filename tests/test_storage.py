@@ -269,8 +269,9 @@ def test_a_nas_that_is_off_does_not_hold_up_the_console(console, nas, monkeypatc
 
     monkeypatch.setattr("vmbackup.engine.LOOK", 0.3)
     monkeypatch.setattr("vmbackup.engine.os.statvfs", hang)
+    console("GET", "/api/repos")
     began = time.monotonic()
-    for _ in range(5):
+    for _ in range(20):
         assert "does not answer" in console("GET", "/api/repos")[0]["error"]
     with console.engine._m:  # nobody waits for the NAS while holding what everything needs
         pass

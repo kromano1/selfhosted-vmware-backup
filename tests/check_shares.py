@@ -158,7 +158,7 @@ def main(call, proof):
         began = time.time()
         call("GET", path)
         print(f"    {path} answered in {time.time() - began:.1f} s", flush=True)
-        assert time.time() - began < 15, "the console does not wait for a NAS that is off"
+        assert time.time() - began < 8, "the console does not wait for a NAS that is off"
     sh("systemctl start nfs-server")
     until("back", lambda r: "error" not in r, 300)
     call("POST", f"/api/repos/{late}/delete", {"proof": proof()})

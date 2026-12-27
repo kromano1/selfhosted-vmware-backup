@@ -31,6 +31,10 @@ New jobs, guest agents and remote copies follow these numbers. When you change t
 
 Jobs from before version 1.4 keep the numbers they have. Choose **Give existing jobs these defaults** and tick **How long backups are kept and locked** to let them follow. Locked backups and the ones you chose to keep are never removed.
 
+### Backups of a VM that is gone
+
+When a VM is deleted from vCenter, its backups stay, because nothing new is made that would push them out. The **Virtual machines** page lists such VMs at the bottom. **Delete backups** removes all restore points of one. Locked ones go by themselves on the day their lock ends, and **Keep them** stops that. Restore points that you marked to be kept stay. The space is free after the next daily clean-up.
+
 ## How it is measured
 
 - **RPO:** the age of the newest backup. The next backup gets the time that the last one took, plus half an hour, before the VM counts as behind.

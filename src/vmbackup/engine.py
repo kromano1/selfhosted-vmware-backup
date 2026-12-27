@@ -358,6 +358,7 @@ class Engine:
         self._vm_locks: dict[str, threading.Lock] = {}
         self.active: dict[int, Run] = {}
         self._beat = 0.0
+        self._left = 0.0
         self._look_m = threading.Lock()
         self._looks: dict[str, tuple] = {}
         self._mended: dict[int, float] = {}
@@ -407,7 +408,7 @@ class Engine:
         goes on answering questions about files from memory for a minute, but never that one.
         """
         with self._look_m:
-            t, got = self._looks.get(path, (None, []))
+            t, got, since = self._looks.get(path, (None, [], 0))
             if got and got[0] is not None and not fresh and time.monotonic() - got[1] < 2:
                 return got[0]
             if not t or not t.is_alive():
@@ -422,9 +423,10 @@ class Engine:
                     out[:] = [dev, time.monotonic()]
 
                 t = threading.Thread(target=touch, daemon=True, name="look")
-                self._looks[path] = (t, got)
+                since = time.monotonic()
+                self._looks[path] = (t, got, since)
                 t.start()
-        t.join(LOOK)
+        t.join(max(0.05, since + LOOK - time.monotonic()))  # not again for one that has been silent for so long already
         if not got:
             raise RepositoryAway("does not answer. It is probably switched off")
         return got[0]
@@ -788,6 +790,15 @@ class Engine:
                    f"{spec.get('parallel', 1)} VM at a time, {spec.get('workers', 4)} readers for each disk"
                    + (", stored as is for the NAS to compress" if repo.plain else ", compressed and encrypted here"))  # fmt: skip
         run.log(f"Backing up {len(vms)} VM{'' if len(vms) == 1 else 's'}: {', '.join(v.name for v in vms)}")
+        if not only and spec.get("select", "list") != "list":  # the list comes fresh from vCenter each time
+            seen, now = self.db.setting(f"seen:{jid}"), {v.instance_uuid: v.name for v in vms}
+            if seen is not None:
+                if new := [n for k, n in now.items() if k not in seen]:
+                    run.log(f"New since the last run, and added by itself: {', '.join(new)}")
+                if lost := [n for k, n in seen.items() if k not in now]:
+                    run.log(f"Not in this job any more: {', '.join(lost)}")
+            if seen != now:
+                self.db.set_setting(f"seen:{jid}", now)
         run.pending = {v.moref: 1 for v in vms}
         run.stats.update(vms=len(vms) + len(run.stats["items"]), can_pause=True)
 
@@ -1146,6 +1157,57 @@ class Engine:
             oldest = datetime.fromtimestamp(min(p["created"] for p in pts if p["id"] in keep))
             many = "restore point" if len(keep) == 1 else "restore points"
             run.detail(f"{pts[0]['vm_name']}: {len(keep)} {many} of this job kept, the oldest from {oldest:%d %b %Y %H:%M}")
+
+    def forget_vm(self, vm_key: str, name: str, by: str) -> dict:
+        """Delete every backup of a VM. Locked ones cannot go yet, so they go by themselves on the day they can."""
+        if any(s.get("vm_key") == vm_key for s in instant.live.values()):
+            raise EngineError(f"{name} is running from one of these backups. Stop it or move it to storage first, under Recovery.")
+        mark = {"name": name, "by": by, "ts": time.time()}
+        with self._m:
+            self.db.set_setting("leaving", {**self.db.setting("leaving", {}), vm_key: mark})
+        return self._let_go(vm_key, mark)
+
+    def keep_vm(self, vm_key: str) -> None:
+        with self._m:
+            self.db.set_setting("leaving", {k: v for k, v in self.db.setting("leaving", {}).items() if k != vm_key})
+
+    def _let_go(self, vm_key: str, mark: dict) -> dict:
+        now, kept = time.time(), self.db.setting("kept", {})
+        out = {"deleted": 0, "locked": 0, "kept": 0, "until": 0, "away": 0}
+        for r in self.db.q("SELECT id FROM repos"):
+            try:
+                repo, pts = self.repo(r["id"]), self.points(r["id"])
+            except (EngineError, RepositoryError, OSError):
+                out["away"] += 1
+                continue
+            for p in pts:
+                if p["vm_key"] != vm_key or p["created"] > mark["ts"]:
+                    continue  # made after somebody asked for this, so the VM is back
+                if f"{r['id']}/{vm_key}/{p['id']}" in kept:
+                    out["kept"] += 1
+                elif p.get("immutable_until", 0) > now:
+                    out["locked"] += 1
+                    out["until"] = max(out["until"], p["immutable_until"])
+                else:
+                    try:
+                        with repo.lock.shared():
+                            repo.delete_point(vm_key, p["id"])
+                        out["deleted"] += 1
+                    except (RepositoryError, OSError) as e:
+                        out["away"] += 1
+                        print(f"{mark['name']}: {p['id']} was not deleted: {e}", flush=True)
+        if not out["locked"] and not out["away"]:
+            self.keep_vm(vm_key)  # nothing is left to wait for
+        return out
+
+    def _leave(self, now: float) -> None:
+        if now < self._left + 3600:
+            return
+        self._left = now
+        for key, mark in self.db.setting("leaving", {}).items():
+            n = self._let_go(key, mark)["deleted"]
+            if n:
+                print(f"{mark['name']}: {n} backups deleted, as {mark['by']} asked, now that their lock has ended", flush=True)
 
     # ------------------------------------------------------------------ restore whole VMs
 
@@ -1657,6 +1719,7 @@ class Engine:
         report.tick(self, now)
         goals.tick(self, now)
         directory.tick(self.db, now)
+        self._leave(now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)

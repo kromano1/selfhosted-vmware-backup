@@ -163,7 +163,10 @@ def summary(engine, days: int) -> tuple[str, str]:
     failed = [r for r in f["runs"] if r["status"] == "failed"]
     span = "24 hours" if days == 1 else f"{days} days"
     fresh = "a recent enough backup for your RPO" if f["late"] else "a backup from the last two days"
+    have = sum(1 for v in vms if v["last"])
     lines = [f"{good} of {len(vms)} virtual machines have {fresh}." if vms else "No virtual machines to report on."]
+    if have > good:
+        lines[0] += f" {have} have a backup that you can restore."
     if bad:
         lines += ["", "Needs attention:", *(f"- {b}" for b in bad)]
     lines += ["", f"In the last {span}: {len(f['runs'])} runs, {len(failed)} failed."]

@@ -61,7 +61,8 @@
       <Style.Triggers>
         <Trigger Property="Text" Value="Protected"><Setter Property="Foreground" Value="{StaticResource Good}"/></Trigger>
         <Trigger Property="Text" Value="Succeeded"><Setter Property="Foreground" Value="{StaticResource Good}"/></Trigger>
-        <Trigger Property="Text" Value="Overdue"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
+        <Trigger Property="Text" Value="Out of date"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
+        <Trigger Property="Text" Value="No backup yet"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
         <Trigger Property="Text" Value="Finished with warnings"><Setter Property="Foreground" Value="{StaticResource Warn}"/></Trigger>
         <Trigger Property="Text" Value="No job"><Setter Property="Foreground" Value="{StaticResource Bad}"/></Trigger>
         <Trigger Property="Text" Value="Failed"><Setter Property="Foreground" Value="{StaticResource Bad}"/></Trigger>

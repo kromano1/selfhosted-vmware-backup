@@ -502,6 +502,34 @@ def seeded(world):
     return db, engine, a, tmp, rid, repo, add
 
 
+def test_deleting_every_backup_of_a_vm_that_is_gone(world):
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    for pid in ("free1", "free2", "locked", "kept"):
+        add(pid)
+    q = repo.load_point("v", "locked")
+    repo._point_path("v", "locked").unlink()
+    repo.save_point({**q, "immutable_until": time.time() + 3600})
+    a("POST", "/api/points/keep", {"repo": rid, "vm_key": "v", "point": "kept", "keep": True, "note": "audit"})
+    engine._points.clear()
+    a("POST", "/api/points/delete-vm", {"vm_key": "v", "proof": {"password": "wrong", "code": ""}}, 403)
+    assert len(a("GET", "/api/points")) == 4
+    r = a("POST", "/api/points/delete-vm", {"vm_key": "v", "proof": a.proof(db)})
+    assert (r["deleted"], r["locked"], r["kept"]) == (2, 1, 1)
+    left = {p["id"]: p["leaving"] for p in a("GET", "/api/points")}
+    assert set(left) == {"locked", "kept"} and left["locked"]
+    a("POST", "/api/points/keep-vm", {"vm_key": "v"})
+    assert not any(p["leaving"] for p in a("GET", "/api/points")), "somebody changed their mind"
+
+    a("POST", "/api/points/delete-vm", {"vm_key": "v", "proof": a.proof(db)})
+    add("later")  # the VM is back, and this was made after somebody asked for the old ones to go
+    q = repo.load_point("v", "locked")
+    repo._point_path("v", "locked").unlink()
+    repo.save_point({**q, "immutable_until": time.time() - 1})
+    engine._points.clear()
+    engine._leave(time.time())
+    assert {p["id"] for p in a("GET", "/api/points")} == {"kept", "later"} and db.setting("leaving") == {}
+
+
 def finish(db, engine, rid, ok="success"):
     for _ in range(600):
         r = db.one("SELECT * FROM runs WHERE id=?", rid)

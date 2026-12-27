@@ -113,7 +113,8 @@ public partial class MainWindow : Window
             {
                 (vms, points) = (await client.GetAsync<List<Vm>>("api/vms"), await client.GetAsync<List<Point>>("api/points"));
                 var scope = vms.Where(v => !v.Excluded).ToList();
-                Headline.Text = $"{scope.Count(v => v.Status == "Protected")} of {scope.Count} virtual machines are protected"
+                int good = scope.Count(v => v.Status == "Protected"), have = scope.Count(v => v.Last is not null);
+                Headline.Text = (good == scope.Count ? $"All {good} virtual machines are protected" : $"{have} of {scope.Count} virtual machines have a backup, {good} up to date")
                     + (scope.Count < vms.Count ? $", {vms.Count - scope.Count} excluded" : "");
                 ShowVms();
             }
@@ -146,7 +147,7 @@ public partial class MainWindow : Window
     }
 
     private void ShowVms() => Swap(Vms, vms.Where(v => v.Name.Contains(Find.Text, StringComparison.CurrentCultureIgnoreCase))
-        .OrderBy(v => v.Status switch { "No job" => 0, "Overdue" => 1, "Protected" => 2, _ => 3 }).ThenBy(v => v.Name).ToList(), v => v.Key);
+        .OrderBy(v => v.Status switch { "No job" => 0, "Out of date" or "No backup yet" => 1, "Protected" => 2, _ => 3 }).ThenBy(v => v.Name).ToList(), v => v.Key);
 
     private void OnFind(object sender, TextChangedEventArgs e) => ShowVms();
 
