@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the guest agent on Linux. Usage: sudo ./install-agent.sh https://backup:8443 FINGERPRINT
+# Installs the guest agent on Linux. Usage: sudo ./install-agent.sh https://backup FINGERPRINT
 set -euo pipefail
 [[ $EUID -eq 0 && $# -eq 2 ]] || { echo "usage: sudo $0 SERVER FINGERPRINT" >&2; exit 1; }
 install -m 755 "$(dirname "$0")/vmbackup-agent" /usr/local/sbin/vmbackup-agent

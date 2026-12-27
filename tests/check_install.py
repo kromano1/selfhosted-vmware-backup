@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import ssl
 import struct
 import subprocess
@@ -34,7 +35,7 @@ def run(*a, **kw):
 
 def call(method, path, body=None, retry=0):
     for i in range(retry + 1):
-        req = urllib.request.Request(f"https://127.0.0.1:8443{path}", method=method, headers={"Content-Type": "application/json"},
+        req = urllib.request.Request(f"https://127.0.0.1{path}", method=method, headers={"Content-Type": "application/json"},
                                      data=json.dumps(body).encode() if body is not None else None)  # fmt: skip
         if token:
             req.add_header("Authorization", f"Bearer {token}")
@@ -121,6 +122,22 @@ token = call("POST", "/api/login", {"name": "alex", "password": PW, "code": "", 
 key = call("POST", "/api/me/mfa/begin", {"proof": {"password": PW}})["secret"]
 call("POST", "/api/me/mfa/finish", {"code": code()})
 assert version() == base
+
+print("== http is sent on to https, and the old port is there only for servers that had it", flush=True)
+
+
+def reply(*url):
+    return subprocess.run(["curl", "-sk", "-m", "10", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", *url],
+                          capture_output=True, text=True).stdout.strip()  # fmt: skip
+
+
+assert reply("http://127.0.0.1/x?y=1") == "308 https://127.0.0.1/x?y=1", reply("http://127.0.0.1/x?y=1")
+assert reply("-L", "http://localhost/") == "200" and reply("https://127.0.0.1:8443/") == "000"
+run("systemctl", "stop", "vmbackup")
+with sqlite3.connect("/var/lib/vmbackup/vmbackup.db") as d:
+    d.execute("DELETE FROM settings WHERE k='old_port'")  # as an update from version 1.7 finds it
+run("systemctl", "start", "vmbackup")
+assert reply("https://127.0.0.1:8443/") == reply("https://127.0.0.1/") == "200"
 
 print("== the server itself has no root rights", flush=True)
 pid = subprocess.check_output(["systemctl", "show", "-P", "MainPID", "vmbackup"], text=True).strip()

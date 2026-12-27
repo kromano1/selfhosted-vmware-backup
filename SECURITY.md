@@ -35,7 +35,7 @@ Report a vulnerability privately through **Security > Report a vulnerability** o
 ## Hardening checklist
 
 - [ ] Give the repository a passphrase. It cannot be added later: a new repository is needed
-- [ ] Allow port 8443 only from your management network
+- [ ] Allow ports 443 and 80 only from your management network
 - [ ] Use the limited vCenter role, not `administrator@vsphere.local`
 - [ ] Keep the backup server and its storage off the domain. If people sign in with the directory, do not give it an administrators' group
 - [ ] Set an immutability period on every job, and snapshot the share on the NAS

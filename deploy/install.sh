@@ -211,7 +211,8 @@ for old in "$root"/releases/*; do
 done
 
 say "Installed"
-echo "Console:      https://$(hostname -I | awk '{print $1}'):8443"
+port=$(cat /var/lib/vmbackup/port 2>/dev/null || echo 443)
+echo "Console:      https://$(hostname -I | awk '{print $1}')$([[ $port == 443 ]] || echo ":$port")"
 echo "Fingerprint:  $(openssl x509 -in /var/lib/vmbackup/tls.crt -noout -fingerprint -sha256 | cut -d= -f2)"
 if [[ -f /var/lib/vmbackup/setup-code ]]; then
   echo "Setup code:   $(cat /var/lib/vmbackup/setup-code)"
@@ -220,4 +221,4 @@ if [[ -f /var/lib/vmbackup/setup-code ]]; then
   echo "To see it again: sudo cat /var/lib/vmbackup/setup-code"
   echo
 fi
-echo "Allow port 8443 from the networks you manage from. See docs/install.md for the firewall rules."
+echo "Allow port $port, and 80 to be sent there from http://, from the networks you manage from. See docs/install.md for the firewall rules."

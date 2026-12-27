@@ -31,6 +31,7 @@ from . import (
     instant,
     link,
     offsite,
+    ports,
     report,
     storage,
     update,
@@ -374,6 +375,7 @@ class SettingsIn(M):
     syslog_host: Annotated[str, Field(max_length=253)] = ""
     syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
     syslog_proto: Literal["udp", "tcp"] = "udp"
+    old_port: bool | None = None
     proof: Proof
 
 
@@ -469,6 +471,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                 return JSONResponse({"error": "Request is too large"}, 413)
         except ValueError:
             return JSONResponse({"error": "Bad request"}, 400)
+        if ports.OLD in engine.ports[1:] and req.scope["server"][1] == ports.OLD and not db.setting("old_port"):
+            return JSONResponse({"error": "This server no longer answers on this port. Use its address without a port."}, 421)
         r: Response = await call_next(req)
         r.headers["Content-Security-Policy"] = CSP
         r.headers["X-Content-Type-Options"] = "nosniff"
@@ -1538,7 +1542,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                 "nfs_address": db.setting("nfs_address", ""), "report": db.setting("report", "off"),
                 "report_hour": db.setting("report_hour", 8), **{f"speed_{k}": speed.get(k, 0) for k in ("mb", "from", "to")},
                 "monitor": report.monitor_token(engine), "syslog_host": s.get("host", ""),
-                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp")}  # fmt: skip
+                "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"),
+                "old_port": bool(db.setting("old_port")) if ports.OLD in engine.ports[1:] else None}  # fmt: skip
 
     @app.put("/api/settings")
     def save_settings(b: SettingsIn, req: Request, u=Admin):
@@ -1549,6 +1554,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         db.set_setting("speed", {"mb": b.speed_mb, "from": b.speed_from, "to": b.speed_to})
         for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address", "report", "report_hour"):
             db.set_setting(k, getattr(b, k))
+        if b.old_port is not None:
+            db.set_setting("old_port", b.old_port)
         log(req, u, "settings changed", f"require_mfa={b.require_mfa} four_eyes={b.four_eyes}")
         if db.setting("four_eyes", False) and not b.four_eyes:
             return guarded(req, u, "turn off approvals", "Second-person approval", {})

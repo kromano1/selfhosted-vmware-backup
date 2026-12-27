@@ -26,10 +26,10 @@ public partial class SignInWindow : Window
         try
         {
             string text = Server.Text.Trim().TrimEnd('/');
+            if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) text = text[7..];
             if (!text.Contains("://", StringComparison.Ordinal)) text = "https://" + text;
             if (!Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps)
-                throw new BackupException("Enter an address such as https://backup:8443");
-            if (url.IsDefaultPort && !text.EndsWith(":443", StringComparison.Ordinal)) url = new UriBuilder(url) { Port = 8443 }.Uri;
+                throw new BackupException("Enter an address such as https://backup");
             string server = url.GetLeftPart(UriPartial.Authority);
             string pin = settings.Server == server ? settings.Fingerprint : "";
             if (pin.Length == 0)

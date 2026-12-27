@@ -213,6 +213,32 @@ def test_the_nas_can_be_left_to_compress(world):
     assert db.setting(f"nas:{new}") is None, "a later repository must not inherit it"
 
 
+def test_the_old_port_can_be_given_up(world):
+    from vmbackup import ports
+
+    _, db, engine, a, _ = world
+    a.enrol()
+    assert a("GET", "/api/settings")["old_port"] is None, "a new server has nothing to give up"
+    engine.ports, was = (443, ports.OLD), engine.ports
+    db.set_setting("old_port", True)
+    s = a("GET", "/api/settings")
+    del s["monitor"]
+    assert s["old_port"] is True
+    base = a.c.base_url
+    try:
+        a.c.base_url = f"https://testserver:{ports.OLD}"
+        assert a.c.get("/").status_code == 200
+        db.set_setting("old_port", False)
+        assert a.c.get("/").status_code == 421
+        a.c.base_url = base
+        a("PUT", "/api/settings", {**s, "proof": a.proof(db)})
+        assert db.setting("old_port") is True
+        a("PUT", "/api/settings", {**s, "old_port": None, "proof": a.proof(db)})
+        assert db.setting("old_port") is True, "a client that does not know it leaves it alone"
+    finally:
+        a.c.base_url, engine.ports = base, was
+
+
 def test_two_person_approval(world):
     _, db, _, a, tmp = world
     a.enrol()

@@ -76,7 +76,7 @@ def tell_systemd(text: str) -> None:
 def serve(a) -> int:
     import uvicorn
 
-    from . import instant
+    from . import instant, ports
     from .api import create_app
     from .engine import Engine
 
@@ -88,13 +88,18 @@ def serve(a) -> int:
     if not a.cert and not cert.exists():
         make_certificate(cert, key)
     fp = fingerprint_of(cert)
+    socks, open_on = ports.choose(db, a.listen, a.port)
+    port = open_on[0]
+    (state / "port").write_text(str(port))  # for the installer, which prints the address
     token = state / "setup-code"
     if not db.one("SELECT 1 FROM users"):
         if not token.exists():
             token.write_text(secrets.token_hex(12))
-        print(f"First-time setup: open https://{socket.gethostname()}:{a.port} and enter the code in {token}", flush=True)
+        address = socket.gethostname() + ("" if port == ports.MAIN else f":{port}")
+        print(f"First-time setup: open https://{address} and enter the code in {token}", flush=True)
     print(f"Certificate SHA-256: {fp}", flush=True)
     engine = Engine(db, state)
+    engine.ports = open_on
 
     def begin() -> None:
         instant.resume(engine)
@@ -105,7 +110,7 @@ def serve(a) -> int:
     app = create_app(db, engine, token, fp)
     threading.Thread(target=begin, daemon=True, name="scheduler").start()
     cfg = uvicorn.Config(
-        app, host=a.listen, port=a.port, ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="warning",
+        app, host=a.listen, port=port, ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="warning",
         proxy_headers=False, server_header=False, date_header=True, timeout_keep_alive=30, limit_concurrency=400,
         h11_max_incomplete_event_size=65536,
     )  # fmt: skip
@@ -121,7 +126,9 @@ def serve(a) -> int:
             if self.started:
                 tell_systemd("READY=1")
 
-    Server(cfg).run()
+    if a.http_port:
+        ports.redirect(a.listen, a.http_port, port)
+    Server(cfg).run(sockets=socks)
     engine.stop.set()
     return 0
 
@@ -217,7 +224,8 @@ def main() -> int:
     s = sub.add_parser("serve", help="run the server")
     s.add_argument("--state", type=Path, default=Path("/var/lib/vmbackup"))
     s.add_argument("--listen", default="0.0.0.0")  # noqa: S104 # nosec B104 - a network service
-    s.add_argument("--port", type=int, default=8443)
+    s.add_argument("--port", type=int, help="for the console, instead of 443")
+    s.add_argument("--http-port", type=int, default=80, help="where plain HTTP is sent on to HTTPS; 0 for nowhere")
     s.add_argument("--cert", type=Path)
     s.add_argument("--key", type=Path)
     s.set_defaults(fn=serve)

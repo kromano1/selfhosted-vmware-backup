@@ -342,6 +342,7 @@ class Engine:
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
+        self.ports: tuple[int, ...] = (443,)  # what the console answers on, the main one first
         self.agents = AgentHub(self)
         self.pacer = Pacer(db)
 

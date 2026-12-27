@@ -95,14 +95,29 @@ The Windows app and guest agents pin the certificate, so they must be told about
 
 | From | To | Port | For |
 |---|---|---|---|
-| Your management network | This server | 8443/tcp | Console, Windows app |
+| Your management network | This server | 443/tcp | Console, Windows app |
+| Your management network | This server | 80/tcp | Only sends http:// on to https://. Optional |
 | The internet, only for an [offsite link](offsite.md) with the port here | This server | 51820/udp | The other NAS |
-| Machines with the agent | This server | 8443/tcp | Agent backups |
+| Machines with the agent | This server | 443/tcp | Agent backups |
 | This server | vCenter | 443/tcp | Everything |
 | This server | ESXi hosts | 443/tcp | Files and scripts in guests |
 | This server | github.com | 443/tcp, or 22/tcp with a deploy key | Updates |
 | This server | Offsite NAS | 22/tcp | Offsite copy, if you use SSH |
 | ESXi hosts | This server | 111, 2049/tcp | Only while a VM runs from a backup |
+
+### Coming from version 1.7 or older
+
+The console was on port 8443 then. After the update it is on 443, and **port 8443 goes on working**, so guest agents, Windows apps, uptime monitors and bookmarks need no change. If a firewall stands between you and this server, allow 443 and 80 as well.
+
+To give up the old port, change the address in the Windows app and in your monitor, enrol the guest agents again with the new address, and untick **Also answer on the old port 8443** under **Settings > General**.
+
+If another program already uses port 443 on this server, the console stays on 8443. To choose a port yourself, run `sudo systemctl edit vmbackup` and enter:
+
+```
+[Service]
+ExecStart=
+ExecStart=/opt/vmbackup/venv/bin/vmbackup serve --state /var/lib/vmbackup --port 9443
+```
 
 ## 6. The Windows app
 

@@ -29,7 +29,7 @@ import (
 	"time"
 )
 
-const version = "1.7.0"
+const version = "1.8.0"
 
 // Config is written by "enroll" and readable only by administrators.
 type Config struct {
@@ -370,7 +370,7 @@ func loadConfig(path string) (Config, error) {
 func usage() {
 	fmt.Fprint(os.Stderr, `vmbackup-agent `+version+`
 
-  enroll  -server https://backup:8443 -fingerprint SHA256   save settings (reads the token from standard input)
+  enroll  -server https://backup -fingerprint SHA256   save settings (reads the token from standard input)
   volumes                                                   list volumes that can be backed up
   run                                                       wait for the server's schedule (use as a service)
   backup  VOLUME...                                         back up now

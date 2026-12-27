@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.8.0
+
+- The console is now on the usual port, 443, so its address needs no port: https://your-server
+- Plain http:// is sent on to https://.
+- Port 8443 goes on working on servers that are updated, so guest agents, Windows apps, uptime monitors and bookmarks need no change. You can turn it off under Settings, General. New servers do not open it.
+- If a firewall stands before the server, allow ports 443 and 80.
+
 ## 1.7.0
 
 - Each repository can now let the NAS deduplicate and compress, such as TrueNAS with ZFS. It is off to begin with, and this server goes on deduplicating, compressing and encrypting by itself. Find it under Repositories, Compression, or when you add a repository.
