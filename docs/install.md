@@ -43,6 +43,7 @@ Use storage that does not also hold your VMs. The console connects to it, so the
 On the NAS, share a folder in one of these ways:
 
 - **NFS:** let this server's address open the share, and map all users to one account that owns the folder. In TrueNAS that is **Mapall User** and **Mapall Group** under the share's advanced options.
+  If you rename or delete that account later, choose it again in the share. TrueNAS keeps the share working until its next restart and then leaves it out, and this server is told that access is denied.
 - **SMB:** make a user for this server that may write to the share, with a password that opens nothing else.
 
 Then, after installing, choose **Repositories > Add repository** in the console. **Find shares** lists what the NAS offers. The server tries the share out before it saves anything, and says what to change on the NAS if it cannot write there. It connects again by itself after a restart, and within a minute when a NAS comes back. **NAS settings** changes the address or password later.

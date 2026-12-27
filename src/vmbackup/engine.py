@@ -13,9 +13,10 @@ import traceback
 import zipfile
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pyVmomi import vim, vmodl
 
@@ -361,6 +362,8 @@ class Engine:
         self._looks: dict[str, tuple] = {}
         self._mended: dict[int, float] = {}
         self._devs: dict[int, int] = {}
+        self._opening: dict[int, threading.RLock] = {}
+        self._listing: dict[int, threading.Lock] = {}
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="run")
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
@@ -396,21 +399,23 @@ class Engine:
             raise EngineError("The backup server VM has a snapshot. Remove it: disks cannot be hot-added safely.")
         return vm
 
-    def _look(self, path: str) -> int | None:
+    def _look(self, path: str, fresh: bool = False) -> int | None:
         """The device that a repository is on now, or None if it is not there.
 
         A share whose NAS is off does not fail: whoever touches it hangs until the NAS is back. So another thread does
-        it, and only one for each folder, however often somebody asks.
+        it, and only one for each folder, however often somebody asks. It asks for the free space first, because Linux
+        goes on answering questions about files from memory for a minute, but never that one.
         """
         with self._look_m:
             t, got = self._looks.get(path, (None, []))
-            if got and got[0] is not None and time.monotonic() - got[1] < 2:
+            if got and got[0] is not None and not fresh and time.monotonic() - got[1] < 2:
                 return got[0]
             if not t or not t.is_alive():
                 got = []
 
                 def touch(out=got) -> None:
                     try:
+                        os.statvfs(path)
                         dev = os.stat(f"{path}/vmbackup-repo.json").st_dev
                     except OSError:
                         dev = None
@@ -423,6 +428,25 @@ class Engine:
         if not got:
             raise RepositoryAway("does not answer. It is probably switched off")
         return got[0]
+
+    def _reading(self, rid: int, path: str, fn: Callable[[], Any]) -> Any:
+        """Do something with a repository for somebody who is waiting. It may take long, but only while the NAS answers."""
+        done: Future = Future()
+
+        def go() -> None:
+            try:
+                done.set_result(fn())
+            except BaseException as e:  # noqa: BLE001 - whoever asked gets it
+                done.set_exception(e)
+
+        threading.Thread(target=go, daemon=True, name="reading").start()
+        while not wait([done], LOOK).done:
+            self._there(rid, path, fresh=True)
+        return done.result()
+
+    def usage(self, rid: int) -> dict:
+        repo = self.repo(rid)
+        return self._reading(rid, str(repo.path), repo.usage)
 
     def _mend(self, rid: int, share: dict) -> None:
         """Ask for the share to be connected afresh, at most once a minute and without waiting for it."""
@@ -438,10 +462,10 @@ class Engine:
 
         threading.Thread(target=go, daemon=True, name="mend").start()
 
-    def _there(self, rid: int, path: str) -> int:
+    def _there(self, rid: int, path: str, fresh: bool = False) -> int:
         share = self.db.setting(f"share:{rid}")
         try:
-            dev = self._look(path)
+            dev = self._look(path, fresh)
         except RepositoryAway as e:
             raise RepositoryAway(f"{share['host'] if share else f'The storage of {path}'} {e}") from None
         if dev is None:
@@ -480,8 +504,11 @@ class Engine:
         r = self.db.one("SELECT * FROM repos WHERE id=?", rid)
         if not r:
             raise EngineError("Repository not found")
-        dev = self._there(rid, r["path"])  # not under the lock, which everything else here needs too
-        with self._m:
+        dev = self._there(rid, r["path"])
+        # Never under the lock that everything else here needs too: opening it can hang, if the NAS goes off right now.
+        with self._look_m:
+            opening = self._opening.setdefault(rid, threading.RLock())
+        with opening:
             idle = not instant.live and all(x.waiting for x in list(self.active.values()))
             if rid in self._repos and self._devs.get(rid) != dev and idle:
                 self.close_repo(rid)  # the share was connected afresh, and the files held open are of the old connection
@@ -494,39 +521,48 @@ class Engine:
 
     def let_nas(self, rid: int, on: bool) -> None:
         """Leave compression, deduplication and encryption of new backups to the NAS, or do them here again."""
-        with self._m:
-            self.db.set_setting(f"nas:{rid}", on)
-            if rid in self._repos:
-                self._repos[rid].plain = on
+        self.db.set_setting(f"nas:{rid}", on)
+        if repo := self._repos.get(rid):
+            repo.plain = on
 
     def close_repo(self, rid: int) -> None:
-        with self._m:
-            r = self._repos.pop(rid, None)
-            self._points.pop(rid, None)
+        r = self._repos.pop(rid, None)
+        self._points.pop(rid, None)
         if r:
             r.close()
 
     def points(self, rid: int) -> list[dict]:
         """Restore point summaries, cached so that listing does not re-read every manifest."""
         repo = self.repo(rid)
-        with self._m:
-            cache = self._points.setdefault(rid, {})
-            found = {(f.parent.name, f.stem) for f in (repo.path / "points").glob("*/*.vmbp") if f.name[0] != "."}
-            for k in cache.keys() - found:
-                del cache[k]
-            for k in found - cache.keys():
-                try:
-                    p = repo.load_point(*k)
-                    cache[k] = {x: v for x, v in p.items() if x not in ("disks", "file_index", "config", "place")} | {
-                        "disks": [{x: d[x] for x in ("label", "capacity")} for d in p.get("disks", [])],
-                        "repo": rid,
-                    }
-                except (RepositoryError, ValueError) as e:
-                    cache[k] = {
-                        "vm_key": k[0], "id": k[1], "vm_name": "Unreadable", "created": 0, "kind": "damaged",
-                        "error": str(e), "repo": rid, "disks": [],
-                    }  # fmt: skip
-            return sorted(cache.values(), key=lambda p: p["created"], reverse=True)
+
+        def read() -> list[dict]:
+            with one:  # the first listing of a large repository takes a while, and need not be done twice
+                old, new = self._points.get(rid, {}), {}
+                for f in (repo.path / "points").glob("*/*.vmbp"):
+                    if f.name[0] != ".":
+                        k = (f.parent.name, f.stem)
+                        new[k] = old.get(k) or self._summary(repo, rid, *k)
+                if self._repos.get(rid) is repo:
+                    self._points[rid] = new
+            return sorted(new.values(), key=lambda p: p["created"], reverse=True)
+
+        with self._look_m:
+            one = self._listing.setdefault(rid, threading.Lock())
+        return self._reading(rid, str(repo.path), read)
+
+    @staticmethod
+    def _summary(repo: Repository, rid: int, vm_key: str, pid: str) -> dict:
+        try:
+            p = repo.load_point(vm_key, pid)
+            return {x: v for x, v in p.items() if x not in ("disks", "file_index", "config", "place")} | {
+                "disks": [{x: d[x] for x in ("label", "capacity")} for d in p.get("disks", [])],
+                "repo": rid,
+            }
+        except (RepositoryError, ValueError) as e:
+            return {
+                "vm_key": vm_key, "id": pid, "vm_name": "Unreadable", "created": 0, "kind": "damaged",
+                "error": str(e), "repo": rid, "disks": [],
+            }  # fmt: skip
 
     def _vm_lock(self, key: str) -> threading.Lock:
         with self._m:

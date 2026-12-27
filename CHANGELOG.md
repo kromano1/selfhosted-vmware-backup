@@ -5,7 +5,7 @@ The console shows the part for each new version before you install it. One line 
 ## 1.9.0
 
 - A job whose NAS is still switched off or starting now waits for it, up to 2 hours, instead of failing at once. Change the time under Settings, General.
-- A share that was connected before the NAS had its pool ready led to an empty folder and stayed that way. It is now connected afresh by itself.
+- A share that leads nowhere after the NAS restarted (stale file handle), or to an empty folder because its pool came later, is now connected afresh by itself.
 - The console no longer stands still while a NAS is off.
 - Jobs can leave out VMs by words in their name, such as test or template-*. New VMs with such a name are left out too.
 - The log of a job is much more detailed: every step for each VM, with times, amounts, speeds and reasons. Search it, show only main steps or problems, or download it.

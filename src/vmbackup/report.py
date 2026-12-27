@@ -60,7 +60,7 @@ def remember_space(engine, now: float) -> None:
     """One measurement a day for each repository, for the last 60 days."""
     for r in engine.db.q("SELECT id FROM repos"):
         try:
-            u = engine.repo(r["id"]).usage()
+            u = engine.usage(r["id"])
         except Exception as e:  # noqa: BLE001 - an offline repository has no measurement today
             print(f"No space measurement: {e}", flush=True)
             continue
@@ -101,7 +101,7 @@ def facts(engine, since: float) -> dict:
         out["vcenter"] = str(e)[:200]
     for r in db.q("SELECT id,name FROM repos ORDER BY name"):
         try:
-            u = engine.repo(r["id"]).usage()
+            u = engine.usage(r["id"])
             out["repos"].append({"name": r["name"], "free": u["free"], "total": u["total"], "bad": len(u["bad_packs"]),
                                  "days": days_left(db.setting(f"space:{r['id']}", []), now)})  # fmt: skip
         except Exception as e:  # noqa: BLE001

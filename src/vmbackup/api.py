@@ -928,9 +928,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                     out.append({**r, "error": f"{s['host']} is not connected. This server tries again every minute."})
                     continue
             try:
-                repo = engine.repo(r["id"])  # first, because it does not hang when the NAS is off
+                usage = engine.usage(r["id"])  # first, because it does not hang when the NAS is off
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
-                out.append({**r, **repo.usage(), "points": len(engine.points(r["id"])), "system_disk": own,
+                out.append({**r, **usage, "points": len(engine.points(r["id"])), "system_disk": own,
                             "protected": engine.repo(r["id"]).protected, "nas": engine.repo(r["id"]).plain,
                             "days_left": report.days_left(db.setting(f"space:{r['id']}", []), time.time())})  # fmt: skip
             except (EngineError, RepositoryError, OSError) as e:

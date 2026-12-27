@@ -152,7 +152,8 @@ def explain(s: dict, said: str) -> str:
         return "The NAS refused the user name or password, or this user may not open that share."
     if "access denied" in low or "not permitted" in low or "permission denied" in low:
         return (f"The NAS does not let this server open {s['share']}. On the NAS, allow {own_address(s['host'])} "
-                "for that share, and check the path.")  # fmt: skip
+                "for that share, and check the path. If it worked before the NAS restarted: see that the dataset is unlocked, "
+                "and that the user the share is mapped to (Mapall User) still exists under that name.")  # fmt: skip
     if "no such file" in low or "(2)" in low or "bad_network_name" in low:
         return f"{s['host']} has no share called {s['share']}."
     if any(x in low for x in ("could not resolve", "resolve address", "name or service", "not known", "not_found")):

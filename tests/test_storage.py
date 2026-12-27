@@ -19,7 +19,7 @@ from test_api import PW, Client
 from vmbackup import storage, watch
 from vmbackup.api import create_app
 from vmbackup.db import Database
-from vmbackup.engine import Engine
+from vmbackup.engine import Engine, RepositoryAway
 
 spec = importlib.util.spec_from_file_location("storage_root", Path(__file__).parent.parent / "deploy/storage.py")
 root = importlib.util.module_from_spec(spec)
@@ -261,16 +261,14 @@ def test_a_share_that_leads_nowhere_is_connected_afresh(console, nas):
 def test_a_nas_that_is_off_does_not_hold_up_the_console(console, nas, monkeypatch):
     b = {"name": "Main NAS", "share": NFS, "passphrase": "a long repository passphrase", "create": True}
     rid = console("POST", "/api/repos", b)["id"]
-    on, real = threading.Event(), os.stat
+    on, real = threading.Event(), os.statvfs
 
-    def hang(path, *a, **kw):
-        if str(path).endswith("/vmbackup-repo.json"):
-            on.wait(20)
-        return real(path, *a, **kw)
+    def hang(path):
+        on.wait(20)
+        return real(path)
 
     monkeypatch.setattr("vmbackup.engine.LOOK", 0.3)
-    monkeypatch.setattr("vmbackup.engine.os.stat", hang)
-    time.sleep(2.1)
+    monkeypatch.setattr("vmbackup.engine.os.statvfs", hang)
     began = time.monotonic()
     for _ in range(5):
         assert "does not answer" in console("GET", "/api/repos")[0]["error"]
@@ -281,6 +279,32 @@ def test_a_nas_that_is_off_does_not_hold_up_the_console(console, nas, monkeypatc
     on.set()
     until(lambda: "error" not in console("GET", "/api/repos")[0])
     assert console.engine.repo(rid)
+
+
+def test_a_nas_that_goes_off_in_the_middle_of_a_question(console, nas, monkeypatch):
+    """Linux goes on answering from memory for a while, so what comes next can hang although the NAS seemed to be there."""
+    b = {"name": "Main NAS", "share": NFS, "passphrase": "a long repository passphrase", "create": True}
+    rid = console("POST", "/api/repos", b)["id"]
+    off, on, real = threading.Event(), threading.Event(), os.statvfs
+
+    def silent(*a):
+        if off.is_set():
+            on.wait(20)
+        return real(*a) if a else []
+
+    monkeypatch.setattr("vmbackup.engine.LOOK", 0.3)
+    monkeypatch.setattr("vmbackup.engine.os.statvfs", silent)
+    repo = console.engine.repo(rid)  # a good answer, which counts for two seconds
+    monkeypatch.setattr(type(repo.path), "glob", lambda *a, **kw: silent())
+    off.set()
+    began = time.monotonic()
+    with pytest.raises(RepositoryAway, match="does not answer"):
+        console.engine.points(rid)
+    assert console.engine._m.acquire(timeout=0.5), "nothing that others need is held meanwhile"
+    console.engine._m.release()
+    assert time.monotonic() - began < 3
+    on.set()
+    until(lambda: console.engine.points(rid) == [])
 
 
 def until(true, seconds=15):

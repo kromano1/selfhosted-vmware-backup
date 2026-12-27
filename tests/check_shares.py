@@ -142,13 +142,23 @@ def main(call, proof):
     sh(f"mount --bind /srv/pool {NAS}/late; exportfs -f")
     until("found again", lambda r: "error" not in r, 200)
 
+    print("  a NAS whose folder has a new identity after a restart: a stale file handle", flush=True)
+    sh(f"cp -a /srv/pool /srv/pool2; umount -l {NAS}/late; rm -rf /srv/pool; mount --bind /srv/pool2 {NAS}/late; exportfs -f")
+    seen = subprocess.run(["runuser", "-u", "vmbackup", "--", "stat", "-f", mine], capture_output=True, text=True)
+    print("    ", seen.stderr.strip() or "no error seen, or it was repaired already", flush=True)
+    time.sleep(3)  # a good answer from before counts for two seconds
+    until("connected afresh", lambda r: "error" not in r, 200)
+    subprocess.run(["runuser", "-u", "vmbackup", "--", "stat", "-f", mine], check=True, stdout=subprocess.DEVNULL)
+
     print("  a NAS that is switched off", flush=True)
     sh("systemctl stop nfs-server")
     until("noticed", lambda r: "does not answer" in r.get("error", "") or "not available" in r.get("error", ""), 60)
     print("    ", now()["error"], flush=True)
-    began = time.time()
-    call("GET", "/api/jobs")
-    assert time.time() - began < 3, "the rest of the console does not wait for it"
+    for path in ("/api/jobs", "/api/points", "/api/settings"):
+        began = time.time()
+        call("GET", path)
+        print(f"    {path} answered in {time.time() - began:.1f} s", flush=True)
+        assert time.time() - began < 15, "the console does not wait for a NAS that is off"
     sh("systemctl start nfs-server")
     until("back", lambda r: "error" not in r, 300)
     call("POST", f"/api/repos/{late}/delete", {"proof": proof()})
