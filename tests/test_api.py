@@ -213,6 +213,24 @@ def test_the_nas_can_be_left_to_compress(world):
     assert db.setting(f"nas:{new}") is None, "a later repository must not inherit it"
 
 
+def test_the_log_of_a_run_is_read_in_pieces_and_as_a_file(world):
+    _, db, _, a, _ = world
+    a.enrol()
+    n = db.x("INSERT INTO runs(kind,title,status,started,ended,user,error,stats) "
+             "VALUES('backup','My: job/1','failed',1e9,1e9+75,'scheduler','x',?)",
+             json.dumps({"items": [{"name": "vm-1", "status": "failed", "error": "it broke"}]}))  # fmt: skip
+    for i, lv in enumerate(("info", "detail", "error")):
+        db.x("INSERT INTO runlog VALUES(?,?,?,?)", n, 1e9 + i, lv, f"line {i}")
+    log = a("GET", f"/api/runs/{n}")["log"]
+    assert [x["msg"] for x in log] == ["line 0", "line 1", "line 2"]
+    assert [x["msg"] for x in a("GET", f"/api/runs/{n}?after={log[1]['n']}")["log"]] == ["line 2"]
+    r = a.c.get(f"/api/runs/{n}/log")
+    assert r.status_code == 200 and "attachment; filename=\"My-job-1-2001-09-" in r.headers["content-disposition"]
+    assert "vm-1: failed, it broke" in r.text and "detail   line 1" in r.text and "took 1 min 15 s" in r.text
+    a("GET", "/api/runs/99999", status=404)
+    assert a.c.get("/api/runs/99999/log").status_code == 404
+
+
 def test_the_old_port_can_be_given_up(world):
     from vmbackup import ports
 

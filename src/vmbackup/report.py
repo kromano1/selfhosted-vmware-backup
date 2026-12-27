@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import secrets
 import time
 from datetime import datetime
 
-from . import alerts, update, watch
+from . import __version__, alerts, update, watch
 
 DAY = 86400
 FINE = "All backups are fine"
@@ -28,6 +29,31 @@ def span(seconds: float) -> str:
     s = max(1, round(seconds))
     h, m = s // 3600, s % 3600 // 60
     return f"{h} h {m} min" if h else f"{m} min {s % 60} s" if m else f"{s} s"
+
+
+def log_text(engine, r: dict) -> str:
+    """One run as plain text: what it was, what became of each VM, and every line of its log."""
+    def at(t: float) -> str:
+        return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+
+    s = json.loads(r["stats"])
+    out = [f"{r['title']} ({r['kind']}, run {r['id']}), Selfhosted VMware Backup {__version__}",
+           f"Result: {r['status']}" + (f": {r['error']}" if r["error"] else ""),
+           f"Started: {at(r['started'])} by {r['user']}"
+           + (f", ended: {at(r['ended'])}, took {span(r['ended'] - r['started'])}" if r["ended"] else "")]  # fmt: skip
+    if s.get("repo"):
+        out.append(f"Repository: {s['repo']}")
+    if s.get("items"):
+        out += ["", "Virtual machines:"]
+        for i in s["items"]:
+            facts = [i["status"], i.get("consistency"), i.get("seconds") and f"took {span(i['seconds'])}",
+                     i.get("read") and f"read {size(i['read'])}",
+                     i.get("stored") is not None and f"{size(i['stored'])} new", i.get("error")]  # fmt: skip
+            out.append(f"  {i['name']}: {', '.join(f for f in facts if f)}")
+    out += ["", "Log:"]
+    for ln in engine.db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid", r["id"]):
+        out.append(f"{at(ln['ts'])}  {ln['level']:<7}  " + ln["msg"].replace("\n", "\n" + " " * 30))
+    return "\n".join(out) + "\n"
 
 
 def remember_space(engine, now: float) -> None:

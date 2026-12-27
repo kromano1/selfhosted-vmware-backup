@@ -6,9 +6,11 @@ tests/check_shares.py does the same with real NFS and SMB servers on the build m
 import getpass
 import importlib.util
 import json
+import os
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -226,6 +228,66 @@ def test_a_repository_from_start_to_finish(console, nas):
     assert not nas.up and not list(root.ETC.iterdir())
     console("POST", "/api/repos", {**b, "create": False})
     assert console("GET", "/api/repos")[0]["points"] == 0
+
+
+def test_a_share_that_leads_nowhere_is_connected_afresh(console, nas):
+    """A NAS that shares its folders before its pool is there hands out the empty folder below it."""
+    b = {"name": "Main NAS", "share": NFS, "passphrase": "a long repository passphrase", "create": True}
+    rid = console("POST", "/api/repos", b)["id"]
+    share = console("GET", "/api/repos")[0]["share"]
+    where, empty = root.BASE / share["name"], nas.tmp / "below"
+    empty.mkdir()
+    db, path = console.engine.db, f"{where}/{NFS['folder']}"  # the stand-in is a link, which was followed when it was added
+    db.x("UPDATE repos SET path=?, passphrase=?", path, db.seal(b["passphrase"], f"repo:{path}"))
+    console.engine.close_repo(rid)
+    where.unlink()
+    where.symlink_to(empty)
+    time.sleep(2.1)  # a good answer counts for two seconds
+    r = console("GET", "/api/repos")[0]
+    assert "The NAS may still be starting" in r["error"] and r["share"]["connected"] is False
+    until(lambda: "error" not in console("GET", "/api/repos")[0])
+    assert len(nas.ran) == 3, "tried out, connected, and once more"
+
+    nas.shares["nas.example.lan:/mnt/tank/backup-store"] = empty  # the pool is still away
+    where.unlink()
+    where.symlink_to(empty)
+    assert "Is the pool imported" in console("POST", f"/api/repos/{rid}/reconnect", status=409)["error"]
+    assert root.keep() == 0, "without the folder's name, a share that opens is good enough"
+    nas.shares["nas.example.lan:/mnt/tank/backup-store"] = nas.tmp / "nfs"
+    console("POST", f"/api/repos/{rid}/reconnect")
+    assert "error" not in console("GET", "/api/repos")[0]
+
+
+def test_a_nas_that_is_off_does_not_hold_up_the_console(console, nas, monkeypatch):
+    b = {"name": "Main NAS", "share": NFS, "passphrase": "a long repository passphrase", "create": True}
+    rid = console("POST", "/api/repos", b)["id"]
+    on, real = threading.Event(), os.stat
+
+    def hang(path, *a, **kw):
+        if str(path).endswith("/vmbackup-repo.json"):
+            on.wait(20)
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr("vmbackup.engine.LOOK", 0.3)
+    monkeypatch.setattr("vmbackup.engine.os.stat", hang)
+    time.sleep(2.1)
+    began = time.monotonic()
+    for _ in range(5):
+        assert "does not answer" in console("GET", "/api/repos")[0]["error"]
+    with console.engine._m:  # nobody waits for the NAS while holding what everything needs
+        pass
+    assert time.monotonic() - began < 4
+    assert sum(t.name == "look" for t in threading.enumerate()) == 1, "one thread waits, not one for each question"
+    on.set()
+    until(lambda: "error" not in console("GET", "/api/repos")[0])
+    assert console.engine.repo(rid)
+
+
+def until(true, seconds=15):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "that never happened"
+        time.sleep(0.05)
 
 
 def test_a_repository_without_a_passphrase(console, nas):

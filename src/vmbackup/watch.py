@@ -15,6 +15,7 @@ import time
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import __version__, alerts, directory, guestfs, instant, update
+from .policy import named, takes
 from .repository import Repository, _kek, _write_atomic
 
 # Extensions and note names seen in many ransomware families. A hit is a prompt to look, not proof.
@@ -188,27 +189,26 @@ def coverage(engine) -> list[dict]:
         for v in engine.vcenter(vc["id"]).list_vms():
             if v.template:
                 continue
-            its = [
-                j for j in mine if
-                (j.get("select") == "all" and v.instance_uuid not in j.get("vms", []))
-                or (j.get("select") == "tag" and v.moref in tags.get(j.get("tag", ""), []))
-                or (j.get("select", "list") == "list" and v.instance_uuid in j.get("vms", []))
-            ]  # fmt: skip
+            its = [j for j in mine if takes(j, v.instance_uuid, v.name, v.moref in tags.get(j.get("tag", ""), []))]
             p = newest.get(v.instance_uuid)
             aim = goals.for_vm(aims, its)
             seconds = p.get("seconds") or 0 if p else 0
             own = same_uuid(v.uuid, vc["proxy_uuid"])
-            by = [j["name"] for j in mine if j.get("select") == "all" and v.instance_uuid in j.get("vms", [])]
+            words = [j for j in mine if named(v.name, j.get("skip_words", [])) and (
+                j.get("select") == "all" or (j.get("select") == "tag" and v.moref in tags.get(j.get("tag", ""), [])))]  # fmt: skip
+            by = [j for j in mine if j in words or (j.get("select") == "all" and v.instance_uuid in j.get("vms", []))]
+            how = " by a word in its name" if by and by == words else ""
             kind, skip = (
                 ("self", "This backup server, which cannot back itself up") if own else
                 ("replica", "A replica that this server keeps ready") if v.instance_uuid in standby else
                 ("temporary", "Runs from a backup right now") if v.moref in temporary else
                 ("never", "Set to never be backed up, under Settings, General") if v.instance_uuid in never else
-                ("job", f"Left out in the job {' and '.join(by)}") if by and not its else ("", ""))  # fmt: skip
+                ("job", f"Left out in the job {' and '.join(j['name'] for j in by)}{how}") if by and not its else ("", ""))  # fmt: skip
             out.append({
                 "vcenter": vc["id"], "vcenter_name": vc["name"], "moref": v.moref, "name": v.name, "path": v.path,
                 "key": v.instance_uuid, "uuid": v.uuid, "power": v.power, "guest": v.guest, "tools": v.tools,
-                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "skip": kind, "covered": bool(its),
+                "size": v.size, "disks": v.disks, "excluded": bool(skip), "why": skip, "skip": kind,
+                "skip_job": by[0]["id"] if by else None, "covered": bool(its),
                 "last": p["created"] if p else None, "consistency": p.get("consistency") if p else None,
                 "kind": p["kind"] if p else None, "seconds": seconds, "jobs": [j["id"] for j in its], **aim,
                 "late": goals.late(p["created"] if p else None, aim["rpo_hours"] if aims["set"] else None, seconds, now),

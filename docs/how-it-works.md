@@ -35,6 +35,16 @@ settings/<date>.json    an encrypted copy of the server's own settings
 
 Files are created or deleted, never changed. Clean-up refuses to delete anything if a single manifest cannot be read.
 
+### When the NAS is off
+
+If the storage is not there when a job starts, the job waits for it, looks every 15 seconds, and starts by itself. It has made no snapshot yet, so nothing grows meanwhile. After 2 hours it gives up and tells you. Change that time under **Settings > General**. This suits a NAS that is switched off at night, but schedule the job so that it is finished before the NAS goes off again: a NAS that disappears during a backup holds the job, and the snapshot of the VM, until it is back.
+
+A NAS can answer before its pool is imported. The share then opens, but leads to an empty folder. This server notices that the repository is missing and connects the share afresh, once a minute, until it is there.
+
+### The log of a job
+
+Choose a run under **Activity**, or its result on the **Jobs** page. The log has every step for each VM with its time: why a disk is read completely or only its changes, how much and how fast, how long the snapshot took, what was new, and which restore points expired. Show only the main steps or the problems, find a VM by its name, or download the whole log as a text file. Logs are kept for 180 days, and their finest details for 60.
+
 ## Compression, deduplication and encryption
 
 This server does all three by itself, for every backup. A block that is already in the repository, from any VM, job or date, is not stored again. New blocks are compressed with zstd and then encrypted. That is the right choice for nearly every NAS, and other backup products start the same way.

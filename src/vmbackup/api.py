@@ -42,7 +42,7 @@ from . import (
 from .agents import AgentError
 from .auth import ROLES, Auth, AuthError
 from .db import Database
-from .engine import Engine, EngineError
+from .engine import Engine, EngineError, RepositoryAway
 from .guestfs import GuestFSError
 from .policy import next_run
 from .repository import Repository, RepositoryError, check_passphrase
@@ -228,6 +228,7 @@ class JobIn(M):
     tag: Annotated[str, Field(max_length=300)] = ""
     vms: list[Annotated[str, Field(max_length=64)]] = []
     names: dict[str, str] = {}
+    skip_words: Annotated[list[Annotated[str, Field(min_length=1, max_length=80)]], Field(max_length=50)] = []
     paths: list[Annotated[str, Field(min_length=1, max_length=1000)]] = []
     guest: Guest = Guest()
     retention: Retention = Retention()
@@ -376,6 +377,7 @@ class SettingsIn(M):
     syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
     syslog_proto: Literal["udp", "tcp"] = "udp"
     old_port: bool | None = None
+    nas_wait: Annotated[int, Field(ge=0, le=1440)] = 120
     proof: Proof
 
 
@@ -897,7 +899,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/vcenters/{vid}/tags")
     def tags(vid: int, u=View):
-        return {k: len(v) for k, v in engine.vcenter(vid).tagged().items()}
+        keys = {v.moref: v.instance_uuid for v in engine.vcenter(vid).list_vms()}
+        return {k: [keys[m] for m in v if m in keys] for k, v in engine.vcenter(vid).tagged().items()}
 
     @app.get("/api/vms")
     def vms(u=View):
@@ -925,11 +928,15 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                     out.append({**r, "error": f"{s['host']} is not connected. This server tries again every minute."})
                     continue
             try:
+                repo = engine.repo(r["id"])  # first, because it does not hang when the NAS is off
                 own = Path(r["path"]).stat().st_dev == Path("/").stat().st_dev
-                out.append({**r, **engine.repo(r["id"]).usage(), "points": len(engine.points(r["id"])), "system_disk": own,
+                out.append({**r, **repo.usage(), "points": len(engine.points(r["id"])), "system_disk": own,
                             "protected": engine.repo(r["id"]).protected, "nas": engine.repo(r["id"]).plain,
                             "days_left": report.days_left(db.setting(f"space:{r['id']}", []), time.time())})  # fmt: skip
             except (EngineError, RepositoryError, OSError) as e:
+                if isinstance(e, RepositoryAway) and s:
+                    r["share"]["connected"] = False
+                    e = f"{e}. This server tries again every minute."
                 out.append({**r, "error": str(e)})
         return out
 
@@ -989,7 +996,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def reconnect_share(rid: int, u=Run):
         s = db.setting(f"share:{rid}")
         if s:
-            storage.ask("again", name=s["name"])
+            storage.ask("again", name=s["name"], folder=s["folder"])
         return {"ok": True}
 
     def _add_repo(b: RepoIn, where: str, req: Request, u: dict) -> int:
@@ -1291,16 +1298,29 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return out
 
     @app.get("/api/runs/{rid}")
-    def run(rid: int, u=View):
+    def run(rid: int, u=View, after: int = 0):
+        """One run. With ``after``, only the lines of its log that are newer than that one."""
         r = db.one("SELECT * FROM runs WHERE id=?", rid)
         if not r:
             raise HTTPException(404, "Run not found")
         if rid in engine.active:
             r["stats"] = json.dumps(live_stats(r))
         r["stats"] = json.loads(r["stats"])
-        r["log"] = db.q("SELECT ts,level,msg FROM runlog WHERE run=? ORDER BY rowid DESC LIMIT 1000", rid)[::-1]
+        lines = db.q("SELECT rowid AS n,ts,level,msg FROM runlog WHERE run=? AND rowid>? ORDER BY rowid DESC LIMIT 5000", rid, after)
+        r["log"] = lines[::-1]
         r["download"] = r["kind"] == "files" and r["user"] == u["name"] and (engine.spool / f"{rid}.zip").exists()
         return r
+
+    @app.get("/api/runs/{rid}/log")
+    def run_log(rid: int, u=View):
+        """The whole log as a text file, to keep or to send to somebody."""
+        r = db.one("SELECT * FROM runs WHERE id=?", rid)
+        if not r:
+            raise HTTPException(404, "Run not found")
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", r["title"]).strip("-")[:60] or "run"
+        at = time.strftime("%Y-%m-%d-%H%M", time.localtime(r["started"]))
+        return Response(report.log_text(engine, r), media_type="text/plain; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}-{at}.log"'})  # fmt: skip
 
     @app.post("/api/runs/{rid}/cancel")
     def cancel(rid: int, req: Request, u=Run):
@@ -1539,7 +1559,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         s, speed = db.setting("syslog", {}), db.setting("speed", {})
         return {"require_mfa": db.setting("require_mfa", False), "four_eyes": db.setting("four_eyes", False),
                 "maintenance_hour": db.setting("maintenance_hour", 12), "exclusions": db.setting("exclusions", []),
-                "nfs_address": db.setting("nfs_address", ""), "report": db.setting("report", "off"),
+                "nfs_address": db.setting("nfs_address", ""), "nas_wait": db.setting("nas_wait", 120),
+                "report": db.setting("report", "off"),
                 "report_hour": db.setting("report_hour", 8), **{f"speed_{k}": speed.get(k, 0) for k in ("mb", "from", "to")},
                 "monitor": report.monitor_token(engine), "syslog_host": s.get("host", ""),
                 "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"),
@@ -1552,7 +1573,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             raise EngineError("Approvals need at least two administrators")
         db.set_setting("syslog", {"host": b.syslog_host, "port": b.syslog_port, "proto": b.syslog_proto})
         db.set_setting("speed", {"mb": b.speed_mb, "from": b.speed_from, "to": b.speed_to})
-        for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address", "report", "report_hour"):
+        for k in ("require_mfa", "maintenance_hour", "exclusions", "nfs_address", "nas_wait", "report", "report_hour"):
             db.set_setting(k, getattr(b, k))
         if b.old_port is not None:
             db.set_setting("old_port", b.old_port)

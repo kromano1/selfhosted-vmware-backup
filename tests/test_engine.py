@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from pyVmomi import vim
 
-from vmbackup import watch
+from vmbackup import report, watch
 from vmbackup.engine import EngineError
 from vmbackup.guestfs import GuestFSError
 from vmbackup.repository import BLOCK_SIZE as MB
@@ -458,14 +458,14 @@ def test_what_is_left_out_is_named_with_the_reason(env):
     name = e.db.one("SELECT name FROM jobs WHERE id=?", every)["name"]
     assert row()["skip"] == "job" and row()["why"] == f"Left out in the job {name}"
     spec = json.loads(e.db.one("SELECT spec FROM jobs WHERE id=?", every)["spec"])
-    assert e.vm.name in e.engine.left_out(spec)
+    assert e.vm.name in e.engine.left_out(spec)["in this job"]
 
     chosen = job(e, vms=[key], schedule={"type": "manual"})
     assert not row()["excluded"], "another job backs it up"
     e.db.set_setting("exclusions", [key])
     assert row()["skip"] == "never" and "Settings" in row()["why"]
     spec = json.loads(e.db.one("SELECT spec FROM jobs WHERE id=?", chosen)["spec"])
-    assert e.engine.left_out(spec) == [e.vm.name] and not e.engine.select_vms(spec)
+    assert e.engine.left_out(spec) == {"in the general settings": [e.vm.name]} and not e.engine.select_vms(spec)
 
 
 def slowed(e, monkeypatch, j):
@@ -534,3 +534,84 @@ def test_progress_counts_vms_that_have_not_started():
     assert run.percent() is None
     run.stats.update(vms=4, items=[{"status": "success"}, {"status": "running", "done": 5, "total": 10}])
     assert run.percent() == 37.5
+
+
+def test_a_job_waits_for_a_nas_that_is_still_starting(env, monkeypatch):
+    e = env
+    monkeypatch.setattr("vmbackup.engine.AGAIN", 0.1)
+    want = fill(e, 0, 3 * MB)
+    place = e.engine.repo(1).path
+    away = place.with_name("away")
+    j = job(e)
+    time.sleep(2.1)
+    place.rename(away)
+    n = e.engine.run_job(j, "t")
+    run = e.engine.active[n]
+    until(lambda: run.waiting)
+    assert "Waiting for the storage" in run.stats["now"] and not snaps(e), "no snapshot grows meanwhile"
+    time.sleep(0.5)
+    away.rename(place)
+    r = e.wait(n)
+    said = str(e.db.q("SELECT msg FROM runlog WHERE run=?", n))
+    assert "gives up after 120 min" in said and "back after" in said
+    assert content(e, latest(e))[: len(want)] == want and not run.waiting and json.loads(r["stats"])["idle"] >= 0
+
+
+@pytest.mark.parametrize("how", ["given up", "at once", "cancelled"])
+def test_a_job_does_not_wait_for_ever(env, monkeypatch, how):
+    e = env
+    monkeypatch.setattr("vmbackup.engine.AGAIN", 0.1)
+    e.db.set_setting("nas_wait", {"given up": 0.02, "at once": 0, "cancelled": 120}[how])
+    monkeypatch.setattr("vmbackup.engine.int", float, raising=False)
+    place, j = e.engine.repo(1).path, job(e)
+    time.sleep(2.1)
+    place.rename(place.with_name("away"))
+    n = e.engine.run_job(j, "t")
+    if how == "cancelled":
+        until(lambda: e.engine.active[n].waiting)
+        e.engine.active[n].stop("alex")
+        e.wait(n, ("cancelled",))
+    else:
+        r = e.wait(n, ("failed",))
+        assert "is not available" in r["error"] and ("Waited" in r["error"]) == (how == "given up")
+
+
+def test_vms_can_be_left_out_by_words_in_their_name(env):
+    e = env
+    name, key = e.vm.name, e.vm.instance_uuid
+    row = lambda: next(v for v in watch.coverage(e.engine) if v["key"] == key)  # noqa: E731
+    base = {"select": "all", "vms": [], "schedule": {"type": "manual"}}
+    picks = lambda words: [v.name for v in e.engine.select_vms({"vcenter": e.vid, **base, "skip_words": words})]  # noqa: E731
+    assert name in picks([]) and name in picks(["no such word", " "])
+    for words in ([name[2:6].upper()], ["zzz", f"{name[:3]}*"], [f"?{name[1:]}"]):
+        assert name not in picks(words), words
+    assert name in picks([f"{name[1:4]}*"]), "a word with * has to fit from the start"
+    j = job(e, **base, skip_words=[name])
+    title = e.db.one("SELECT name FROM jobs WHERE id=?", j)["name"]
+    r = row()
+    assert (r["skip"], r["skip_job"], r["jobs"]) == ("job", j, []) and r["why"] == f"Left out in the job {title} by a word in its name"
+    assert e.engine.left_out({"vcenter": e.vid, **base, "skip_words": [name]}) == {f"by a word in the name ({name})": [name]}
+    chosen = job(e, skip_words=[name], schedule={"type": "manual"})
+    assert row()["jobs"] == [chosen], "a VM that was chosen one by one is backed up whatever its name"
+
+
+def test_the_log_says_what_was_done_and_how_long_it_took(env):
+    e = env
+    fill(e, 0, 5 * MB)
+    j = job(e, immutable_days=3)
+    said = []
+    for _ in range(2):
+        n = e.engine.run_job(j, "t")
+        r = e.wait(n)
+        said.append({lv: [x["msg"] for x in e.db.q("SELECT msg FROM runlog WHERE run=? AND level=?", n, lv)] for lv in ("info", "detail")})
+        fill(e, 8 * MB, 2 * MB)
+    first, second = ("\n".join(s["detail"]) for s in said)
+    assert "because this is its first backup" in first and "changed since" in second
+    for part in ("readers for each disk", "VMware Tools", "Attached in", "snapshot removed in", "new blocks were stored", "Locked until",
+                 "of this job kept"):  # fmt: skip
+        assert part in first, part
+    main = "\n".join(said[0]["info"])
+    assert "Backing up 1 VM:" in main and "over the whole job" in main and "readers" not in main
+    text = report.log_text(e.engine, e.db.one("SELECT * FROM runs WHERE id=?", n))
+    assert text.count("\n") > 15 and "Result: success" in text and second.splitlines()[0] in text and f"  {e.vm.name}: success" in text
+    assert r["status"] == "success"

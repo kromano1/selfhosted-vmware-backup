@@ -119,6 +119,39 @@ def main(call, proof):
     else:
         raise SystemExit(f"not reconnected: {call('GET', '/api/repos')}")
 
+    print("  a NAS that shares its folder before its pool is there", flush=True)
+    sh(f"mkdir -p /srv/pool {NAS}/late && chown 12345:12345 /srv/pool && mount --bind /srv/pool {NAS}/late")
+    sh(f"echo '{NAS}/late 127.0.0.1(rw,sync,no_subtree_check,all_squash,anonuid=12345,anongid=12345)' >>/etc/exports; exportfs -ra")
+    b = {"name": "Late", "share": {**nfs, "share": f"{NAS}/late"}, "passphrase": PHRASE, "create": True}
+    late = call("POST", "/api/repos", b)["id"]
+
+    def now():
+        return next(r for r in call("GET", "/api/repos") if r["id"] == late)
+
+    def until(what, true, seconds):
+        end = time.time() + seconds
+        while not true(now()):
+            if time.time() > end:
+                raise SystemExit(f"never {what}: {now()}")
+            time.sleep(2)
+
+    mine = Path(now()["path"]).parent
+    sh(f"umount {mine}; umount {NAS}/late; exportfs -f; mount -t nfs 127.0.0.1:{NAS}/late {mine}; ls -A {mine} | wc -l")
+    until("noticed", lambda r: "may still be starting" in r.get("error", ""), 30)
+    sh(f"mount --bind /srv/pool {NAS}/late; exportfs -f")
+    until("found again", lambda r: "error" not in r, 200)
+
+    print("  a NAS that is switched off", flush=True)
+    sh("systemctl stop nfs-server")
+    until("noticed", lambda r: "does not answer" in r.get("error", "") or "not available" in r.get("error", ""), 60)
+    print("    ", now()["error"], flush=True)
+    began = time.time()
+    call("GET", "/api/jobs")
+    assert time.time() - began < 3, "the rest of the console does not wait for it"
+    sh("systemctl start nfs-server")
+    until("back", lambda r: "error" not in r, 300)
+    call("POST", f"/api/repos/{late}/delete", {"proof": proof()})
+
     saved = Path("/etc/vmbackup/shares")
     assert saved.stat().st_mode & 0o777 == 0o700 and all(f.stat().st_mode & 0o777 == 0o600 for f in saved.iterdir())
     call("POST", f"/api/repos/{ids['Windows']}/share", {**smb, "password": ""})  # the saved password is used

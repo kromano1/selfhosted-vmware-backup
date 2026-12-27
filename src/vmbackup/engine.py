@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import secrets
 import shutil
 import threading
@@ -18,12 +19,12 @@ from pathlib import Path
 
 from pyVmomi import vim, vmodl
 
-from . import alerts, directory, goals, guestfs, instant, offsite, report, update, watch
+from . import __version__, alerts, directory, goals, guestfs, instant, offsite, report, storage, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
 from .guestfs import GuestFS, GuestFSError, clean_path
-from .policy import keep_points, next_run
+from .policy import keep_points, named, next_run, takes
 from .repository import (
     BLOCK_SIZE,
     HOLE,
@@ -43,11 +44,16 @@ ZERO = bytes(BLOCK_SIZE)
 
 
 INCOMPLETE = " (incomplete restore)"
+LOOK, AGAIN = 5, 15  # seconds to wait for a storage that does not answer, and until a job looks for it again
 HOLD = 4 * 3600  # A paused backup goes on by itself after this: the snapshot of the VM it was reading grows all the while.
 
 
 class EngineError(Exception):
     pass
+
+
+class RepositoryAway(EngineError):
+    """The storage of a repository is off, or not connected yet. It may well come back by itself."""
 
 
 class Cancelled(Exception):
@@ -61,6 +67,7 @@ class Run:
         self.db, self.id = db, rid
         self.cancel = threading.Event()
         self.repo: int | None = None  # the repository a backup wrote to
+        self.waiting = False  # for a storage that is away
         self.stats: dict = {"read": 0, "stored": 0, "total": 0, "done": 0, "items": []}
         self._m = threading.Lock()
         self._saved = 0.0
@@ -73,6 +80,10 @@ class Run:
 
     def log(self, text: str, level: str = "info") -> None:
         self.db.x("INSERT INTO runlog VALUES(?,?,?,?)", self.id, time.time(), level, text[:2000])
+
+    def detail(self, text: str) -> None:
+        """A step that matters only to somebody who looks closely: how long something took, or why it was done that way."""
+        self.log(text, "detail")
 
     def bump(self, **kw) -> None:
         with self._m:
@@ -186,6 +197,14 @@ class Run:
             self.cancel.set()
             self._go.set()
         self.log(f"Cancelled by {by}", "warning")
+
+    def rest(self, seconds: float) -> None:
+        """Time spent waiting for something else, which says nothing about how fast this run is."""
+        with self._m:
+            self._idle += seconds
+            self.stats["idle"] = round(self._idle)
+            self._marks.clear()
+            self._marks.append((time.monotonic(), self.stats["done"]))
 
     def idle(self) -> float:
         """Seconds that this run was paused, which are not part of how long the work takes."""
@@ -338,6 +357,10 @@ class Engine:
         self._vm_locks: dict[str, threading.Lock] = {}
         self.active: dict[int, Run] = {}
         self._beat = 0.0
+        self._look_m = threading.Lock()
+        self._looks: dict[str, tuple] = {}
+        self._mended: dict[int, float] = {}
+        self._devs: dict[int, int] = {}
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="run")
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
@@ -373,19 +396,101 @@ class Engine:
             raise EngineError("The backup server VM has a snapshot. Remove it: disks cannot be hot-added safely.")
         return vm
 
+    def _look(self, path: str) -> int | None:
+        """The device that a repository is on now, or None if it is not there.
+
+        A share whose NAS is off does not fail: whoever touches it hangs until the NAS is back. So another thread does
+        it, and only one for each folder, however often somebody asks.
+        """
+        with self._look_m:
+            t, got = self._looks.get(path, (None, []))
+            if got and got[0] is not None and time.monotonic() - got[1] < 2:
+                return got[0]
+            if not t or not t.is_alive():
+                got = []
+
+                def touch(out=got) -> None:
+                    try:
+                        dev = os.stat(f"{path}/vmbackup-repo.json").st_dev
+                    except OSError:
+                        dev = None
+                    out[:] = [dev, time.monotonic()]
+
+                t = threading.Thread(target=touch, daemon=True, name="look")
+                self._looks[path] = (t, got)
+                t.start()
+        t.join(LOOK)
+        if not got:
+            raise RepositoryAway("does not answer. It is probably switched off")
+        return got[0]
+
+    def _mend(self, rid: int, share: dict) -> None:
+        """Ask for the share to be connected afresh, at most once a minute and without waiting for it."""
+        now = time.monotonic()
+        with self._look_m:
+            if now < self._mended.get(rid, 0) + 60:
+                return
+            self._mended[rid] = now
+
+        def go() -> None:
+            with contextlib.suppress(storage.StorageError):  # the next try, or the page of the repository, says why
+                storage.ask("again", name=share["name"], folder=share["folder"])
+
+        threading.Thread(target=go, daemon=True, name="mend").start()
+
+    def _there(self, rid: int, path: str) -> int:
+        share = self.db.setting(f"share:{rid}")
+        try:
+            dev = self._look(path)
+        except RepositoryAway as e:
+            raise RepositoryAway(f"{share['host'] if share else f'The storage of {path}'} {e}") from None
+        if dev is None:
+            if share:
+                self._mend(rid, share)
+                raise RepositoryAway(f"The folder {share['folder']} on {share['host']} is not available. The NAS may still be starting")
+            raise RepositoryAway(f"Repository folder {path} is not available. Is the share mounted?")
+        return dev
+
+    def wait_for_repo(self, run: Run, rid: int) -> Repository:
+        """For a job: a NAS that is switched off at night may need some minutes more than the schedule allows."""
+        began, said = time.monotonic(), False
+        limit = 60 * int(self.db.setting("nas_wait", 120))
+        while True:
+            try:
+                repo = self.repo(rid)
+            except RepositoryAway as e:
+                run.check()
+                waited = time.monotonic() - began
+                if waited >= limit:
+                    raise EngineError(f"{e}. Waited {round(waited / 60)} min for it" if said else str(e)) from None
+                if not said:
+                    run.log(f"{e}. The job starts as soon as it is there, and gives up after {limit // 60} min", "warning")
+                    run.now("Waiting for the storage to come back")
+                    said = run.waiting = True
+                run.cancel.wait(min(AGAIN, max(0.1, limit - waited)))
+                continue
+            run.waiting = False
+            if said:
+                run.rest(time.monotonic() - began)
+                run.log(f"The storage is back after {max(1, round((time.monotonic() - began) / 60))} min")
+                run.now("")
+            return repo
+
     def repo(self, rid: int) -> Repository:
+        r = self.db.one("SELECT * FROM repos WHERE id=?", rid)
+        if not r:
+            raise EngineError("Repository not found")
+        dev = self._there(rid, r["path"])  # not under the lock, which everything else here needs too
         with self._m:
+            idle = not instant.live and all(x.waiting for x in list(self.active.values()))
+            if rid in self._repos and self._devs.get(rid) != dev and idle:
+                self.close_repo(rid)  # the share was connected afresh, and the files held open are of the old connection
             if rid not in self._repos:
-                r = self.db.one("SELECT * FROM repos WHERE id=?", rid)
-                if not r:
-                    raise EngineError("Repository not found")
                 pw = self.db.unseal(r["passphrase"], f"repo:{r['path']}")
                 self._repos[rid] = Repository.open(r["path"], pw, self.state / "cache")
                 self._repos[rid].plain = bool(self.db.setting(f"nas:{rid}"))
-            repo = self._repos[rid]
-            if not (repo.path / "vmbackup-repo.json").exists():
-                raise EngineError(f"Repository folder {repo.path} is not available. Is the share mounted?")
-            return repo
+                self._devs[rid] = dev
+            return self._repos[rid]
 
     def let_nas(self, rid: int, on: bool) -> None:
         """Leave compression, deduplication and encryption of new backups to the NAS, or do them here again."""
@@ -599,36 +704,41 @@ class Engine:
     def select_vms(self, spec: dict) -> list:
         vms = self.vcenter(spec["vcenter"]).list_vms()
         proxy = self.proxy(spec["vcenter"])
-        chosen = set(spec.get("vms", []))
         never = set(self.db.setting("exclusions", [])) | {r.get("uuid") for r in instant.replicas(self)}
         never |= {v.instance_uuid for v in vms if v.moref in {s["vm"] for s in instant.live.values()}}
         vms = [v for v in vms if v.instance_uuid not in never]
-        if spec.get("select") == "all":
-            out = [v for v in vms if v.instance_uuid not in chosen and not v.template]
-        elif spec.get("select") == "tag":
-            ids = set(self.vcenter(spec["vcenter"]).tagged().get(spec.get("tag", ""), []))
-            out = [v for v in vms if v.moref in ids and not v.template]
-        else:
-            out = [v for v in vms if v.instance_uuid in chosen]
+        kind = spec.get("select", "list")
+        ids = set(self.vcenter(spec["vcenter"]).tagged().get(spec.get("tag", ""), [])) if kind == "tag" else set()
+        out = [v for v in vms if takes(spec, v.instance_uuid, v.name, v.moref in ids) and (kind == "list" or not v.template)]
         return [v for v in out if v.moref != proxy._moId]
 
-    def left_out(self, spec: dict) -> list[str]:
-        """The VMs that somebody chose not to back up: in this job, or anywhere."""
+    def left_out(self, spec: dict) -> dict[str, list[str]]:
+        """The VMs that somebody chose not to back up, by where that was said."""
         never, chosen = set(self.db.setting("exclusions", [])), set(spec.get("vms", []))
-        kind = spec.get("select", "list")
-        gone = never & chosen if kind == "list" else never | chosen if kind == "all" else never
-        return sorted(v.name for v in self.vcenter(spec["vcenter"]).list_vms() if v.instance_uuid in gone and not v.template)
+        kind, words = spec.get("select", "list"), spec.get("skip_words", [])
+        ids = set(self.vcenter(spec["vcenter"]).tagged().get(spec.get("tag", ""), [])) if kind == "tag" else set()
+        out: dict[str, list[str]] = {}
+        for v in sorted(self.vcenter(spec["vcenter"]).list_vms(), key=lambda v: v.name):
+            if v.template or (kind == "tag" and v.moref not in ids) or (kind == "list" and v.instance_uuid not in chosen):
+                continue
+            why = ("in the general settings" if v.instance_uuid in never else "" if kind == "list" else
+                   "in this job" if kind == "all" and v.instance_uuid in chosen else
+                   f"by a word in the name ({', '.join(words)})" if named(v.name, words) else "")  # fmt: skip
+            if why:
+                out.setdefault(why, []).append(v.name)
+        return out
 
     def _job(self, run: Run, jid: int, name: str, spec: dict, only: str | None = None) -> None:
-        repo = self.repo(spec["repo"])
+        repo = self.wait_for_repo(run, spec["repo"])
         run.repo = spec["repo"]
         run.stats["repo"] = self.db.one("SELECT name FROM repos WHERE id=?", spec["repo"])["name"]
         if repo.usage()["free"] < 2 << 30:
             raise EngineError("Less than 2 GB is free in the repository")
         vms = [v for v in self.select_vms(spec) if only in (None, v.instance_uuid)]
         never = set(self.db.setting("exclusions", []))
-        if not only and (out := self.left_out(spec)):
-            run.log(f"Left out on purpose: {', '.join(out)}")
+        if not only:
+            for why, who in self.left_out(spec).items():
+                run.log(f"Left out {why}: {', '.join(who)}")
         if spec.get("select", "list") == "list" and not only:
             for u in set(spec["vms"]) - {v.instance_uuid for v in vms} - never:
                 nm = spec.get("names", {}).get(u, u)
@@ -636,6 +746,12 @@ class Engine:
         if not vms:
             raise EngineError("No VMs match this job")
 
+        began, idle = time.monotonic(), run.idle()
+        run.detail(f"Version {__version__}, {spec.get('type', 'image')} backup to {run.stats['repo']} at {repo.path}, "
+                   f"{report.size(repo.usage()['free'])} free. "
+                   f"{spec.get('parallel', 1)} VM at a time, {spec.get('workers', 4)} readers for each disk"
+                   + (", stored as is for the NAS to compress" if repo.plain else ", compressed and encrypted here"))  # fmt: skip
+        run.log(f"Backing up {len(vms)} VM{'' if len(vms) == 1 else 's'}: {', '.join(v.name for v in vms)}")
         run.pending = {v.moref: 1 for v in vms}
         run.stats.update(vms=len(vms) + len(run.stats["items"]), can_pause=True)
 
@@ -662,7 +778,7 @@ class Engine:
                         instant.sync_replica(self, part, spec["vcenter"], repo, point, spec["replica"])
                     if spec.get("copy_repo"):
                         part.now("Copying to the second repository")
-                        dst = self.repo(spec["copy_repo"])
+                        dst = self.wait_for_repo(run, spec["copy_repo"])
                         copy_point(repo, dst, point, self._immutable(spec))
                         self._apply_retention(run, spec["copy_repo"], point["vm_key"], jid, spec.get("retention", {}))
                         run.log(f"{info.name}: copied to the second repository")
@@ -672,6 +788,8 @@ class Engine:
                 traceback.print_exc()
                 item.update(status="failed", error=msg(e)[:1000])
                 run.log(f"{info.name}: {msg(e)}", "error")
+                where = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in traceback.extract_tb(e.__traceback__)][-6:]
+                run.detail(f"{info.name}: {type(e).__name__} at {' > '.join(where)}")
             finally:
                 run.pending.pop(info.moref, None)
                 with run._m:
@@ -695,6 +813,9 @@ class Engine:
                 run.pending = {v.moref: 1 for v in again}
                 list(ex.map(one, again))
         run.check()
+        s, took = run.stats, time.monotonic() - began - (run.idle() - idle)
+        run.log(f"Read {report.size(s['read'])} in {report.span(took)}, {report.size(s['read'] / max(1, took))}/s over the whole job. "
+                f"{report.size(s['stored'])} new in the repository, {report.size(repo.usage()['free'])} free")  # fmt: skip
         if spec.get("boot_test") and spec.get("type", "image") == "image":
             for i in [i for i in run.stats["items"] if i.get("point")]:
                 key = next(v.instance_uuid for v in vms if v.name == i["name"])
@@ -733,6 +854,7 @@ class Engine:
                     raise EngineError(f"The pre-backup script in the guest exited with code {rc}")
                 run.log(f"{vm.name}: pre-backup script finished")
             if mode != "off":
+                run.detail(f"{vm.name}: asking the guest to pause its writes, through VMware Tools")
                 try:
                     if vm.guest.toolsRunningStatus != "guestToolsRunning":
                         raise EngineError("VMware Tools is not running")
@@ -764,6 +886,9 @@ class Engine:
         vm_key = info.instance_uuid or info.uuid
         warn: list[str] = []
         proxy_encrypted = getattr(proxy.config, "keyId", None) is not None
+        run.detail(f"{vm.name}: {info.guest or 'unknown system'}, {info.power.removeprefix('powered').lower()}, "
+                   f"VMware Tools {info.tools or 'not known'}, "
+                   f"{info.disks} disk{'' if info.disks == 1 else 's'} of {report.size(info.size)}, at {info.path}")  # fmt: skip
         for s in vc.own_snapshots(vm):
             run.log(f"{vm.name}: removing a snapshot left by an earlier run", "warning")
             vc.remove_snapshot(s)
@@ -783,7 +908,7 @@ class Engine:
         try:
             run.now("Making a snapshot")
             snap, consistency = self._take_snapshot(run, vc, vm, SNAPSHOT_PREFIX + pid, spec.get("guest", {}), warn)
-            run.log(f"{vm.name}: {consistency}-consistent snapshot created")
+            run.log(f"{vm.name}: {consistency}-consistent snapshot created in {report.span(time.time() - started)}")
             config = snap.config
             disks, skipped = vc.disks(config)
             warn += skipped
@@ -812,7 +937,9 @@ class Engine:
                 point["seconds"] = round(time.time() - started - (run.idle() - idle), 1)
                 repo.save_point(point)
                 run.bump(stored=sess.stored)
-            run.log(f"{vm.name}: saved {point['id']} ({sess.stored / 1e6:.1f} MB new)")
+            run.log(f"{vm.name}: saved restore point {point['id']} in {report.span(point['seconds'])}, {report.size(sess.stored)} new")
+            until = f". Locked until {datetime.fromtimestamp(point['immutable_until']):%d %b %Y}" if point["immutable_until"] else ""
+            run.detail(f"{vm.name}: {sess.new_chunks} new blocks were stored; the others were in the repository already{until}")
             return warn, point
         finally:
             # Deleting a snapshot whose disk is still attached here would leave the VM needing
@@ -822,8 +949,10 @@ class Engine:
                 run.log(f"{vm.name}: a disk is still attached to the backup server; its snapshot was kept", "error")
             else:
                 run.now("Removing the snapshot")
+                t0 = time.monotonic()
                 for s in vc.own_snapshots(vm):
                     vc.remove_snapshot(s)
+                run.detail(f"{vm.name}: snapshot removed in {report.span(time.monotonic() - t0)}")
                 self.db.x("DELETE FROM inflight WHERE id=?", row)
 
     @staticmethod
@@ -852,8 +981,10 @@ class Engine:
         prev = self._previous(repo, point["vm_key"], "image")
         every = int(spec.get("full_every_days", 7))
         forced = self.db.one("SELECT 1 FROM force_full WHERE vm_key=?", point["vm_key"]) is not None
+        known = prev is not None
         if prev and (forced or (every and time.time() - prev.get("last_full", 0) > every * 86400 - 3600)):
-            run.log(f"{vm.name}: reading every allocated block this time, to check against the stored copy")
+            why = "somebody asked for it" if forced else f"this happens every {every} days"
+            run.log(f"{vm.name}: reading every allocated block this time, to check against the stored copy, because {why}")
             prev = None
         point["disks"] = []
         all_incremental = True
@@ -883,9 +1014,21 @@ class Engine:
             run.pending[vm._moId] -= 1
             run.bump(total=len(todo) * BLOCK_SIZE)
             run.now(f"Reading {d.label}, {report.size(d.capacity)}")
+            what = (f"changed since {datetime.fromtimestamp(prev['created']):%d %b %H:%M}" if base else
+                    "the whole disk, because it is not known what is in use" if areas is None else
+                    "everything in use" if old or known else "everything in use, because this is its first backup")  # fmt: skip
+            run.detail(f"{vm.name} {d.label}: {report.size(d.capacity)}, {'thin' if d.thin else 'thick'}, {d.file}. "
+                       f"Reading {report.size(len(todo) * BLOCK_SIZE)}: {what}")  # fmt: skip
             if len(todo):
+                t0, idle, new = time.monotonic(), run.idle(), sess.stored
                 with self.attached(vid, proxy, d.file, d.uuid, d.capacity, False) as dev:
+                    t1 = time.monotonic()
                     copy_blocks(run, dev, m, todo, sess, int(spec.get("workers", 4)), self.pacer.wait)
+                    t2 = time.monotonic()
+                secs = max(0.001, t2 - t1 - (run.idle() - idle))
+                run.detail(f"{vm.name} {d.label}: read in {report.span(secs)}, {report.size(len(todo) * BLOCK_SIZE / secs)}/s, about "
+                           f"{report.size(sess.stored - new)} new. Attached in {report.span(t1 - t0)}, "
+                           f"detached in {report.span(time.monotonic() - t2)}")  # fmt: skip
             point["disks"].append(
                 {
                     "key": d.key, "label": d.label, "capacity": d.capacity, "uuid": d.uuid, "thin": d.thin,
@@ -962,7 +1105,11 @@ class Engine:
             if p["id"] not in keep and p.get("immutable_until", 0) <= time.time():
                 with repo.lock.shared():
                     repo.delete_point(vm_key, p["id"])
-                run.log(f"{p['vm_name']}: removed expired restore point {p['id']}")
+                run.log(f"{p['vm_name']}: removed expired restore point {p['id']} of {datetime.fromtimestamp(p['created']):%d %b %Y %H:%M}")
+        if pts:
+            oldest = datetime.fromtimestamp(min(p["created"] for p in pts if p["id"] in keep))
+            many = "restore point" if len(keep) == 1 else "restore points"
+            run.detail(f"{pts[0]['vm_name']}: {len(keep)} {many} of this job kept, the oldest from {oldest:%d %b %Y %H:%M}")
 
     # ------------------------------------------------------------------ restore whole VMs
 
@@ -1488,7 +1635,7 @@ class Engine:
         today = datetime.fromtimestamp(now)
         if today.hour == int(self.db.setting("maintenance_hour", 12)) and self.db.setting("maintained") != str(today.date()):
             self.db.set_setting("maintained", str(today.date()))
-            self.db.x("DELETE FROM runlog WHERE ts<?", now - 180 * 86400)
+            self.db.x("DELETE FROM runlog WHERE ts<? OR (level='detail' AND ts<?)", now - 180 * 86400, now - 60 * 86400)
             self.db.x("DELETE FROM runs WHERE started<? AND id NOT IN (SELECT run FROM runlog)", now - 180 * 86400)
             for r in self.db.q("SELECT id FROM repos"):
                 try:

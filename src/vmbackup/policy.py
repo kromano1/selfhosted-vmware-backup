@@ -4,6 +4,23 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timedelta
+from fnmatch import fnmatchcase
+
+
+def named(name: str, words: list[str]) -> bool:
+    """Whether a VM's name contains one of the words. A word with * or ? in it has to fit the whole name."""
+    n = name.lower()
+    return any(fnmatchcase(n, w) if {"*", "?"} & set(w) else w in n for w in (x.strip().lower() for x in words) if w)
+
+
+def takes(job: dict, key: str, name: str, tagged: bool) -> bool:
+    """Whether a job is meant to back up a VM, before the general exclusions."""
+    kind = job.get("select", "list")
+    if kind == "list":
+        return key in job.get("vms", [])
+    if named(name, job.get("skip_words", [])):
+        return False
+    return tagged if kind == "tag" else key not in job.get("vms", [])
 
 
 def keep_points(points: list[dict], policy: dict, now: float | None = None) -> set[str]:

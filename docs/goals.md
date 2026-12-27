@@ -47,8 +47,13 @@ The Virtual machines page lists every VM that is not backed up on purpose, with 
 | Reason | Where to change it |
 | --- | --- |
 | Left out in a job that backs up every VM | Edit the job, **Leave these out** |
+| Left out by a word in its name | Edit the job, **Leave out VMs with these words in their name** |
 | Never backed up, whatever the jobs say | Settings, General, **Never back up these VMs** |
 | This backup server | It cannot back itself up. See [disaster recovery](disaster-recovery.md) |
 | A replica, or a VM that runs from a backup | Nothing to change. The original VM is what counts |
 
 These do not count as unprotected and cause no warnings. A VM that is in no job at all, and that nobody left out, shows as **No job**. The Jobs page and the job form name what each job does not back up, and each run writes it in its log.
+
+### Leaving out VMs by name
+
+A job for every VM, or for a tag, can leave out VMs by words in their name, such as `test, old, template-*`. Separate the words with commas. Capitals do not matter. A plain word can be anywhere in the name. With `*` for anything or `?` for one character, the word has to fit the whole name: `web-*` is every name that starts with `web-`. New VMs with such a name are left out as well. The form shows which VMs that makes while you type.

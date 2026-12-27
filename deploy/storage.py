@@ -9,6 +9,7 @@ Only the Python standard library is used.
 """
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -189,13 +190,13 @@ def unmount(where: Path) -> None:
 # ---------------------------------------------------------------------- trying a share out
 
 
-def child(what: str, where: Path, folder: str, user: str | None) -> dict:
+def child(what: str, where: Path, folder: str, user: str | None, timeout: int = 60) -> dict:
     """Touch the share in another process, so a NAS that stops answering cannot take this one with it."""
     kw = {}
     if user:
         u = pwd.getpwnam(user)
         kw = {"user": u.pw_uid, "group": u.pw_gid, "extra_groups": []}
-    r = run(sys.executable, "-I", os.path.abspath(__file__), "child", what, str(where), folder, timeout=60, cwd="/", **kw)
+    r = run(sys.executable, "-I", os.path.abspath(__file__), "child", what, str(where), folder, timeout=timeout, cwd="/", **kw)
     try:
         return json.loads(r.stdout)
     except ValueError:
@@ -235,6 +236,15 @@ def try_folder(where: Path, folder: str) -> dict:
         return {"denied": True, "made": made}
     except OSError as e:
         return {"error": f"The share does not work as it should: {e.strerror}", "made": made}
+
+
+def look(where: Path, folder: str) -> dict:
+    """Whether the folder is there. A NAS that is off does not answer at all, which the caller notices by the time."""
+    try:
+        os.stat(where / folder)
+        return {"ok": True}
+    except OSError as e:
+        return {"gone": e.errno in (errno.ENOENT, errno.ESTALE), "why": e.strerror}
 
 
 def give_folder(where: Path, folder: str) -> dict:
@@ -355,8 +365,16 @@ def op_again(req: dict) -> dict:
     s = load(name)
     if not s:
         raise StorageError("This server no longer has the details of that share. Enter them again.")
-    if not mounted(BASE / name):
-        mount(s, BASE / name)
+    where, folder = BASE / name, folder_of(req) if req.get("folder") else ""
+    if not mounted(where):
+        mount(s, where)
+    elif child("look", where, folder, USER, 20).get("gone"):
+        # The NAS restarted, and this connection still leads to what was there before: to nothing, or to the empty
+        # folder that a pool is mounted on later. Only a new connection finds the real one.
+        unmount(where)
+        mount(s, where)
+    if folder and child("look", where, folder, USER, 20).get("gone"):
+        raise StorageError(f"{s['host']} answers, but the folder {folder} is not on that share now. Is the pool imported and unlocked?")
     return {}
 
 
@@ -419,14 +437,17 @@ def keep() -> int:
     """Mount whatever should be mounted and is not: after a restart, or when a NAS is back."""
     bad = 0
     for f in sorted(ETC.glob("*.json")):
-        if NAME.fullmatch(f.stem) and not mounted(BASE / f.stem):
+        if NAME.fullmatch(f.stem):
+            was = mounted(BASE / f.stem)
             with one_at_a_time():
                 try:
                     op_again({"name": f.stem})
-                    print(f"{f.stem} is connected", flush=True)
+                    if not was:
+                        print(f"{f.stem} is connected", flush=True)
                 except StorageError as e:
-                    print(f"{f.stem}: {e}", flush=True)
                     bad += 1
+                    if not was:  # one that is connected carries on by itself when its NAS is back
+                        print(f"{f.stem}: {e}", flush=True)
     return bad
 
 
@@ -435,6 +456,8 @@ def main(a: list[str]) -> int:
         where, folder = Path(a[2]), a[3]
         if a[1] == "try":
             print(json.dumps(try_folder(where, folder)))
+        elif a[1] == "look":
+            print(json.dumps(look(where, folder)))
         elif a[1] == "give":
             print(json.dumps(give_folder(where, folder)))
         elif a[1] == "drop":

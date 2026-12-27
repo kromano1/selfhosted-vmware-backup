@@ -351,7 +351,7 @@ VIEWS.vms = async () => {
     h("div.legend", null, h("span", null, h("i.k1"), "Application- or filesystem-consistent"), h("span", null, h("i.k2"), "Crash-consistent"), h("span", null, h("i.k3"), "No restore point")),
     out.length > 0 && [h("h2", null, `Excluded VMs, which are not backed up (${out.length})`), h("p.quiet", null, "Left out on purpose, so they do not count above and cause no warnings."),
       table(["Virtual machine", "Why", "Newest backup", ""], out.map((v) => h("tr", null, td(btn(v.name, () => go("point", v.key, v), "link")), td(v.why), td(v.last ? ago(v.last) : "Never"),
-        h("td.act", null, can("admin") && v.skip === "job" && btn("Change the job", () => editJob(jobs.find((j) => j.select === "all" && j.vms.includes(v.key)))), can("admin") && v.skip === "never" && btn("Change the setting", () => { tab = "general"; go("settings"); })))), "")],
+        h("td.act", null, can("admin") && v.skip === "job" && btn("Change the job", () => editJob(jobs.find((j) => j.id === v.skip_job))), can("admin") && v.skip === "never" && btn("Change the setting", () => { tab = "general"; go("settings"); })))), "")],
     gone.length > 0 && [h("h2", null, "Deleted or missing VMs with backups"), h("p.quiet", null, "These are no longer in vCenter, but you can still restore them."),
       table(["Virtual machine", "Last 30 days", "Newest backup"], gone.map((k) => { const p = by.get(k)[0]; return h("tr.pick", { tabindex: "0", onclick: () => go("point", k, null), onkeydown: (e) => e.key === "Enter" && go("point", k, null) }, td(h("b", null, p.vm_name)), td(strip(by.get(k))), td(ago(p.created))); }), "")],
   ];
@@ -567,10 +567,16 @@ const scheduleText = (s) => s.type === "manual" ? "Only when started" : s.type =
 // Which VMs a job does not back up, and why. Said by name wherever a job is shown.
 const some = (l, n = 6) => l.length > n + 1 ? `${l.slice(0, n).join(", ")} and ${l.length - n} more` : l.join(", ");
 const FIXED = ["self", "replica", "temporary", "never"];
+const wordHit = (name, words) => (words || []).some((w) => { const n = name.toLowerCase(), x = w.trim().toLowerCase(); return x && (/[*?]/.test(x) ? new RegExp(`^${x.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s").test(n) : n.includes(x)); });
+const wordsOf = (text) => [...new Set((text || "").split(",").map((w) => w.trim()).filter(Boolean))];
+// spec.tagged: which VMs have the tag, where that is known. Otherwise the server has worked it out for the job with this id.
 function leftOut(vms, spec, id) {
   const here = vms.filter((v) => v.vcenter === spec.vcenter).sort((a, b) => a.name.localeCompare(b.name)), set = new Set(spec.vms), out = [];
   for (const v of here) {
     if (FIXED.includes(v.skip)) out.push([v, v.skip]);
+    else if (spec.select === "tag" && spec.tagged && !spec.tagged.includes(v.key)) out.push([v, "here"]);
+    else if (spec.select !== "list" && wordHit(v.name, spec.skip_words)) out.push([v, "word"]);
+    else if (spec.select === "tag" && spec.tagged) continue;
     else if (spec.select === "all" ? set.has(v.key) : spec.select === "list" ? !set.has(v.key) : id && !v.jobs.includes(id)) out.push([v, "here"]);
   }
   return { all: here.length, out };
@@ -579,8 +585,8 @@ const HERE = { all: "Left out in this job", list: "Not chosen in this job", tag:
 function whoIsLeftOut(vms, spec, id, n = 40) {
   const { all, out } = leftOut(vms, spec, id), pick = (k) => out.filter((x) => x[1] === k).map((x) => x[0]);
   const here = pick("here"), other = here.filter((v) => v.jobs.some((x) => x !== id)), none = here.filter((v) => !other.includes(v));
-  const lines = [[HERE[spec.select], none, "warn"], [`${HERE[spec.select]}, but in another job`, other], ["Never backed up, by a general setting", pick("never"), "warn"], ["This backup server, which cannot back itself up", pick("self")], ["Replicas that this server keeps", pick("replica")], ["Running from a backup right now", pick("temporary")]].filter((l) => l[1].length);
-  const known = spec.select !== "tag" || id;
+  const lines = [[`By a word in the name (${(spec.skip_words || []).join(", ")})`, pick("word"), "warn"], [HERE[spec.select], none, "warn"], [`${HERE[spec.select]}, but in another job`, other], ["Never backed up, by a general setting", pick("never"), "warn"], ["This backup server, which cannot back itself up", pick("self")], ["Replicas that this server keeps", pick("replica")], ["Running from a backup right now", pick("temporary")]].filter((l) => l[1].length);
+  const known = spec.select !== "tag" || id || spec.tagged;
   return [h("p", null, h("b", null, known ? `Backs up ${all - out.length} of ${plural(all, "VM")}.` : "Backs up every VM that has this tag."), lines.length ? " Not backed up by this job:" : " None is left out."),
     lines.length > 0 && h("ul", null, lines.map(([why, l, cls]) => h("li", null, h(cls ? `span.${cls}` : "span", null, `${why}: `), some(l.map((v) => v.name), n))))];
 }
@@ -590,7 +596,7 @@ VIEWS.jobs = async () => {
   if (jobs.some((j) => ["running", "queued"].includes(j.last?.status))) again(4000);
   const run = (j) => runs.find((x) => x.id === j.last?.id), busy = (j) => ["running", "queued"].includes(run(j)?.status);
   const except = (j) => {
-    const { all, out } = leftOut(vms, j, j.enabled || j.select !== "tag" ? j.id : null), names = out.filter((x) => ["here", "never"].includes(x[1])).map((x) => x[0].name);
+    const { all, out } = leftOut(vms, j, j.enabled || j.select !== "tag" ? j.id : null), names = out.filter((x) => ["here", "word", "never"].includes(x[1])).map((x) => x[0].name);
     return names.length > 0 && h("div.small", null, h("span.warn", null, j.select === "all" ? "Excluded: " : "Not in this job: "), `${some(names, 3)} `, btn("Show all", () => show(`What ${j.name} leaves out`, h("div.sum", null, whoIsLeftOut(vms, j, j.id, 999).filter(Boolean))), "link"));
   };
   return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")),
@@ -620,8 +626,9 @@ async function editJob(j) {
     { k: "select", label: "Virtual machines", type: "select", options: [["list", "The ones I choose"], ["tag", "Every VM with a vSphere tag"], ["all", "Every VM, including new ones"]] },
     { k: "vms", label: "Choose VMs", type: "many", options: here.map((v) => [v.key, v.name]), show: (v) => v.select === "list" },
     { k: "omit", label: "Leave these out", type: "many", value: j?.select === "all" ? j.vms : [], options: here.map((v) => [v.key, v.name]), show: (v) => v.select === "all" },
-    { k: "tag", label: "Tag", type: "select", options: Object.entries(tags).map(([x, n]) => [x, `${x} (${plural(n, "VM")})`]), show: (v) => v.select === "tag" },
-    { k: "who", live: (v) => whoIsLeftOut(vms, { vcenter: vid, select: v.select, vms: v.select === "all" ? v.omit : v.vms }, j?.select === v.select && j?.tag === v.tag ? j?.id : null) },
+    { k: "tag", label: "Tag", type: "select", options: Object.entries(tags).map(([x, n]) => [x, `${x} (${plural(n.length, "VM")})`]), show: (v) => v.select === "tag" },
+    { k: "words", label: "Leave out VMs with these words in their name", ph: "test, old, template-*", value: (j?.skip_words || []).join(", "), show: (v) => v.select !== "list", hint: "Separate them with commas. New VMs with such a name are left out too. A * stands for anything." },
+    { k: "who", live: (v) => whoIsLeftOut(vms, { vcenter: vid, select: v.select, vms: v.select === "all" ? v.omit : v.vms, skip_words: wordsOf(v.words), tagged: v.select === "tag" ? tags[v.tag] || [] : null }, j?.id) },
     { k: "g3", group: "When" },
     { k: "rpo_hours", label: "How much work may be lost at most? (RPO)", type: "select", options: ownGoal(RPOS, j?.rpo_hours, aim.rpo_hours, hoursText), change: (v, x) => { const p = planFor(v.rpo_hours || aim.rpo_hours, v.s_time || aim.time); set(x.s_type, p.type); set(x.s_hours, p.hours || 6); }, hint: "This sets the schedule below. You get a warning when a VM's newest backup is older than this." },
     { k: "s_type", label: "Schedule", type: "select", options: [["daily", "At a set time"], ["interval", "Every few hours"], ["manual", "Only when started"]], value: s.type },
@@ -642,7 +649,7 @@ async function editJob(j) {
     { k: "g6", group: "More settings, which rarely need a change", fold: true },
     keepLeast(mine, own), fullField(aim.full_every_days), ...retryFields(j ? 0 : aim.retries, aim.retry_minutes),
     { k: "copy_repo", label: "Second copy in another repository", type: "select", options: [[null, "None"], ...repos.map((x) => [x.id, x.name])], hint: "For another device at this site. To copy to a NAS elsewhere, use the offsite copy under Repositories." }],
-  submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => (v.select === "all" ? v.omit : v.vms).includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
+  submit: (v) => { const body = { name: v.name, enabled: v.enabled, vcenter: vid, repo: v.repo, copy_repo: v.copy_repo, type: v.type, select: v.select, tag: v.tag || "", skip_words: v.select === "list" ? [] : wordsOf(v.words), vms: v.select === "list" ? v.vms : v.select === "all" ? v.omit : [], names: Object.fromEntries(vms.filter((x) => (v.select === "all" ? v.omit : v.vms).includes(x.key)).map((x) => [x.key, x.name])), paths: v.type === "files" ? v.paths : [],
     guest: { mode: v.g_mode, vss: v.g_vss, creds: v.g_creds, pre: v.g_creds ? v.g_pre : "", post: v.g_creds ? v.g_post : "" }, retention: { ...keepOf(v), follow: v.keep_by === "general" }, schedule: { type: v.s_type, time: v.s_time || "01:00", days: v.s_days.sort(), hours: v.s_hours || 24 }, immutable_days: v.immutable_days, full_every_days: v.full_every_days, retries: v.retries, retry_minutes: v.retry_minutes || 10, rpo_hours: v.rpo_hours, rto_minutes: v.rto_minutes, parallel: j?.parallel || 1, workers: j?.workers || 4,
     boot_test: v.bt && img(v) ? { host: v.bt_host, minutes: v.bt_min } : null, replica: v.rp && img(v) ? { host: v.rp_host, datastore: v.rp_ds, network: v.rp_net } : null }; return j ? api("PUT", `/api/jobs/${j.id}`, body) : post("/api/jobs", body); } });
   if (res) { toast(j ? "Job saved" : "Job created"); go("jobs"); }
@@ -816,17 +823,27 @@ function gauge(r) {
 }
 async function watchRun(id) {
   $("dialog")?.close();
-  const body = h("div"), d = show("Activity", body);
+  const body = h("div"), log = h("div.log", { tabindex: "0", "aria-label": "Log" });
+  // The log only grows, so each look asks for what is new. What somebody searched or scrolled to stays as it is.
+  const find = h("input", { type: "search", placeholder: "Find in the log, such as a VM's name", "aria-label": "Find in the log" }), level = h("select", { "aria-label": "How much to show" }, [["all", "Everything"], ["steps", "Main steps"], ["bad", "Only problems"]].map(([v, t]) => h("option", { value: v }, t)));
+  const fits = (el) => { const l = el.dataset.l; el.hidden = !((level.value === "all" || (level.value === "steps" ? l !== "detail" : l === "warning" || l === "error")) && el.dataset.t.includes(find.value.trim().toLowerCase())); };
+  const refit = () => { for (const el of log.children) fits(el); none.hidden = [...log.children].some((el) => !el.hidden); }, none = h("p.small.quiet", { hidden: true }, "Nothing in the log fits.");
+  find.addEventListener("input", refit); level.addEventListener("change", refit);
+  const logs = h("div", { hidden: true }, h("div.row.logbar", null, h("h3", null, "Log"), find, level, h("a", { href: `/api/runs/${id}/log`, download: "" }, "Download")), none, log);
+  const d = show("Activity", h("div", null, body, logs)), foot = h("div.row");
+  logs.after(foot);
+  let last = 0;
   while (d.isConnected) {
-    const r = await get(`/api/runs/${id}`), live = ["running", "queued"].includes(r.status), moved = (r.stats.work || 0) + (r.stats.done || 0);
+    const r = await get(`/api/runs/${id}?after=${last}`), live = ["running", "queued"].includes(r.status), moved = (r.stats.work || 0) + (r.stats.done || 0);
     $("h2", d).textContent = r.title;
-    const log = h("div.log", { tabindex: "0", "aria-label": "Log" }, r.log.map((l) => h("div", null, h("span.quiet", null, new Date(l.ts * 1000).toLocaleTimeString()), h(`span${l.level === "error" ? ".bad" : l.level === "warning" ? ".warn" : ""}`, null, l.msg))));
+    const low = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+    for (const l of r.log) { last = l.n; const el = h("div", { "data-l": l.level, "data-t": l.msg.toLowerCase() }, h("span.quiet", null, new Date(l.ts * 1000).toLocaleTimeString()), h(`span${{ error: ".bad", warning: ".warn", detail: ".quiet" }[l.level] || ""}`, null, l.msg)); fits(el); log.append(el); }
+    if (r.log.length) { logs.hidden = false; refit(); if (low) log.scrollTop = log.scrollHeight; }
     body.replaceChildren(h("p", null, state(doing(r)), r.error ? `: ${r.error}` : ""), ...(r.status === "running" ? [gauge(r)] : r.status === "queued" ? [h("p.quiet", null, "It starts when a running one has finished.")] : []),
       ...(!live && r.ended && moved > 1e8 ? [h("p.small.quiet", null, `${fmt(moved)} in ${took(r.ended - r.started)}, ${fmt(moved / Math.max(1, r.ended - r.started))}/s on average`)] : []),
       h("p.small.quiet", null, [kindOf(r.kind), r.user === "scheduler" ? "on schedule" : `by ${r.user}`, `started ${when(r.started)}`, r.ended && `took ${took(r.ended - r.started)}`, r.stats.repo && `to ${r.stats.repo}`].filter(Boolean).join(", ")),
-      ...(r.stats.items?.length ? [table(["VM", "Result", "Took", "Read", "New data"], r.stats.items.map((i) => h("tr", null, td(h("b", null, i.name), i.size > 0 && h("div.small.quiet", null, fmt(i.size))), td(state(i.status), i.status === "running" && [mini(i), i.now && percent(i) != null && h("div.small.quiet", null, i.now)], i.error ? h("div.small", null, i.error) : i.consistency && h("div.small.quiet", null, `${CONSISTENT[i.consistency]}, ${i.incremental ? "changed blocks only" : "everything read"}`)), td(i.seconds ? took(i.seconds) : ""), td(i.read != null ? fmt(i.read) : ""), td(i.stored != null ? fmt(i.stored) : ""))), "")] : []), r.log.length > 0 && log,
-      h("div.row", null, live && runButtons(r, () => {}), !live && r.stats.next && btn("Show the move to storage", async () => watchRun(r.stats.next), "main"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")));
-    log.scrollTop = log.scrollHeight;
+      ...(r.stats.items?.length ? [table(["VM", "Result", "Took", "Read", "New data"], r.stats.items.map((i) => h("tr", null, td(h("b.whole", null, i.name), i.size > 0 && h("div.small.quiet", null, fmt(i.size))), td(state(i.status), i.status === "running" && [mini(i), i.now && percent(i) != null && h("div.small.quiet", null, i.now)], i.error ? h("div.small", null, i.error) : i.consistency && h("div.small.quiet", null, `${CONSISTENT[i.consistency]}, ${i.incremental ? "changed blocks only" : "everything read"}`)), td(i.seconds ? took(i.seconds) : ""), td(i.read != null ? fmt(i.read) : ""), td(i.stored != null ? fmt(i.stored) : ""))), "")] : []));
+    foot.replaceChildren(...[live && runButtons(r, () => {}), !live && r.stats.next && btn("Show the move to storage", async () => watchRun(r.stats.next), "main"), r.download && h("a", { href: `/api/runs/${id}/download`, download: "" }, "Download the files")].flat().filter(Boolean));
     if (!live) break;
     await new Promise((x) => setTimeout(x, 1200));
   }
@@ -1139,7 +1156,7 @@ async function testAlerts(id = "") {
   if (bad.length) show("Not every test was sent", bad.map((x) => h("p.bad", null, h("b", null, `${x.name}: `), x.error)), good && h("p", null, `Sent to ${good}.`)); else toast(`Sent to ${good}. Has it arrived?`);
   if (tab === "alerts" && page === "settings") go("settings");
 }
-const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", hint: "Left out of every job, whatever the job says.", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
+const generalFields = (vms) => [{ k: "require_mfa", label: "Require two-factor sign-in for everyone", type: "check", hint: "People who have not set it up must do so before they can go on." }, { k: "four_eyes", label: "Require a second administrator for deletions", type: "check", hint: "Turning this off later needs approval too." }, { k: "maintenance_hour", label: "Daily clean-up starts at this hour", type: "number", min: 0, max: 23, hint: "Pick a time when the repository's storage is powered on and no job is running." }, { k: "exclusions", label: "Never back up these VMs", hint: "Left out of every job, whatever the job says.", type: "many", options: vms.map((v) => [v.key, v.name]) }, { k: "nas_wait", label: "If the NAS is off when a job starts, wait up to", unit: "minutes", type: "number", min: 0, max: 1440, hint: "For a NAS that is switched off at night. The job starts as soon as the NAS is back. 0 lets it fail at once." }, { k: "nfs_address", label: "This server's address for ESXi", hint: "Used when a VM runs from a backup. Leave empty to choose automatically." },
   { k: "sp", group: "Speed limit", hint: "Holds all backups together to one reading speed. Restores always run at full speed." }, { k: "speed_mb", label: "MB per second, or 0 for no limit", type: "number", min: 0 },
   { k: "speed_from", label: "Only from this hour", type: "number", min: 0, max: 23, show: (v) => v.speed_mb > 0 }, { k: "speed_to", label: "Until this hour", type: "number", min: 0, max: 23, hint: "The same hour twice means all day.", show: (v) => v.speed_mb > 0 },
   { k: "l", group: "Send audit entries to syslog" }, { k: "syslog_host", label: "Syslog server" }, { k: "syslog_port", label: "Port", type: "number" }, { k: "syslog_proto", label: "Protocol", type: "select", options: [["udp", "UDP"], ["tcp", "TCP"]] }];
@@ -1171,7 +1188,7 @@ const SET = {
         h("tr", null, td(h("b", null, "Uptime monitor"), h("div.small.quiet", null, "Uptime Kuma or another monitor also notices when this server itself is down")), td(s.monitor ? "Address created" : "Off"), h("td.act", null, btn(s.monitor ? "Show address" : "Connect", () => monitorAddress(s))))], "")];
   },
   async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main")),
-    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Never backed up", s.exclusions.length ? some(s.exclusions.map((k) => vms.find((v) => v.key === k)?.name || "a VM that is gone"), 20) : "None"], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ...(s.old_port == null ? [] : [["Old port 8443", s.old_port ? "Still answers, beside 443" : "Off"]]), ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
+    table(["Setting", "Value"], [["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Never backed up", s.exclusions.length ? some(s.exclusions.map((k) => vms.find((v) => v.key === k)?.name || "a VM that is gone"), 20) : "None"], ["If the NAS is off", s.nas_wait ? `Jobs wait up to ${plural(s.nas_wait, "minute")}` : "Jobs fail at once"], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ...(s.old_port == null ? [] : [["Old port 8443", s.old_port ? "Still answers, beside 443" : "Off"]]), ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
   async updates() {
     const u = await get("/api/update"), a = u.available;
     if (u.state === "installing") { updating(u.version); return []; }
