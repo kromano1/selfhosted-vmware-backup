@@ -136,7 +136,8 @@ def main(call, proof):
             time.sleep(2)
 
     mine = Path(now()["path"]).parent
-    sh(f"umount {mine}; umount {NAS}/late; exportfs -f; mount -t nfs 127.0.0.1:{NAS}/late {mine}; ls -A {mine} | wc -l")
+    # The server holds its lock file open there, so only a lazy unmount works, which is also what it does itself.
+    sh(f"umount -l {NAS}/late; exportfs -f; umount -l {mine}; mount -t nfs 127.0.0.1:{NAS}/late {mine}; test -z \"$(ls -A {mine})\"")
     until("noticed", lambda r: "may still be starting" in r.get("error", ""), 30)
     sh(f"mount --bind /srv/pool {NAS}/late; exportfs -f")
     until("found again", lambda r: "error" not in r, 200)
