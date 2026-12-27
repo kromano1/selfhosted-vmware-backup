@@ -102,8 +102,9 @@ def main(call, proof):
             assert "--dport 51820" in sh("iptables -S INPUT", stdout=subprocess.PIPE), "Ubuntu's firewall lets it in"
             print("  the other NAS cannot reach this server's console through the link", flush=True)
             box = "docker compose exec -T offsite-backup"
-            sh(f"{box} wget -qO- --no-check-certificate https://{ip}/ >/dev/null", cwd=HOME)
-            assert subprocess.run(f"{box} timeout 5 wget -qO- --no-check-certificate https://{theirs['ours']}/", shell=True, cwd=HOME,
+            port = Path("/var/lib/vmbackup/port").read_text()
+            sh(f"{box} wget -qO- --no-check-certificate https://{ip}:{port}/ >/dev/null", cwd=HOME)
+            assert subprocess.run(f"{box} timeout 5 wget -qO- --no-check-certificate https://{theirs['ours']}:{port}/", shell=True, cwd=HOME,
                                   capture_output=True).returncode  # fmt: skip
             print("  the link comes back after a restart, on both sides", flush=True)
             sh(f"ip link del {dev}; docker compose restart -t 1 2>&1 | tail -1", cwd=HOME)

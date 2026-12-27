@@ -26,6 +26,7 @@ SRC = Path(sys.argv[1])
 PW = "correct-horse-battery-9"
 TLS = ssl._create_unverified_context()  # the test server's own certificate, on this machine
 key, token, last_code = "", "", ""
+HERE = "https://127.0.0.1"
 
 
 def run(*a, **kw):
@@ -35,7 +36,7 @@ def run(*a, **kw):
 
 def call(method, path, body=None, retry=0):
     for i in range(retry + 1):
-        req = urllib.request.Request(f"https://127.0.0.1{path}", method=method, headers={"Content-Type": "application/json"},
+        req = urllib.request.Request(f"{HERE}{path}", method=method, headers={"Content-Type": "application/json"},
                                      data=json.dumps(body).encode() if body is not None else None)  # fmt: skip
         if token:
             req.add_header("Authorization", f"Bearer {token}")
@@ -111,9 +112,15 @@ if not Path("/root/sign").exists():
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/root/sign")
 base = re.search(r'version = "(.+)"', (SRC / "pyproject.toml").read_text())[1]
 
+taken = subprocess.run(["ss", "-Hltnp", "sport = :443"], capture_output=True, text=True).stdout.strip()
+print("port 443 before the install:", taken or "free", flush=True)  # some of GitHub's machines have a program there
+
 print("::group::First install", flush=True)
 run("bash", SRC / "deploy/install.sh")
 print("::endgroup::", flush=True)
+PORT = Path("/var/lib/vmbackup/port").read_text()
+assert PORT == ("8443" if taken else "443"), "it stays on the old port only if another program has the new one"
+HERE += "" if PORT == "443" else f":{PORT}"
 conf = json.loads(Path("/etc/vmbackup/update.json").read_text())
 assert conf["require_signature"] is True and "selfhosted-vmware-backup" in conf["repo"], conf
 Path("/etc/vmbackup/update.json").write_text(json.dumps({**conf, "repo": str(SRC)}))
@@ -131,13 +138,15 @@ def reply(*url):
                           capture_output=True, text=True).stdout.strip()  # fmt: skip
 
 
-assert reply("http://127.0.0.1/x?y=1") == "308 https://127.0.0.1/x?y=1", reply("http://127.0.0.1/x?y=1")
-assert reply("-L", "http://localhost/") == "200" and reply("https://127.0.0.1:8443/") == "000"
-run("systemctl", "stop", "vmbackup")
-with sqlite3.connect("/var/lib/vmbackup/vmbackup.db") as d:
-    d.execute("DELETE FROM settings WHERE k='old_port'")  # as an update from version 1.7 finds it
-run("systemctl", "start", "vmbackup")
-assert reply("https://127.0.0.1:8443/") == reply("https://127.0.0.1/") == "200"
+assert reply("http://127.0.0.1/x?y=1") == f"308 {HERE}/x?y=1", reply("http://127.0.0.1/x?y=1")
+assert reply("-L", "http://localhost/") == "200"
+if not taken:
+    assert reply("https://127.0.0.1:8443/") == "000"
+    run("systemctl", "stop", "vmbackup")
+    with sqlite3.connect("/var/lib/vmbackup/vmbackup.db") as d:
+        d.execute("DELETE FROM settings WHERE k='old_port'")  # as an update from version 1.7 finds it
+    run("systemctl", "start", "vmbackup")
+    assert reply("https://127.0.0.1:8443/") == reply("https://127.0.0.1/") == "200"
 
 print("== the server itself has no root rights", flush=True)
 pid = subprocess.check_output(["systemctl", "show", "-P", "MainPID", "vmbackup"], text=True).strip()
