@@ -104,8 +104,8 @@ def main(call, proof):
             box = "docker compose exec -T offsite-backup"
             port = Path("/var/lib/vmbackup/port").read_text()
             sh(f"{box} wget -qO- --no-check-certificate https://{ip}:{port}/ >/dev/null", cwd=HOME)
-            assert subprocess.run(f"{box} timeout 5 wget -qO- --no-check-certificate https://{theirs['ours']}:{port}/", shell=True, cwd=HOME,
-                                  capture_output=True).returncode  # fmt: skip
+            knock = f"{box} timeout 5 wget -qO- --no-check-certificate https://{theirs['ours']}:{port}/"
+            assert subprocess.run(knock, shell=True, cwd=HOME, capture_output=True).returncode
             print("  the link comes back after a restart, on both sides", flush=True)
             sh(f"ip link del {dev}; docker compose restart -t 1 2>&1 | tail -1", cwd=HOME)
             wait("the link again", lambda s: s["link"]["state"] == "ready", 200)
