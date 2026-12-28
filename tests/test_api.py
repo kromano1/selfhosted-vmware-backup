@@ -1,5 +1,6 @@
 import errno
 import json
+import os
 import secrets
 import socket
 import subprocess
@@ -255,6 +256,33 @@ def test_the_old_port_can_be_given_up(world):
         assert db.setting("old_port") is True, "a client that does not know it leaves it alone"
     finally:
         a.c.base_url, engine.ports = base, was
+
+
+def test_runs_can_be_narrowed_down(world):
+    _, db, _, a, _ = world
+    a.enrol()
+    for job, at in ((1, 100), (1, 200), (2, 200)):
+        db.x("INSERT INTO runs(job,kind,title,status,started,stats) VALUES(?,'backup','x','success',?,'{}')", job, at)
+    got = lambda q: [(r["job"], r["started"]) for r in a("GET", f"/api/runs?{q}") if r["started"] < 1000]  # noqa: E731
+    assert got("job=1") == [(1, 200), (1, 100)]
+    assert got("since=150") == [(2, 200), (1, 200)]
+    assert got("since=100&until=200") == [(1, 100)]
+
+
+def test_the_site_name_is_kept(world):
+    _, db, _, a, tmp = world
+    a.enrol()
+    s = a("GET", "/api/settings")
+    del s["monitor"]
+    assert s["site"], "the machine's name stands in until somebody chooses one"
+    a("PUT", "/api/settings", {**s, "site": " Main office ", "proof": a.proof(db)})
+    assert a("GET", "/api/settings")["site"] == "Main office"
+    del s["site"]
+    a("PUT", "/api/settings", {**s, "proof": a.proof(db)})
+    assert a("GET", "/api/settings")["site"] == "Main office", "a client that does not know it leaves it alone"
+    a("PUT", "/api/settings", {**s, "site": "", "proof": a.proof(db)})
+    assert a("GET", "/api/settings")["site"] == ""
+    a("PUT", "/api/settings", {**s, "site": "a/b", "proof": a.proof(db)}, 422)
 
 
 def test_two_person_approval(world):
@@ -822,6 +850,70 @@ def test_goals_set_what_jobs_start_with(world):
     assert next(r for r in a("GET", "/api/checkup") if r["name"] == "RPO and RTO are chosen")["ok"]
 
 
+def test_only_some_backups_are_copied_offsite(world, monkeypatch):
+    from vmbackup import offsite
+    from vmbackup.repository import Repository
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data, week = {}, 7 * 86400
+    monday = time.time() - (time.time() - 4 * 86400) % week - 6 * week + 43200  # the epoch was a Thursday
+    for pid, days in (("a1", 0), ("a2", 1), ("b1", 7), ("b2", 9)):
+        data[pid] = add(pid)
+        p = repo.load_point("v", pid) | {"created": monday + days * 86400, "vm_name": "one"}
+        repo.save_point(p)
+        os.utime(repo._point_path("v", pid), (p["created"],) * 2)
+    add("other")
+    q = repo.load_point("v", "other") | {"vm_key": "w", "vm_name": "two", "created": monday}
+    repo.delete_point("v", "other")
+    repo.save_point(q)
+    engine._points.clear()
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    body, copy = {"kind": "folder", "path": str(tmp / "far")}, tmp / "far" / repo.id
+
+    def sync(**kw):
+        a("PUT", f"/api/repos/{rid}/offsite", {**body, **kw, "proof": a.proof(db)})
+        return finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+
+    def over():
+        return {f"{f.parent.name}/{f.stem}" for f in (copy / "points").rglob("*.vmbp")}
+
+    def size():
+        return sum(f.stat().st_size for f in (copy / "packs").rglob("*") if f.is_file())
+
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "vms": "only", "proof": a.proof(db)}, 400)
+    r = sync(vms="only", vm_keys=["v"], every="week")
+    assert over() == {"v/a1", "v/b1"} and read_copy(copy, tmp, "a1") == data["a1"] and read_copy(copy, tmp, "b1") == data["b1"]
+    assert json.loads(r["stats"])["route"] == {"from": "r", "to": str(tmp / "far"), "what": "2 new backups of one"}
+    assert "a2" not in str(over()) and size() < sum(f.stat().st_size for f in (repo.path / "packs").rglob("*") if f.is_file())
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/check")["run"])  # what was left out is not missing
+    state = a("GET", f"/api/repos/{rid}/offsite")
+    assert state["holds"] == {"vms": 1, "points": 2, "size": size()} and state["to"] == str(tmp / "far")
+
+    # The first of a week that goes away here does not make the next one a new choice.
+    repo.delete_point("v", "a1")
+    repo.collect_garbage()
+    sync(vms="only", vm_keys=["v"], every="week")
+    assert over() == {"v/a1", "v/b1"} and read_copy(copy, tmp, "a1") == data["a1"]
+    seen = {(p["vm_name"], p["point"], p["here"]) for p in a("GET", f"/api/repos/{rid}/offsite/there")}
+    assert seen == {("one", "a1", False), ("one", "b1", True)}
+    assert [p["point"] for p in a("GET", f"/api/repos/{rid}/offsite/points")] == ["a1"]
+
+    # Left out from now on: nothing new is copied, and what is there stays whole although its data moved to other files.
+    add("b3")
+    sync(vms="except", vm_keys=["v"])
+    assert over() == {"v/a1", "v/b1", "w/other"} and read_copy(copy, tmp, "b1") == data["b1"]
+    sync()
+    assert over() == {"v/a1", "v/a2", "v/b1", "v/b2", "v/b3", "w/other"}
+    back = Repository.open(copy, "a very secret passphrase", tmp / "whole", read_only=True)
+    assert all(back.complete(p) for p in back.list_points())
+
+    db.set_setting(f"offsite:{rid}", {**db.setting(f"offsite:{rid}"), "when": "manual"})
+    offsite.after_job(engine, rid)
+    offsite.tick(engine, time.time())
+    assert not offsite.running(engine, rid), "only when somebody starts it"
+
+
 def test_the_offsite_copy_is_never_emptied_because_this_side_is(world, monkeypatch):
     import os
 
@@ -927,7 +1019,7 @@ def test_copying_only_at_night(world, monkeypatch):
     assert db.setting(f"offsite_state:{rid}")["checked"] == st["done"]
     offsite.tick(engine, time.time() + 31 * 86400)
     finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
-    assert db.one("SELECT title FROM runs ORDER BY id DESC LIMIT 1")["title"] == "Check r offsite"
+    assert db.one("SELECT title FROM runs ORDER BY id DESC LIMIT 1")["title"] .startswith("Check the copy of r on ")
 
 
 def test_backups_come_back_from_the_other_side(world, monkeypatch):

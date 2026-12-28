@@ -195,6 +195,65 @@ class Target:
         return f"Offsite copy failed: {last[:300]}"
 
 
+def place(cfg: dict) -> str:
+    """Where a copy goes, for people to read."""
+    if cfg["kind"] == "share":
+        s = cfg.get("share") or {}
+        host, folder = s.get("host"), f"{s.get('share')}/{s.get('folder')}"
+        return f"//{host}/{folder}" if s.get("kind") == "smb" else f"{host}:{folder}"
+    if cfg["kind"] == "ssh":
+        return f"{cfg['host']}:{cfg['path']}"
+    if cfg["kind"] == "link":
+        return f"{cfg['path']} on the NAS at {cfg['host']}" if cfg.get("side") == "there" else f"{cfg['path']} on the other NAS"
+    return cfg["path"]
+
+
+def machine(cfg: dict) -> str:
+    """The same in one word or two, for the title of a run."""
+    host = (cfg.get("share") or {}).get("host") if cfg["kind"] == "share" else cfg.get("host") if cfg["kind"] == "ssh" else ""
+    return host or (cfg["path"] if cfg["kind"] == "folder" else "the other NAS")
+
+
+def narrowed(cfg: dict) -> bool:
+    return cfg.get("vms", "all") != "all" or cfg.get("every", "all") != "all"
+
+
+def picks(cfg: dict, vm_key: str) -> bool:
+    """Whether the backups of this VM are to be copied."""
+    how = cfg.get("vms", "all")
+    return how == "all" or (vm_key in cfg.get("vm_keys", [])) == (how == "only")
+
+
+def _choose(cfg: dict, here: list[dict], there: dict[str, tuple[date, int]]) -> list[dict]:
+    """The restore points that belong on the other side. What is there already stays complete, whatever is chosen now."""
+
+    def of(d: date) -> tuple:
+        return {"day": (d,), "week": tuple(d.isocalendar())[:2], "month": (d.year, d.month)}[cfg["every"]]
+
+    every, out = cfg.get("every", "all"), []
+    have = set() if every == "all" else {(n.split("/", 1)[0], of(d)) for n, (d, _) in there.items()}
+    for p in sorted(here, key=lambda p: p["created"]):
+        if _name(p) not in there:
+            if not picks(cfg, p["vm_key"]):
+                continue
+            if every != "all":
+                slot = (p["vm_key"], of(date.fromtimestamp(p["created"])))
+                if slot in have:
+                    continue
+                have.add(slot)
+        out.append(p)
+    return out
+
+
+def _name(p: dict) -> str:
+    return f"{p['vm_key']}/{p['id']}.vmbp"
+
+
+def _known(engine, cfg: dict) -> dict[str, dict]:
+    """The restore points of this repository that can be read, by the names of their files."""
+    return {_name(p): p for p in engine.points(cfg["repo"]) if p["kind"] != "damaged"}
+
+
 def prepare(engine, repo, cfg: dict) -> None:
     """Prove that the destination works, and leave a marker there."""
     if cfg["kind"] in ("folder", "share"):
@@ -290,8 +349,8 @@ def _space(t: Target, cfg: dict) -> list[int] | None:
     return None
 
 
-def mirror(engine, run, repo, cfg: dict, hours=None) -> list[int] | None:
-    """Bring the other side up to date. Returns the free and total space there, if it is known."""
+def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
+    """Bring the other side up to date. Returns the free and total space there, if it is known, and what it then holds."""
     t = Target(engine, repo.id, cfg)
     # A missing marker means the share is not mounted. Copying anyway would fill the local disk.
     try:
@@ -311,21 +370,45 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> list[int] | None:
         run.now("Comparing both sides to see what is new")
         # Read before the data files are: a backup that finishes meanwhile then waits for the next copy, with all its data.
         lists = {part: _here(repo.path / part) for part in ("points", "settings")}
-        packs, there = _here(repo.path / "packs"), _listing(t, ("packs",), run)["packs"]
+        far = _listing(t, ("packs", "points"), run)
+        known = _known(engine, cfg)
+        if narrowed(cfg):
+            run.now("Finding out which data the chosen backups need")
+            repo.refresh_index()
+            chosen = _choose(cfg, [known[n] for n in lists["points"] if n in known], far["points"])
+            need, bad = repo.packs_of((repo.load_point(p["vm_key"], p["id"]) for p in chosen), run.check)
+            for p in bad:
+                run.log(f"{p['vm_name']}: the backup of {_at(p['created'])} is damaged here, so it was not copied", "warning")
+            lists["points"] = {_name(p): lists["points"][_name(p)] for p in chosen}
+            for p in bad:
+                lists["points"].pop(_name(p), None)
+        packs, there = _here(repo.path / "packs"), far["packs"]
+        if narrowed(cfg):
+            packs = {n: f for n, f in packs.items() if n in need}
         new = [n for n, f in packs.items() if n not in there or there[n][1] != f.st_size]
         total = sum(packs[n].st_size for n in new)
         if space and total > space[0]:
             raise OffsiteError(f"The other NAS has {space[0] / 1e9:.0f} GB free, and {total / 1e9:.0f} GB is to be copied")
+        new_points = [known[n] for n in lists["points"] if n not in far["points"] and n in known]
+        fresh = sorted(new_points, key=lambda p: (p["vm_name"], p["created"]))
+        names = sorted({p["vm_name"] for p in fresh})
+        what = f"{_many(len(fresh), 'new backup')} of {_some(names)}" if fresh else "No new backups"
+        source = engine.db.one("SELECT name FROM repos WHERE id=?", cfg["repo"])["name"]
+        with run._m:
+            run.stats["route"] = {"from": source, "to": place(cfg), "what": what}
+        run.log(f"{what}, {total / 1e6:.1f} MB, to {place(cfg)}")
+        for p in fresh:
+            run.detail(f"{p['vm_name']}: the backup of {_at(p['created'])} is new there")
         run.bump(total=max(1, total))
         t.run(copy, f"{repo.path}/vmbackup-repo.json", f"{t.dest}/", None, run.check)
         # All folders first, or the connections below get in each other's way while each makes the same ones.
         t.run(["-r", "--exclude=.partial", "--include=*/", "--exclude=*", "--chmod=D700"], f"{repo.path}/", f"{t.dest}/", None, run.check)
         if engine.db.setting(deep):  # a check found damage, which size alone does not reveal
             run.now("Comparing every file, because the last check found damage")
-            t.run([*copy, *speed, "-r", "--checksum", "--exclude=.*.tmp", "--exclude=.partial"], f"{repo.path}/packs/",
-                  f"{t.dest}/packs/", sent.stream(), run.check)  # fmt: skip
+            t.run([*copy, *speed, "--checksum", "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/",
+                  sent.stream(), run.check, "\n".join(packs))  # fmt: skip
         else:
-            run.now("Copying backup data")
+            run.now(f"Copying the data of {_many(len(fresh), 'new backup')} to {machine(cfg)}" if fresh else "Copying backup data")
             sizes = {n: packs[n].st_size for n in sorted(new, key=lambda n: packs[n].st_mtime)}
             _streams(run, sizes, sent, lambda names, tick, check: t.run(
                 [*copy, *speed, "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names), hours)  # fmt: skip
@@ -336,17 +419,29 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> list[int] | None:
         engine.db.set_setting(deep, False)
         run.now("Removing what has been kept there long enough")
         keep, hold = goals.remote_days(engine.db, cfg)
-        extra, removed = _expire(engine, t, repo, keep, hold, run)
+        extra, removed, holds = _expire(engine, t, repo, keep, hold, run)
     purged = _purge(t, int(cfg.get("keep_deleted_days", 30)), run)  # set aside by version 1.3 and older
     took = max(0.1, time.monotonic() - began)
     fast = f" at {sent.total / 1e6 / took:.0f} MB/s" if sent.total > 50e6 else ""
     run.log(f"Offsite copy finished: {sent.total / 1e6:.1f} MB sent{fast}, {removed + purged} expired files removed there, "
             f"{extra} kept there that are gone here")  # fmt: skip
-    return _space(t, cfg)
+    return {"space": _space(t, cfg), "holds": holds}
 
 
-def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, int]:
-    """Remove what is gone here and old enough there. Returns how many such files stay, and how many were removed.
+def _at(t: float) -> str:
+    return f"{datetime.fromtimestamp(t):%d %b %Y %H:%M}"
+
+
+def _many(n: int, what: str) -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+def _some(names: list[str]) -> str:
+    return ", ".join(names) if len(names) <= 5 else f"{', '.join(names[:4])} and {len(names) - 4} more VMs"
+
+
+def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, int, dict]:
+    """Remove what is gone here and old enough there. Returns how many such files stay, how many were removed, and what is left.
 
     A restore point goes when it is old enough. The data files it needs are not known here any more, but each of them
     disappeared here after the restore point was made. So a data file that waits for the full time from its own
@@ -357,7 +452,7 @@ def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, in
     listed = _listing(t, ("points", "packs", "settings"), run)
     if listed["packs"] and not any(f.is_file() for f in (repo.path / "packs").rglob("*")):
         run.log("There are no backups here any more, so nothing was removed from the offsite copy")
-        return sum(map(len, listed.values())), 0
+        return sum(map(len, listed.values())), 0, _holds(listed)
     for part, there in listed.items():
         here = _here(repo.path / part)
         due = []
@@ -373,8 +468,15 @@ def _expire(engine, t: Target, repo, keep: int, hold: int, run) -> tuple[int, in
         stay += len(there.keys() - here.keys()) - len(due)
         if due:
             done += _delete(t, repo.path / part, part, due, run)
+            for name in due:
+                del there[name]
     engine.db.set_setting(key, after)
-    return stay, done
+    return stay, done, _holds(listed)
+
+
+def _holds(listed: dict) -> dict:
+    return {"vms": len({n.split("/", 1)[0] for n in listed["points"]}), "points": len(listed["points"]),
+            "size": sum(size for _, size in listed["packs"].values())}  # fmt: skip
 
 
 def _listing(t: Target, parts: tuple[str, ...], run) -> dict[str, dict[str, tuple[date, int]]]:
@@ -428,8 +530,14 @@ def compare(engine, run, repo, cfg: dict) -> None:
     t = Target(engine, repo.id, cfg)
     run.now("Reading every file on both sides. This takes as long as a full copy.")
     with repo.lock.shared():
-        out = t.run(["-r", "--checksum", "--dry-run", "--itemize-changes", "--exclude=.*.tmp", "--exclude=lock"],
-                    f"{repo.path}/", f"{t.dest}/", check=run.check)  # fmt: skip
+        only, given = ["-r", "--exclude=.*.tmp", "--exclude=lock"], ""
+        if narrowed(cfg):  # only what belongs there can be missing there
+            repo.refresh_index()
+            known, points = _known(engine, cfg), _listing(t, ("points",), run)["points"]
+            both = [known[n] for n in points if n in known]
+            need = repo.packs_of((repo.load_point(p["vm_key"], p["id"]) for p in both), run.check)[0]
+            only, given = ["--files-from=-"], "\n".join([*(f"packs/{n}" for n in need), *(f"points/{_name(p)}" for p in both)])
+        out = t.run([*only, "--checksum", "--dry-run", "--itemize-changes"], f"{repo.path}/", f"{t.dest}/", check=run.check, given=given)
     bad = [ln.split(None, 1)[1] for ln in out.splitlines() if ln.startswith("<f") or ln.startswith(">f")]
     if bad:
         engine.db.set_setting(f"offsite_repair:{repo.id}", True)
@@ -468,15 +576,17 @@ def start(engine, rid: int, user: str, what: str = "copy", points: list[dict] | 
             return
         asof = time.time()  # what is backed up from now on waits for the next copy
         try:
-            space = _persist(run, lambda: mirror(engine, run, repo, cfg, hours))
+            result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours))
         except Paused:
             at = opens(cfg, time.time())
             engine.db.set_setting(f"offsite_next:{rid}", at)
             run.log(f"The hours for copying are over. The rest follows {datetime.fromtimestamp(at):%A at %H:%M}.")
             return
-        note(done=time.time(), asof=asof, space=space)
+        note(done=time.time(), asof=asof, **result)
 
-    title = {"copy": f"Copy {name} offsite", "check": f"Check {name} offsite", "bring": f"Bring back backups to {name}"}[what]
+    far = machine(cfg)
+    title = {"copy": f"Copy {name} to {far}", "check": f"Check the copy of {name} on {far}",
+             "bring": f"Bring back backups to {name}"}[what]  # fmt: skip
     r = engine.start("offsite", title, user, work)
     note(run=r)
     return r
@@ -500,16 +610,18 @@ def opens(cfg: dict, now: float) -> float:
     return next_run({"type": "daily", "time": cfg["from"], "days": []}, now) or now
 
 
-def lost(engine, rid: int) -> list[dict]:
-    """The restore points that are only on the other side any more, read from there."""
+def there(engine, rid: int, every: bool = True) -> list[dict]:
+    """The restore points on the other side, or with "every" off, those that are only there any more."""
     cfg = engine.db.setting(f"offsite:{rid}") or {}
     if not cfg.get("enabled") or (cfg["kind"] == "link" and not cfg.get("linked")):
         raise OffsiteError("There is no offsite copy to look in")
     repo = engine.repo(rid)
     t = Target(engine, repo.id, cfg)
     here = _here(repo.path / "points")
-    names = [n for n in _listing(t, ("points",), None)["points"] if n not in here]
-    out = []
+    listed = _listing(t, ("points",), None)["points"]
+    names, known = [n for n in listed if n not in here], _known(engine, {"repo": rid}) if every else {}
+    out = [{"vm_key": p["vm_key"], "point": p["id"], "vm_name": p["vm_name"], "created": p["created"], "here": True,
+            "size": sum(x.get("capacity") or 0 for x in p.get("disks", []))} for n, p in known.items() if n in listed]  # fmt: skip
     with tempfile.TemporaryDirectory(dir=_dir(engine)) as d:
         if names:
             t.run(["-t", "--files-from=-"], f"{t.dest}/points/", f"{d}/", given="\n".join(names))
@@ -519,7 +631,8 @@ def lost(engine, rid: int) -> list[dict]:
             except (RepositoryError, ValueError):
                 continue
             size = sum(x.get("capacity", 0) for x in p.get("disks", []))
-            out.append({"vm_key": f.parent.name, "point": f.stem, "vm_name": p["vm_name"], "created": p["created"], "size": size})
+            out.append({"vm_key": f.parent.name, "point": f.stem, "vm_name": p["vm_name"], "created": p["created"], "size": size,
+                        "here": False})  # fmt: skip
     return sorted(out, key=lambda p: p["created"], reverse=True)
 
 
@@ -645,7 +758,8 @@ def meet(engine, rid: int, cfg: dict) -> None:
     engine.db.set_setting(key, {k: v for k, v in st.items() if k != "why"})
     engine.db.set_setting(f"offsite:{rid}", {**cfg, "linked": True})
     engine.db.audit("scheduler", "-", "offsite NAS linked", engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"])
-    start(engine, rid, "scheduler")
+    if cfg.get("when") != "manual":
+        start(engine, rid, "scheduler")
 
 
 def first(cfg: dict, now: float) -> float | None:
@@ -657,7 +771,8 @@ def status(engine, rid: int) -> dict:
     st = engine.db.setting(f"offsite_state:{rid}") or {}
     last = engine.db.one("SELECT id,status,error,started,ended FROM runs WHERE id=?", st["run"]) if st.get("run") else None
     linked = {"link": link.state(rid, cfg, st.get("why", ""))} if cfg.get("enabled") and cfg["kind"] == "link" else {}
-    known = {k: st.get(k) for k in ("done", "space", "checked")}
-    return {**cfg, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
+    known = {k: st.get(k) for k in ("done", "space", "checked", "holds")}
+    to = {"to": place(cfg), "machine": machine(cfg)} if cfg.get("enabled") else {}
+    return {**cfg, **to, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
             "next": engine.db.setting(f"offsite_next:{rid}")}  # fmt: skip
 

@@ -2,6 +2,17 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.10.0
+
+- Click anything for its details: the boxes at the top of a page, a VM's status, a job's name, a result, or a day in the 30-day view.
+- A run that failed or finished with warnings says first what to look at, with the VMs it concerns and what helps. Click a VM there to see only its lines in the log.
+- A job's name opens what it does, which VMs it leaves out, and its last runs. A VM's status opens why it is so, and how its last backups went.
+- Each repository has Browse backups: open a VM, then one of its backups, then the files inside. It shows the offsite copy too, and what is only there.
+- An offsite copy has a card of its own under Repositories. It says from where to where it copies, what, when, how much room there is, and what is there now. While a copy runs, it names the backups on their way.
+- An offsite copy can take only the VMs you choose, or all but those. It can take every backup, or the first of each day, week or month.
+- An offsite copy can run on certain days only, or only when you start it.
+- New backup folders get the name of this site, so that several sites can share one NAS. Change it in the form, or under Settings, General. Folders that exist keep their names.
+
 ## 1.9.0
 
 - VMs that are no longer in vCenter have buttons on the Virtual machines page: Restore, Files, Choose a date and Delete backups.

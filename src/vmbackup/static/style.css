@@ -42,7 +42,7 @@ table{border-collapse:collapse;width:100%}
 th{text-align:left;font-weight:600;color:var(--quiet);font-size:.9rem;padding:.55rem .9rem;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:.6rem .9rem;border-bottom:1px solid var(--line);vertical-align:middle}
 tr:last-child td{border-bottom:0}
-tr.pick{cursor:pointer}tr.pick:hover td{background:var(--sunk)}
+button.plain{border:0;background:none;padding:0;min-height:0;font:inherit;color:inherit;text-align:left}button.plain:hover{text-decoration:underline;background:none}[data-go]{cursor:pointer}.facts>.open{position:relative;cursor:pointer}.facts>.open:hover{background:var(--sunk)}.facts .cover{position:absolute;inset:0;border:0;background:none;padding:0;min-height:0;border-radius:0}.facts>.open dd button{position:relative}td.stay{white-space:nowrap}.where{margin-bottom:.8rem}.copy{border-left:4px solid var(--act)}.going{margin:.5rem 0 1rem}.route{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:1rem 1.5rem;margin:.9rem 0 1.1rem}.route dt{font-size:.9rem;color:var(--quiet)}.route dd{margin:.1rem 0 0;overflow-wrap:anywhere}.item{display:inline-flex;gap:.5rem;align-items:center}tr.pick{cursor:pointer}tr.pick:hover td{background:var(--sunk)}
 td.act{text-align:right;white-space:nowrap}
 td b{font-weight:650}
 .strip{display:grid;grid-template-columns:repeat(30,minmax(5px,1fr));gap:2px;height:1.9rem;min-width:15rem}

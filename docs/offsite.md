@@ -72,9 +72,13 @@ With `rrsync`, enter the folder in the console relative to that root, starting w
 
 Do not open SSH to the internet for this. The links above are safer and need less work.
 
+## See what is where
+
+The copy has a card of its own under **Repositories**. It says from where to where it copies, what, when, how much room there is, and what is there now. While it runs, **Show progress** names the backups on their way. **Browse the copy** lists every VM and backup on the other NAS, and whether it is here as well.
+
 ## On a share
 
-Choose the NAS and the share, and this server connects it, the same way as for a repository. Use a share only on your own network or a good VPN: when a line drops, a share can hang, and the other ways do not.
+Choose the NAS and the share, and this server connects it, the same way as for a repository. The folder's name gets the name of this site, such as `vmbackup-offsite-Main-office`, so that several sites can copy to one NAS. Use a share only on your own network or a good VPN: when a line drops, a share can hang, and the other ways do not.
 
 ## What it does
 
@@ -93,7 +97,16 @@ The first copy is the big one. 1 TB takes about a day at 100 Mbit/s, and about n
 
 ## Settings
 
-Tick **Change when it copies, how fast, or how long backups are kept there** for these:
+**What to copy:**
+
+- **Virtual machines:** every VM, only the ones you choose, or every one except those you choose. With the first and the last, new VMs are copied by themselves.
+- **Backups of each VM:** every one, or the first of each day, week or month.
+
+Every backup that is copied is complete on the other side and can be restored by itself. Backups of different VMs share data files, so half the VMs can need more than half the space. If you choose fewer later, what is there already stays until it expires.
+
+**When:** as soon as each backup job finishes, at a set time on the days you choose, or only when you start it. With the last, nothing warns you that the copy is old.
+
+Tick **Change the hours, the speed, or how long backups are kept there** for these:
 
 - **Copy only between certain hours.** What is not finished goes on the next night. A copy that you start yourself runs at once.
 - **Speed limit.** A little under your upload speed keeps other traffic going.
@@ -112,7 +125,7 @@ An offsite copy that was set up before version 1.4 keeps its old number of days 
 
 ## Get backups back
 
-- **A backup that expired or was deleted here:** choose **Offsite copy > Bring backups back**. It lists what is only on the other NAS any more, and fetches only the data that is missing here. The backup then stays until you let it expire.
+- **A backup that expired or was deleted here:** choose **Bring backups back** on the repository, or find it with **Browse the copy**. It lists what is only on the other NAS any more, and fetches only the data that is missing here. The backup then stays until you let it expire.
 - **This NAS is gone:** the copy is an ordinary repository, in a folder named after the repository's ID. Connect the other NAS and add it under **Repositories** as an existing one, or read it with no server at all:
   ```bash
   vmbackup recover /mnt/offsite/0123456789abcdef

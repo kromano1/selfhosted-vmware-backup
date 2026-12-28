@@ -8,7 +8,7 @@ import secrets
 import time
 from datetime import datetime
 
-from . import __version__, alerts, update, watch
+from . import __version__, alerts, offsite, update, watch
 
 DAY = 86400
 FINE = "All backups are fine"
@@ -118,8 +118,9 @@ def remote(engine, now: float) -> list[dict]:
             continue
         done, space = st.get("done"), st.get("space")
         with contextlib.suppress(Exception):  # the repository being away is reported by itself
-            waiting = [p["created"] for p in engine.points(r["id"]) if p["created"] > (st.get("asof") or done or 0)]
-            late = bool(waiting) and now - min(waiting) > 3 * DAY
+            waiting = [p["created"] for p in engine.points(r["id"])
+                       if p["created"] > (st.get("asof") or done or 0) and offsite.picks(cfg, p["vm_key"])]  # fmt: skip
+            late = cfg.get("when") != "manual" and bool(waiting) and now - min(waiting) > 3 * DAY
             busy = st.get("run") in engine.active
             out.append({"name": r["name"], "done": done, "late": late and not busy, "busy": busy, "space": space})
     return out

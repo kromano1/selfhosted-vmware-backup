@@ -8,6 +8,7 @@ import json
 import re
 import secrets
 import shlex
+import socket
 import threading
 import time
 from pathlib import Path
@@ -158,7 +159,12 @@ class ShareTest(Share):
     repo: int | None = None  # use this repository's saved password if none is typed
 
 
+# What people call the place this server is in. It becomes part of the names of new backup folders.
+Site = Annotated[str, Field(max_length=40, pattern=r"^[^\x00-\x1f/\\]*$")]
+
+
 class RepoIn(M):
+    site: Site | None = None  # None: leave it as it is
     name: Name
     path: Annotated[str, Field(pattern=r"^/[^\x00]{1,400}$")] | None = None
     share: Share | None = None
@@ -386,6 +392,7 @@ class SettingsIn(M):
     syslog_port: Annotated[int, Field(ge=1, le=65535)] = 514
     syslog_proto: Literal["udp", "tcp"] = "udp"
     old_port: bool | None = None
+    site: Site | None = None
     nas_wait: Annotated[int, Field(ge=0, le=1440)] = 120
     proof: Proof
 
@@ -417,6 +424,7 @@ class TelegramIn(M):
 
 
 class OffsiteIn(M):
+    site: Site | None = None
     enabled: bool = True
     kind: Literal["link", "ssh", "share", "folder"] = "ssh"
     side: Literal["here", "there", "tail"] = "here"  # for a link: where the port is open, or that Tailscale finds the way
@@ -427,7 +435,10 @@ class OffsiteIn(M):
     user: Annotated[str, Field(max_length=32)] = ""
     host_key: Annotated[str, Field(max_length=2000)] = ""
     path: Annotated[str, Field(max_length=300)] = ""
-    when: Literal["after", "daily"] = "after"
+    vms: Literal["all", "only", "except"] = "all"
+    vm_keys: Annotated[list[Annotated[str, Field(max_length=100)]], Field(max_length=10000)] = []
+    every: Literal["all", "day", "week", "month"] = "all"  # the first backup of each, or all of them
+    when: Literal["after", "daily", "manual"] = "after"
     time: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")] = "03:00"
     days: list[Annotated[int, Field(ge=0, le=6)]] = []
     mbit: Annotated[int, Field(ge=0, le=100000)] = 0
@@ -977,6 +988,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                 storage.ask("remove", name=name)
             raise
         db.set_setting(f"share:{rid}", {"name": name, "id": engine.repo(rid).id, **b.share.model_dump(exclude={"password"})})
+        _site(b.site)
         return {"id": rid}
 
     @app.post("/api/shares/find")
@@ -1081,9 +1093,13 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         old = db.setting(f"offsite:{rid}") or {}
         if not b.enabled:
             return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid}) if old.get("enabled") else {"ok": True}
-        cfg = {**b.model_dump(exclude={"proof", "share", "tail_key"}, by_alias=True), "repo": rid}
+        cfg = {**b.model_dump(exclude={"proof", "share", "tail_key", "site"}, by_alias=True), "repo": rid}
         if bool(b.from_) != bool(b.until):
             raise HTTPException(400, "Enter both times, from and until")
+        if b.vms == "all":
+            cfg["vm_keys"] = []
+        elif not b.vm_keys:
+            raise HTTPException(400, "Choose at least one VM")
         if b.kind == "link":
             r = _link(rid, cfg, old, req, u, tail_key=b.tail_key)
             _forget(rid, {**old, "kind": "" if old.get("kind") == "link" else old.get("kind")})
@@ -1097,6 +1113,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             _new_place(rid)
         db.set_setting(f"offsite:{rid}", cfg)
         db.set_setting(f"offsite_next:{rid}", offsite.first(cfg, time.time()))
+        _site(b.site)
         log(req, u, "offsite copy changed", f"{b.user + '@' + b.host + ':' if b.kind == 'ssh' else ''}{b.path}")
         return {"ok": True}
 
@@ -1167,7 +1184,12 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.get("/api/repos/{rid}/offsite/points")
     def offsite_points(rid: int, u=Restore):
         """What can be brought back: the restore points that are only on the other side."""
-        return offsite.lost(engine, rid)
+        return offsite.there(engine, rid, every=False)
+
+    @app.get("/api/repos/{rid}/offsite/there")
+    def offsite_there(rid: int, u=View):
+        """Everything that is on the other side, and whether it is here too."""
+        return offsite.there(engine, rid)
 
     @app.post("/api/repos/{rid}/offsite/bring")
     def offsite_bring(rid: int, b: Bring, req: Request, u=Restore):
@@ -1299,8 +1321,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return {**s, **run.pace(), "percent": run.percent(), "elapsed": round(time.time() - r["started"])}
 
     @app.get("/api/runs")
-    def runs(u=View, limit: int = 100):
-        rows = db.q("SELECT * FROM runs ORDER BY id DESC LIMIT ?", max(1, min(5000, limit)))
+    def runs(u=View, limit: int = 100, job: int | None = None, since: float = 0, until: float = 1e12):
+        rows = db.q("SELECT * FROM runs WHERE (? IS NULL OR job=?) AND started>=? AND started<? ORDER BY id DESC LIMIT ?",
+                    job, job, since, until, max(1, min(5000, limit)))  # fmt: skip
         names = {r["id"]: r["name"] for r in db.q("SELECT id,name FROM repos")}
         where = {j["id"]: names.get(json.loads(j["spec"]).get("repo"), "") for j in db.q("SELECT id,spec FROM jobs")}
         out = []
@@ -1590,9 +1613,14 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                 "nfs_address": db.setting("nfs_address", ""), "nas_wait": db.setting("nas_wait", 120),
                 "report": db.setting("report", "off"),
                 "report_hour": db.setting("report_hour", 8), **{f"speed_{k}": speed.get(k, 0) for k in ("mb", "from", "to")},
+                "site": db.setting("site", socket.gethostname().split(".")[0][:40]),
                 "monitor": report.monitor_token(engine), "syslog_host": s.get("host", ""),
                 "syslog_port": s.get("port", 514), "syslog_proto": s.get("proto", "udp"),
                 "old_port": bool(db.setting("old_port")) if ports.OLD in engine.ports[1:] else None}  # fmt: skip
+
+    def _site(name: str | None) -> None:
+        if name is not None:
+            db.set_setting("site", name.strip())
 
     @app.put("/api/settings")
     def save_settings(b: SettingsIn, req: Request, u=Admin):
@@ -1605,6 +1633,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             db.set_setting(k, getattr(b, k))
         if b.old_port is not None:
             db.set_setting("old_port", b.old_port)
+        _site(b.site)
         log(req, u, "settings changed", f"require_mfa={b.require_mfa} four_eyes={b.four_eyes}")
         if db.setting("four_eyes", False) and not b.four_eyes:
             return guarded(req, u, "turn off approvals", "Second-person approval", {})

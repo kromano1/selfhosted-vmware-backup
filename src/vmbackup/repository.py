@@ -390,6 +390,30 @@ class Repository:
         except IntegrityError:
             return False
 
+    def packs_of(self, points: Iterable[dict], check: Callable[[], None] | None = None) -> tuple[set[str], list[dict]]:
+        """The data files that these restore points need, by their names below "packs", and the points that lack some."""
+        seen: set[bytes] = set()
+        packs: set[bytes] = set()
+        bad = []
+        for p in points:
+            if check:
+                check()
+            try:
+                need = list({c for c in self.point_chunks(p) if c not in seen})
+                found: dict[bytes, bytes] = {}
+                for i in range(0, len(need), 500):
+                    some = need[i : i + 500]
+                    with self._dblock:
+                        found.update(self._db.execute(f"SELECT id,pack FROM chunk WHERE id IN ({','.join('?' * len(some))})", some))  # noqa: S608 # nosec B608 - only question marks are put in
+                if len(found) < len(need):
+                    raise IntegrityError("Some data is missing")
+            except IntegrityError:
+                bad.append(p)
+                continue
+            seen.update(need)
+            packs.update(found.values())
+        return {f"{(h := k.hex())[:2]}/{h}" for k in packs}, bad
+
     def read_point(self, raw: bytes, vm_key: str, point_id: str) -> dict:
         try:
             body = self._meta.decrypt(raw[:12], raw[12:], f"{vm_key}/{point_id}".encode())

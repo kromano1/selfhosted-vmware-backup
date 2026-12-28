@@ -48,6 +48,8 @@ On the NAS, share a folder in one of these ways:
 
 Then, after installing, choose **Repositories > Add repository** in the console. **Find shares** lists what the NAS offers. The server tries the share out before it saves anything, and says what to change on the NAS if it cannot write there. It connects again by itself after a restart, and within a minute when a NAS comes back. **NAS settings** changes the address or password later.
 
+The suggested folder carries the name of this site, such as `vmbackup-Main-office`, so that several sites can use one NAS. Change the name right there, or later under **Settings > General**. It starts as the name of this machine. Folders that exist keep their names.
+
 ### A share or disk you mount yourself
 
 This works too: choose **A folder already on this server**. For an NFS share, in `/etc/fstab`:
