@@ -112,10 +112,8 @@ def facts(engine, since: float) -> dict:
 def remote(engine, now: float) -> list[dict]:
     """The copies on other NASes: how old each is, and whether restore points have waited for too long to get there."""
     out = []
-    for r in engine.db.q("SELECT id,name FROM repos ORDER BY name"):
-        cfg, st = engine.db.setting(f"offsite:{r['id']}") or {}, engine.db.setting(f"offsite_state:{r['id']}") or {}
-        if not cfg.get("enabled"):
-            continue
+    for r, at, cfg in offsite.copies(engine.db):
+        st = engine.db.setting(f"offsite_state:{at}") or {}
         done, space = st.get("done"), st.get("space")
         with contextlib.suppress(Exception):  # the repository being away is reported by itself
             waiting = [p["created"] for p in engine.points(r["id"])

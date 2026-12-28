@@ -100,7 +100,7 @@ def ask(op: str, **what) -> dict:
         raise LinkError(str(e)) from None
 
 
-def name(rid: int) -> str:
+def name(rid: int | str) -> str:
     return f"r{rid}"
 
 
@@ -132,7 +132,7 @@ def text(r: dict, folder: str) -> str:
             + f"    command:\n      - sh\n      - -c\n      - |\n{script}\n{after}")  # fmt: skip
 
 
-def state(rid: int, cfg: dict, why: str = "") -> dict:
+def state(rid: int | str, cfg: dict, why: str = "") -> dict:
     """How the link is, in words for the person who sets it up."""
     try:
         s = ask("status", name=name(rid))

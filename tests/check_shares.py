@@ -65,6 +65,12 @@ def servers():
     sh("systemctl restart smbd")
 
 
+def fast(host):
+    """An NFS share gets several connections, which a long line needs."""
+    lines = [ln.split() for ln in open("/proc/mounts") if ln.startswith(host) and "/mnt/vmbackup/" in ln]
+    assert lines and all("nconnect=4" in ln[3] for ln in lines), lines
+
+
 def main(call, proof):
     servers()
     nfs = {"kind": "nfs", "host": "127.0.0.1", "share": f"{NAS}/mapped"}
@@ -118,6 +124,7 @@ def main(call, proof):
         time.sleep(1)
     else:
         raise SystemExit(f"not reconnected: {call('GET', '/api/repos')}")
+    fast(nfs["host"])
 
     print("  a NAS that shares its folder before its pool is there", flush=True)
     sh(f"mkdir -p /srv/pool {NAS}/late && chown 12345:12345 /srv/pool && mount --bind /srv/pool {NAS}/late")

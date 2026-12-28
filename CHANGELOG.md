@@ -2,6 +2,18 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.11.0
+
+- Add repository offers every way to reach a NAS: straight over NFS or SMB, or as a copy at another place through an open port, Tailscale, SSH or a share.
+- A repository can have several copies, each on another NAS and with its own VMs, hours and number of days.
+- Copies to an NFS share are much faster over a VPN or the internet when the line loses a packet now and then: 99 instead of 21 MB per second in a test at 1 Gbit/s.
+- Test the speed, on the card of a copy, says how fast it can go and which part is the slow one.
+- Hours for copying are easier to find. Copy only between two times, or at full speed between them and slower for the rest of the day.
+- A copy now stops within seconds when its hours end, so set the end a few minutes before a NAS switches off. If something did not make it, the card says how much.
+- Each copy says whether it is encrypted on the way.
+- Comparing both sides no longer reports backups as missing that were made since the last copy.
+- If a NAS is not on yet when a copy is due, the copy tries again every five minutes.
+
 ## 1.10.0
 
 - Click anything for its details: the boxes at the top of a page, a VM's status, a job's name, a result, or a day in the 30-day view.

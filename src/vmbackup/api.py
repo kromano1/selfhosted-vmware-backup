@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import segno
-from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -444,6 +444,8 @@ class OffsiteIn(M):
     mbit: Annotated[int, Field(ge=0, le=100000)] = 0
     from_: Annotated[str, Field(alias="from", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")] = ""  # copy only between these times
     until: Annotated[str, Field(pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$")] = ""
+    outside: Literal["wait", "slow"] = "wait"  # for the rest of the day
+    slow_mbit: Annotated[int, Field(ge=1, le=100000)] = 50
     check_days: Annotated[int, Field(ge=0, le=365)] = 30
     keep_days: Annotated[int, Field(ge=1, le=3650)] | None = None  # None: the general default
     proof: Proof
@@ -585,8 +587,11 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         db.x("DELETE FROM repos WHERE id=?", a["id"])
         if s := db.setting(f"share:{a['id']}"):
             storage.ask("remove", name=s["name"])
-        _forget(a["id"], db.setting(f"offsite:{a['id']}") or {})
-        for k in ("offsite", "offsite_next", "offsite_state", "share", "nas", "newest"):
+        for at in offsite.slots(db, a["id"]):
+            _forget(at, db.setting(f"offsite:{at}") or {})
+            for k in ("offsite", "offsite_next", "offsite_state"):
+                db.x("DELETE FROM settings WHERE k=?", f"{k}:{at}")
+        for k in ("share", "nas", "newest"):
             db.x("DELETE FROM settings WHERE k=?", f"{k}:{a['id']}")
 
     def _delete_job(a: dict) -> None:
@@ -594,9 +599,10 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         db.x("DELETE FROM settings WHERE k=?", f"seen:{a['id']}")
 
     def _offsite_off(a: dict) -> None:
-        cfg = db.setting(f"offsite:{a['id']}") or {}
-        _forget(a["id"], cfg)  # no open port and no mounted share for something that is off
-        db.set_setting(f"offsite:{a['id']}", {k: v for k, v in cfg.items() if k not in ("mount", "linked")} | {"enabled": False})
+        at = offsite.slot(a["id"], a.get("n", 1))
+        cfg = db.setting(f"offsite:{at}") or {}
+        _forget(at, cfg)  # no open port and no mounted share for something that is off
+        db.set_setting(f"offsite:{at}", {k: v for k, v in cfg.items() if k not in ("mount", "linked")} | {"enabled": False})
 
     def _four_eyes_off(_a: dict) -> None:
         db.set_setting("four_eyes", False)
@@ -946,6 +952,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         up = storage.connected() if any(shares.values()) else {}
         for r in rows:
             r["offsite"] = offsite.status(engine, r["id"])
+            r["copies"] = [c for at in offsite.slots(db, r["id"]) if (c := offsite.status(engine, at)).get("enabled")]
             if s := shares[r["id"]]:
                 r["share"] = {**s, "connected": up.get(s["name"], False)}
                 if not r["share"]["connected"]:
@@ -1087,13 +1094,19 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def offsite_host_key(u=Admin, host: str = Body(max_length=253), port: int = Body(22, ge=1, le=65535)):
         return offsite.scan_host_key(host, port)
 
+    Nth = Query(1, ge=1, le=99)  # which of the copies of a repository
+
     @app.put("/api/repos/{rid}/offsite")
-    def set_offsite(rid: int, b: OffsiteIn, req: Request, u=Admin):
+    def set_offsite(rid: int, b: OffsiteIn, req: Request, u=Admin, n: int = Query(1, ge=0, le=99)):
+        """Change one copy of a repository, or with n=0 add another."""
         prove(req, u, b.proof, "offsite copy")
+        if not n:
+            n = next(i for i in range(1, 100) if not (db.setting(f"offsite:{offsite.slot(rid, i)}") or {}).get("enabled"))
+        at = offsite.slot(rid, n)
         old = db.setting(f"offsite:{rid}") or {}
         if not b.enabled:
-            return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid}) if old.get("enabled") else {"ok": True}
-        cfg = {**b.model_dump(exclude={"proof", "share", "tail_key", "site"}, by_alias=True), "repo": rid}
+            return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid, "n": n}) if old.get("enabled") else {"ok": True}
+        cfg = {**b.model_dump(exclude={"proof", "share", "tail_key", "site"}, by_alias=True), "repo": rid, "slot": at}
         if bool(b.from_) != bool(b.until):
             raise HTTPException(400, "Enter both times, from and until")
         if b.vms == "all":
@@ -1101,21 +1114,29 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         elif not b.vm_keys:
             raise HTTPException(400, "Choose at least one VM")
         if b.kind == "link":
-            r = _link(rid, cfg, old, req, u, tail_key=b.tail_key)
-            _forget(rid, {**old, "kind": "" if old.get("kind") == "link" else old.get("kind")})
-            return r
+            r = _link(at, cfg, old, req, u, tail_key=b.tail_key)
+            _forget(at, {**old, "kind": "" if old.get("kind") == "link" else old.get("kind")})
+            return {**r, "n": n}
         if b.kind == "share":
             _share(rid, cfg, old, b.share)
+        _only_one(at, cfg)
         offsite.prepare(engine, engine.repo(rid), cfg)
         if old.get("kind") != b.kind:
-            _forget(rid, old)
+            _forget(at, old)
         if any(old.get(k) != cfg.get(k) for k in ("kind", "host", "path", "share")):
-            _new_place(rid)
-        db.set_setting(f"offsite:{rid}", cfg)
-        db.set_setting(f"offsite_next:{rid}", offsite.first(cfg, time.time()))
+            _new_place(at)
+        db.set_setting(f"offsite:{at}", cfg)
+        db.set_setting(f"offsite_next:{at}", offsite.first(cfg, time.time()))
         _site(b.site)
         log(req, u, "offsite copy changed", f"{b.user + '@' + b.host + ':' if b.kind == 'ssh' else ''}{b.path}")
-        return {"ok": True}
+        return {"ok": True, "n": n}
+
+    def _only_one(at: str, cfg: dict) -> None:
+        """Two copies in one folder would each remove what the other still keeps."""
+        for x in offsite.slots(db, cfg["repo"]):
+            other = db.setting(f"offsite:{x}") or {}
+            if x != at and other.get("enabled") and offsite.place(other) == offsite.place(cfg) and cfg["kind"] != "link":
+                raise EngineError("Another copy of this repository goes to that folder already. Choose another one.")
 
     def _share(rid: int, cfg: dict, old: dict, share: Share | None) -> None:
         """Connect a share for the copy, the same way as for a repository."""
@@ -1130,70 +1151,71 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         got = storage.ask("connect", name=name, **share.model_dump())
         cfg |= {"mount": name, "path": got["path"], "share": share.model_dump(exclude={"password"})}
 
-    def _new_place(rid: int) -> None:
+    def _new_place(at: str) -> None:
         """What is known about the old copy says nothing about the new one."""
         for k in ("offsite_state", "offsite_next"):
-            db.x("DELETE FROM settings WHERE k=?", f"{k}:{rid}")
+            db.x("DELETE FROM settings WHERE k=?", f"{k}:{at}")
 
-    def _forget(rid: int, old: dict) -> None:
+    def _forget(at: int | str, old: dict) -> None:
         """Undo the connection of a copy that is made in another way from now on. What was copied stays where it is."""
         with contextlib.suppress(link.LinkError, storage.StorageError):
             if old.get("kind") == "link":
-                link.ask("remove", name=link.name(rid))
+                link.ask("remove", name=link.name(at))
             elif old.get("kind") == "share" and old.get("mount"):
                 storage.ask("remove", name=old["mount"])
 
-    def _link(rid: int, cfg: dict, old: dict, req: Request, u: dict, fresh: bool = False, tail_key: str = "") -> dict:
+    def _link(at: str, cfg: dict, old: dict, req: Request, u: dict, fresh: bool = False, tail_key: str = "") -> dict:
         """Save a copy over a private link. The other NAS is asked nothing yet: it first has to be set up with this text."""
         offsite.check_config(cfg)
-        engine.repo(rid)
-        if offsite.running(engine, rid):
+        engine.repo(cfg["repo"])
+        if offsite.running(engine, at):
             raise EngineError("A copy is being made now. Wait for it, or cancel it under Activity.")
-        before = _paste(rid, old) if old.get("kind") == "link" and old.get("linked") else None
-        link.ask("set", name=link.name(rid), side=cfg["side"], host=cfg["host"], port=cfg["port"], fresh=fresh, tail_key=tail_key)
-        text = _paste(rid, cfg)
+        before = _paste(at, old) if old.get("kind") == "link" and old.get("linked") else None
+        link.ask("set", name=link.name(at), side=cfg["side"], host=cfg["host"], port=cfg["port"], fresh=fresh, tail_key=tail_key)
+        text = _paste(at, cfg)
         cfg["linked"] = text == before
         if not cfg["linked"] and (old.get("kind") != "link" or old.get("path") != cfg["path"] or old.get("side") != cfg["side"]):
-            _new_place(rid)
-        db.set_setting(f"offsite:{rid}", cfg)
-        db.set_setting(f"offsite_next:{rid}", offsite.first(cfg, time.time()))
-        at = {"here": f"port {cfg['port']} open at this place", "there": f"port {cfg['port']} open at the other place"}
-        where = f"private link, {at.get(cfg['side'], 'through Tailscale')}"
+            _new_place(at)
+        db.set_setting(f"offsite:{at}", cfg)
+        db.set_setting(f"offsite_next:{at}", offsite.first(cfg, time.time()))
+        open_at = {"here": f"port {cfg['port']} open at this place", "there": f"port {cfg['port']} open at the other place"}
+        where = f"private link, {open_at.get(cfg['side'], 'through Tailscale')}"
         log(req, u, "offsite copy changed", f"{cfg['path']}, {where}")
         return {"ok": True, "setup": None if cfg["linked"] else {"text": text, "lan": storage.own_address()}}
 
-    def _paste(rid: int, cfg: dict) -> str:
-        return link.text(link.ask("show", name=link.name(rid))["receiver"], cfg["path"])
+    def _paste(at: str, cfg: dict) -> str:
+        return link.text(link.ask("show", name=link.name(at))["receiver"], cfg["path"])
 
     @app.post("/api/repos/{rid}/offsite/setup")
-    def offsite_setup(rid: int, b: Only, req: Request, u=Admin, fresh: bool = False):
+    def offsite_setup(rid: int, b: Only, req: Request, u=Admin, fresh: bool = False, n: int = Nth):
         """The text for the other NAS once more, or with new keys, which lock out whoever has the old ones."""
         prove(req, u, b.proof, "offsite keys")
-        cfg = db.setting(f"offsite:{rid}") or {}
+        at = offsite.slot(rid, n)
+        cfg = db.setting(f"offsite:{at}") or {}
         if cfg.get("kind") != "link" or not cfg.get("enabled"):
             raise EngineError("This repository has no private link")
         if fresh:
-            return _link(rid, cfg, cfg, req, u, fresh=True)
+            return _link(at, cfg, cfg, req, u, fresh=True)
         log(req, u, "offsite keys shown", str(rid))
-        return {"ok": True, "setup": {"text": _paste(rid, cfg), "lan": storage.own_address()}}
+        return {"ok": True, "setup": {"text": _paste(at, cfg), "lan": storage.own_address()}}
 
     @app.get("/api/repos/{rid}/offsite")
-    def offsite_status(rid: int, u=View):
-        return offsite.status(engine, rid)
+    def offsite_status(rid: int, u=View, n: int = Nth):
+        return offsite.status(engine, offsite.slot(rid, n))
 
     @app.get("/api/repos/{rid}/offsite/points")
-    def offsite_points(rid: int, u=Restore):
+    def offsite_points(rid: int, u=Restore, n: int = Nth):
         """What can be brought back: the restore points that are only on the other side."""
-        return offsite.there(engine, rid, every=False)
+        return offsite.there(engine, offsite.slot(rid, n), every=False)
 
     @app.get("/api/repos/{rid}/offsite/there")
-    def offsite_there(rid: int, u=View):
+    def offsite_there(rid: int, u=View, n: int = Nth):
         """Everything that is on the other side, and whether it is here too."""
-        return offsite.there(engine, rid)
+        return offsite.there(engine, offsite.slot(rid, n))
 
     @app.post("/api/repos/{rid}/offsite/bring")
-    def offsite_bring(rid: int, b: Bring, req: Request, u=Restore):
-        run = offsite.start(engine, rid, u["name"], "bring", [p.model_dump() for p in b.points])
+    def offsite_bring(rid: int, b: Bring, req: Request, u=Restore, n: int = Nth):
+        run = offsite.start(engine, offsite.slot(rid, n), u["name"], "bring", [p.model_dump() for p in b.points])
         log(req, u, "backups brought back", f"{len(b.points)} to repository {rid}")
         return {"run": run}
 
@@ -1202,8 +1224,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return {"address": link.my_address()}
 
     @app.post("/api/repos/{rid}/offsite/{what}")
-    def run_offsite(rid: int, what: Literal["copy", "check"], req: Request, u=Run):
-        run = offsite.start(engine, rid, u["name"], what)
+    def run_offsite(rid: int, what: Literal["copy", "check", "speed"], req: Request, u=Run, n: int = Nth):
+        run = offsite.start(engine, offsite.slot(rid, n), u["name"], what)
         log(req, u, f"offsite {what} started", str(rid))
         return {"run": run}
 

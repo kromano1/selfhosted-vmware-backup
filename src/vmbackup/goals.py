@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import alerts, report, watch
+from . import alerts, offsite, report, watch
 from .policy import next_run
 
 HOUR = 3600
@@ -129,11 +129,9 @@ def status(engine) -> dict:
                      "ok": most <= rpo or held.get(j["id"]) is False, "slow": took > rpo * HOUR,
                      "better": schedule_for(rpo, _start(spec["schedule"], g))})  # fmt: skip
     copies = []
-    for r in db.q("SELECT id,name FROM repos ORDER BY name"):
-        cfg = db.setting(f"offsite:{r['id']}") or {}
-        if cfg.get("enabled"):
-            follows = "keep_deleted_days" not in cfg and not cfg.get("keep_days")
-            copies.append({**r, "follows": follows, "keep": remote_days(db, cfg)[0]})
+    for r, _, cfg in offsite.copies(db):
+        follows = "keep_deleted_days" not in cfg and not cfg.get("keep_days")
+        copies.append({**r, "follows": follows, "keep": remote_days(db, cfg)[0]})
     return {"vms": vms, "jobs": jobs, "speeds": sp, "copies": copies}
 
 

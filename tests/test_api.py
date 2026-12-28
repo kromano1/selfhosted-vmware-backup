@@ -914,6 +914,72 @@ def test_only_some_backups_are_copied_offsite(world, monkeypatch):
     assert not offsite.running(engine, rid), "only when somebody starts it"
 
 
+def test_a_repository_with_several_copies(world, monkeypatch):
+    from vmbackup import goals, offsite, report
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    far = [tmp / "far1", tmp / "far2"]
+    for f in far:
+        f.mkdir()
+
+    def new(f, n=0, status=200, **kw):
+        body = {"kind": "folder", "path": str(f), **kw, "proof": a.proof(db)}
+        return a("PUT", f"/api/repos/{rid}/offsite?n={n}", body, status)
+
+    assert new(far[0], keep_days=3)["n"] == 1
+    assert "Choose another" in new(far[0], status=409)["error"], "two copies in one folder would empty each other"
+    assert new(far[1], when="manual")["n"] == 2
+    copies = a("GET", "/api/repos")[0]["copies"]
+    assert [(c["n"], c["to"], c["keep"]) for c in copies] == [(1, str(far[0]), 3), (2, str(far[1]), 30)]
+    offsite.after_job(engine, rid)
+    finish(db, engine, db.one("SELECT MAX(id) n FROM runs")["n"])
+    assert read_copy(far[0] / repo.id, tmp, "p1") == one and not list((far[1] / repo.id).rglob("*.vmbp")), "the second is started by hand"
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy?n=2")["run"])
+    assert read_copy(far[1] / repo.id, tmp, "p1") == one
+    add("p2")
+    repo.delete_point("v", "p1")
+    repo.collect_garbage()
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy?n=2")["run"])
+    assert db.setting(f"offsite_gone:{repo.id}-2") and not db.setting(f"offsite_gone:{repo.id}"), "each keeps its own notes"
+    there = lambda n: {p["point"] for p in a("GET", f"/api/repos/{rid}/offsite/there?n={n}")}  # noqa: E731
+    assert there(1) == {"p1"} and there(2) == {"p1", "p2"}
+    assert [c["name"] for c in report.remote(engine, time.time())] == [f"r on {f}" for f in far]
+    assert len(goals.status(engine)["copies"]) == 2
+
+    a("PUT", f"/api/repos/{rid}/offsite?n=1", {"enabled": False, "proof": a.proof(db)})
+    assert [c["n"] for c in a("GET", "/api/repos")[0]["copies"]] == [2]
+    assert new(far[0])["n"] == 1
+    a("POST", f"/api/repos/{rid}/delete", {"proof": a.proof(db)})
+    assert not db.q("SELECT k FROM settings WHERE k LIKE 'offsite:%' OR k LIKE 'offsite_state:%'")
+
+
+def test_the_speed_of_a_copy_can_be_tried(world, monkeypatch):
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "mbit": 1, "proof": a.proof(db)})
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/speed")["run"], "failed")
+    assert "too little backup data" in r["error"]
+    for i in range(12):
+        with open(repo.path / "packs" / f"{i:02x}stand-in", "wb") as f:
+            f.truncate(20_000_000)
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/speed")["run"])
+    speed = a("GET", f"/api/repos/{rid}/offsite")["speed"]
+    assert min(speed["reads"], speed["alone"], speed["sends"]) > 1e6 and speed["why"] in str(a("GET", f"/api/runs/{r['id']}"))
+    left = {p.name for p in (tmp / "far" / repo.id).iterdir()}
+    assert offsite.TRIAL not in left and offsite.MARKER in left, "a trial leaves nothing behind"
+    for f in (repo.path / "packs").glob("*stand-in"):
+        f.unlink()
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "proof": a.proof(db)})
+    finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
+    assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+
+
 def test_the_offsite_copy_is_never_emptied_because_this_side_is(world, monkeypatch):
     import os
 
@@ -991,6 +1057,11 @@ def test_copying_only_at_night(world, monkeypatch):
     assert offsite.allowed({"from": "09:00", "until": "17:00"}, at(12)) and not offsite.allowed({"from": "09:00", "until": "17:00"}, at(17))
     assert offsite.allowed({}, at(3)) and datetime.fromtimestamp(offsite.opens(night, at(12))).hour == 22
 
+    slower = {**night, "outside": "slow", "slow_mbit": 20}
+    assert offsite.allowed(slower, at(12)) and [offsite.limit(slower, at(h)) for h in (12, 23)] == [20, 0]
+    assert offsite.limit({**slower, "mbit": 10}, at(12)) == 10 and offsite.limit({**slower, "mbit": 500}, at(23)) == 500
+    assert offsite.limit({**slower, "by_hand": True}, at(12)) == 0 and offsite.limit({**night, "mbit": 7}, at(23)) == 7
+
     db, engine, a, tmp, rid, repo, add = seeded(world)
     one = add("p1")
     (tmp / "far").mkdir()
@@ -1006,11 +1077,27 @@ def test_copying_only_at_night(world, monkeypatch):
     assert db.setting(f"offsite_next:{rid}") > time.time() and not db.setting(f"offsite_state:{rid}")
     r = finish(db, engine, offsite.start(engine, rid, "scheduler"))
     assert "The rest follows" in str(a("GET", f"/api/runs/{r['id']}")) and not list((tmp / "far" / repo.id).glob("points/*/*"))
-    assert not db.setting(f"offsite_state:{rid}").get("done")
+    assert not db.setting(f"offsite_state:{rid}").get("done") and db.setting(f"offsite_state:{rid}")["waiting"] > len(one)
     # A person who asks for it now gets it now.
     finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
     assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+    assert not db.setting(f"offsite_state:{rid}")["waiting"]
     monkeypatch.setattr(offsite, "allowed", lambda cfg, now: True)
+
+    # The hours end while a file is on its way: it stops at once, and a NAS that is not there yet is tried again soon.
+    add("p2")
+    open_until = [3]
+    monkeypatch.setattr(offsite, "allowed", lambda cfg, now: open_until.__setitem__(0, open_until[0] - 1) or open_until[0] > 0)
+    r = finish(db, engine, offsite.start(engine, rid, "scheduler"))
+    assert "The rest follows" in str(a("GET", f"/api/runs/{r['id']}")) and not (tmp / "far" / repo.id / "points/v/p2.vmbp").exists()
+    monkeypatch.setattr(offsite, "allowed", lambda cfg, now: True)
+    now = time.time()
+    db.set_setting(f"offsite_next:{rid}", now - 1)
+    with monkeypatch.context() as m:
+        m.setattr(offsite, "start", lambda *_: (_ for _ in ()).throw(OSError("off")))
+        offsite.tick(engine, now)
+    assert db.setting(f"offsite_next:{rid}") == now + 300
+    db.set_setting(f"offsite_next:{rid}", None)
 
     # The whole copy is checked now and then.
     st = db.setting(f"offsite_state:{rid}")
@@ -1019,7 +1106,7 @@ def test_copying_only_at_night(world, monkeypatch):
     assert db.setting(f"offsite_state:{rid}")["checked"] == st["done"]
     offsite.tick(engine, time.time() + 31 * 86400)
     finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
-    assert db.one("SELECT title FROM runs ORDER BY id DESC LIMIT 1")["title"] .startswith("Check the copy of r on ")
+    assert db.one("SELECT title FROM runs ORDER BY id DESC LIMIT 1")["title"].startswith("Check the copy of r on ")
 
 
 def test_backups_come_back_from_the_other_side(world, monkeypatch):

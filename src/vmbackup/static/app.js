@@ -989,22 +989,26 @@ const offsiteState = (o) => !o.enabled ? mark("warn", "None") : o.link && o.link
 const EVERY_FAR = [["all", "Every backup"], ["day", "One a day, the first of each day"], ["week", "One a week, the first of each week"], ["month", "One a month, the first of each month"]];
 const whatGoes = (o, names) => { const vms = (o.vm_keys || []).map((k) => names.get(k) || "a VM that is gone"), every = { day: "One backup a day", week: "One backup a week", month: "One backup a month" }[o.every] || "Every backup";
   return `${every}${o.vms === "only" ? `, only of ${some(vms, 6)}` : ` of every VM${o.vms === "except" ? ` except ${some(vms, 6)}` : ""}`}`; };
-const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}` : "As soon as each backup job finishes"}${o.from ? `, only from ${o.from} to ${o.until}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}`;
+const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}` : "As soon as each backup job finishes"}${o.from && o.outside !== "slow" ? `, only from ${o.from} to ${o.until}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}${o.from && o.outside === "slow" ? `, and at most ${o.slow_mbit} Mbit/s outside ${o.from} to ${o.until}` : ""}`;
 const whereIs = (r) => r.share ? `${r.share.host}${r.share.kind === "nfs" ? ":" : "/"}${r.share.share}/${r.share.folder}` : r.path;
 const fullness = (free, total) => { const bar = h("i"), used = 100 * (1 - free / total); bar.style.width = `${used}%`; return h("div.meter", { role: "img", "aria-label": `${Math.round(used)}% full` }, bar); };
+// How private the copy is while it travels: what the connection does, and what was done to the files before.
+const onTheWay = (r, o) => o.kind === "link" ? ["Encrypted by WireGuard"] : o.kind === "ssh" ? ["Encrypted by SSH"] : r.nas ? [h("span.warn", null, "Not encrypted"), h("div.small.quiet", null, "Unless the network does it, such as a VPN")] : r.protected ? ["Encrypted files", h("div.small.quiet", null, "This server encrypts them before they leave")] : [h("span.warn", null, "Readable on the way"), h("div.small.quiet", null, "The key goes along, because there is no passphrase. A VPN protects it")];
 // The copy on the other NAS is a repository too, so it has a card of its own: what is there, from where it comes, and when.
 function copyCard(r, names, runs) {
   const o = r.offsite, run = o.last && !o.last.ended && runs.find((x) => x.id === o.last.id), able = !r.error;
   const line = (k, ...v) => h("div", null, h("dt", null, k), h("dd", null, v));
-  return h("div.sheet.pad.copy", null, h("div.top", null, h("div", null, h("h2", null, `${r.name}, offsite copy`), h("p.quiet.small.code", null, o.to)),
-      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? btn("Show progress", async () => watchRun(run.id)) : can("run") && able && [btn("Copy now", async () => watchRun((await post(`/api/repos/${r.id}/offsite/copy`)).run)), " ", btn("Compare both sides", async () => watchRun((await post(`/api/repos/${r.id}/offsite/check`)).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), can("admin") && btn("Change", () => offsiteMenu(r)))),
+  return h("div.sheet.pad.copy", null, h("div.top", null, h("div", null, h("h2", null, `${r.name}, copy on ${o.machine}`), h("p.quiet.small.code", null, o.to)),
+      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? btn("Show progress", async () => watchRun(run.id)) : can("run") && able && [btn("Copy now", async () => watchRun((await post(farUrl(r, "/copy"))).run)), " ", btn("Compare both sides", async () => watchRun((await post(farUrl(r, "/check"))).run)), " ", btn("Test the speed", async () => watchRun((await post(farUrl(r, "/speed"))).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), can("admin") && btn("Change", () => offsiteMenu(r)))),
     o.last?.status === "failed" && o.last.error && h("p.bad", null, o.last.error), o.link && o.link.state !== "ready" && o.link.why && h("p.warn", null, o.link.why), o.link?.expires && o.link.expires < new Date(Date.now() + 60 * 86400e3).toISOString().slice(0, 10) && h("p.warn", null, `Tailscale signs it out on ${o.link.expires}`),
+    !run && o.waiting > 0 && h("p.warn", null, `The hours were too short last time: ${fmt(o.waiting)} did not make it. It follows ${o.next ? when(o.next) : "with the next copy"}. More hours or a higher speed help.`),
     run && h("div.going", null, run.stats.route && h("p", null, `${run.stats.route.what} on the way`), mini(run.stats)),
     o.space && fullness(...o.space),
     h("dl.facts.in", null, fact("Free", o.space ? fmt(o.space[0]) : "Not known", o.space ? `of ${fmt(o.space[1])}` : o.kind === "ssh" ? "SSH does not tell" : "Read at the next copy"), fact("Backups use", o.holds ? fmt(o.holds.size) : "Not known", !o.holds && (o.done ? "Counted at the next copy" : "Nothing copied yet")),
       fact("Restore points", o.holds ? String(o.holds.points) : "Not known", o.holds && `of ${plural(o.holds.vms, "VM")}`), fact("Last copy", offsiteState(o), o.done && when(o.done), o.last ? () => watchRun(o.last.id) : null)),
     h("dl.route", null, line("Copied from", h("b", null, r.name), h("div.small.quiet.code", null, whereIs(r))), line("Copied to", h("b", null, o.machine), h("div.small.quiet", null, routeOf(o).short)),
       line("What", whatGoes(o, names), h("div.small.quiet", null, r.protected ? "With the settings of this server, encrypted" : "Without the settings of this server, because there is no passphrase")), line("When", whenGoes(o), o.when !== "manual" && o.next && h("div.small.quiet", null, `Next: ${when(o.next)}`)),
+      o.speed && line("Speed", `${(o.speed.sends / 1e6).toFixed(0)} MB/s`, h("div.small.quiet", null, `${(o.speed.sends * 8 / 1e6).toFixed(0)} Mbit/s, tried ${ago(o.speed.at)}. ${o.speed.why}`)), line("On the way", ...onTheWay(r, o)),
       line("Kept there", plural(o.keep, "day"), h("div.small.quiet", null, "And for as long as a backup is kept here"))));
 }
 // The backups in a repository as folders: first the VMs, then the backups of one, then the files inside.
@@ -1012,9 +1016,9 @@ async function browse(r, far = false) {
   const box = h("div"), side = h("div.row.where", { role: "group", "aria-label": "Where to look" }), find = h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM" }), sum = h("p.quiet.small", { role: "status" });
   show(`Backups in ${r.name}`, r.offsite.enabled && side, find, sum, box);
   const lists = {}; let now = null;
-  const load = async () => lists[far] ||= far ? (await get(`/api/repos/${r.id}/offsite/there`)).map((p) => ({ ...p, id: p.point, repo: r.id })) : (await get("/api/points")).filter((p) => p.repo === r.id).map((p) => ({ ...p, here: true, size: (p.disks || []).reduce((a, d) => a + (d.capacity || 0), 0) }));
+  const load = async () => lists[far] ||= far ? (await get(farUrl(r, "/there"))).map((p) => ({ ...p, id: p.point, repo: r.id })) : (await get("/api/points")).filter((p) => p.repo === r.id).map((p) => ({ ...p, here: true, size: (p.disks || []).reduce((a, d) => a + (d.capacity || 0), 0) }));
   const open = (p) => h("tr.pick", { tabindex: "0", onclick: (e) => e.target.closest("button") || files(p), onkeydown: (e) => e.key === "Enter" && e.target === e.currentTarget && files(p) }, td(h("span.item", null, icon("files"), h("b", null, when(p.created))), p.consistency && h("div.small.quiet", null, CONSISTENT[p.consistency])), td(p.size ? fmt(p.size) : ""), td(far ? p.here ? "Here and there" : "Only there" : p.stored != null ? fmt(p.stored) : ""),
-    h("td.act", null, can("restore") && p.kind !== "damaged" && (p.here ? [btn("Files", () => files(p)), " ", btn("Restore", closed(() => restoreMenu(p, pointRef(p), null)))] : btn("Bring it back", closed(async () => watchRun((await post(`/api/repos/${r.id}/offsite/bring`, { points: [{ vm_key: p.vm_key, point: p.id }] })).run))))));
+    h("td.act", null, can("restore") && p.kind !== "damaged" && (p.here ? [btn("Files", () => files(p)), " ", btn("Restore", closed(() => restoreMenu(p, pointRef(p), null)))] : btn("Bring it back", closed(async () => watchRun((await post(farUrl(r, "/bring"), { points: [{ vm_key: p.vm_key, point: p.id }] })).run))))));
   const files = async (p) => { if (!can("restore")) return toast("Your role cannot open backups"); if (p.kind === "damaged") return toast("This backup is damaged"); if (!p.here) return toast("This backup is only on the other NAS. Bring it back to open it."); try { await openFiles(p, pointRef(p)); } catch (e) { toast(e.message); } };
   const draw = (all) => {
     const by = Map.groupBy(all, (p) => p.vm_key), pts = now && (by.get(now) || []);
@@ -1036,12 +1040,12 @@ async function browse(r, far = false) {
   await pick(far);
 }
 VIEWS.repos = async () => {
-  const repos = await get("/api/repos"), away = repos.some((r) => r.offsite.enabled), names = new Map();
-  const [vms, runs] = await Promise.all([repos.some((r) => r.offsite.vm_keys?.length) ? get("/api/vms").catch(() => []) : [], away ? get("/api/runs?limit=60") : []]);
+  const repos = await get("/api/repos"), away = repos.some((r) => r.copies.length), names = new Map();
+  const [vms, runs] = await Promise.all([repos.some((r) => r.copies.some((o) => o.vm_keys?.length)) ? get("/api/vms").catch(() => []) : [], away ? get("/api/runs?limit=60") : []]);
   for (const v of vms) names.set(v.key, v.name);
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
-    repos.map((r) => { return [h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, whereIs(r))), h("div.row", null, !r.error && btn("Browse backups", () => browse(r), "main"), can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), !r.error && can("admin") && !r.offsite.enabled && btn("Set up offsite copy", () => offsite(r)), can("admin") && !r.error && btn("Compression", () => whoShrinks(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
-      r.error ? h("p.bad", null, r.error) : [r.nas && h("p.warn", null, "The NAS compresses these backups, so new ones are stored without encryption."), !r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder can read these backups, so this server's settings and passwords are not copied here."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), fullness(r.free, r.total), h("dl.facts.in", null, fact("Free", fmt(r.free), [`of ${fmt(r.total)}`, r.days_left != null && h(r.days_left <= 30 ? "span.warn" : "span", null, `. Full in about ${plural(r.days_left, "day")} at this pace`)]), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", offsiteState(r.offsite), r.offsite.enabled ? `On ${r.offsite.machine}` : can("admin") ? "Set one up" : "These backups are only here", r.offsite.enabled ? () => browse(r, true) : can("admin") ? () => offsite(r) : null)), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)), r.offsite.enabled && copyCard(r, names, runs)]; }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
+    repos.map((r) => { return [h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, whereIs(r))), h("div.row", null, !r.error && btn("Browse backups", () => browse({ ...r, offsite: r.copies[0] || {} }), "main"), can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), !r.error && can("admin") && !r.copies.length && btn("Set up offsite copy", () => offsite(r)), can("admin") && !r.error && btn("Compression", () => whoShrinks(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
+      r.error ? h("p.bad", null, r.error) : [r.nas && h("p.warn", null, "The NAS compresses these backups, so new ones are sent and stored without encryption."), !r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder, or listens on the way to it, can read these backups. So this server's settings and passwords are not copied here."), r.protected && !r.nas && h("p.quiet", null, "Backups are encrypted before they leave this server."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), fullness(r.free, r.total), h("dl.facts.in", null, fact("Free", fmt(r.free), [`of ${fmt(r.total)}`, r.days_left != null && h(r.days_left <= 30 ? "span.warn" : "span", null, `. Full in about ${plural(r.days_left, "day")} at this pace`)]), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", r.copies.length > 1 ? plural(r.copies.length, "copy").replace("copys", "copies") : offsiteState(r.copies[0] || {}), r.copies.length ? `On ${r.copies.map((o) => o.machine).join(" and ")}` : can("admin") ? "Set one up" : "These backups are only here", r.copies.length ? () => browse({ ...r, offsite: r.copies[0] }, true) : can("admin") ? () => offsite(r) : null)), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)), r.copies.map((o) => copyCard({ ...r, offsite: o }, names, runs))]; }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
 };
 const NAS_HELP = {
   nfs: () => [h("p", null, "Share a folder over NFS and let this server's address open it. Then map all users of the share to one account that owns the folder."), h("p", null, "In TrueNAS: Shares, Unix Shares (NFS), Add. Choose the dataset, add this server under Hosts, and under Advanced Options set Mapall User and Mapall Group. Turn on the NFS service.")],
@@ -1099,8 +1103,22 @@ async function whoShrinks(r) {
     submit: async (x) => { if (x.nas !== r.nas) await api("PUT", `/api/repos/${r.id}/nas`, { on: x.nas, proof: x.proof }); return true; } });
   if (v) { toast("Saved"); go("repos"); }
 }
+// Storage that is near takes backups directly. Storage at another place gets a copy, so that no VM's snapshot has to wait for a slow line.
 async function addRepo() {
-  const at = await shareForm({ title: "Add a repository: where", label: "Test and continue" });
+  const repos = (await get("/api/repos")).filter((r) => !r.error), near = (kind) => () => addNear(kind);
+  const far = (way) => () => {
+    if (!repos.length) return show("First add storage near this server", h("p", null, "Backups go to a NAS near this server first, and are copied from there. Add that one first, over NFS or SMB. Then add this one."), h("div.row", null, btn("Add a NAS near this server", closed(() => addNear("nfs")), "main")));
+    const go2 = (r) => offsiteForm({ ...r, offsite: { n: 0 } }, way);
+    if (repos.length === 1) return go2(repos[0]);
+    show("Copy which repository?", h("p.quiet", null, "New backups in it are copied to the other NAS by themselves."), repos.map((r) => choice(r.name, whereIs(r), () => go2(r), "repos")));
+  };
+  const ways = (ids) => ROUTES.filter((x) => ids.includes(x.id)).map((x) => choice(x.label, x.text, far(x), x.icon)), from = repos.length === 1 ? repos[0].name : "one of your repositories";
+  show("Add a repository", h("h3", null, "Back up straight to it"), h("p.quiet", null, "For storage near this server, or behind a fast connection."),
+    choice("A NAS, over NFS", "Such as TrueNAS or Synology. This server connects it for you.", near("nfs"), "repos"), choice("A NAS or Windows server, over SMB", "With a user name and password.", near("smb"), "repos"), choice("A folder already on this server", "A share or disk that you mounted yourself.", near("folder"), "files"),
+    h("h3", null, "Keep a copy on it"), h("p.quiet", null, `For a NAS at another place. Backups are copied to it from ${from}, by themselves.`), ways(["here", "there", "tail"]), ways(["ssh", "share", "folder"]));
+}
+async function addNear(kind) {
+  const at = await shareForm({ title: "Add a repository: where", label: "Test and continue", values: { kind } });
   if (!at) return;
   const found = at.found === "repository", asks = !at.share;
   const r = await ask({ title: found ? "Open the repository found there" : "Add a repository: name it", label: found ? "Open repository" : "Add repository",
@@ -1143,8 +1161,10 @@ function offsiteMenu(r) {
     can("admin") && x.kind === "link" && choice(up === "ready" ? "Show the text for the other NAS" : "Finish setting up the other NAS", "What to paste there, and whether it has made contact.", () => offsiteText(r), "copy"),
     can("admin") && choice("Change its settings", "Which VMs and backups it copies, when, how fast, and for how long they are kept there.", () => offsiteForm(r, x), "settings"),
     can("admin") && choice("Reach the other NAS another way", "The copy that is there now can go on being used.", () => offsiteRoutes(r), "globe"),
-    can("admin") && choice("Turn it off", "What was copied stays where it is.", async () => { const y = await ask({ title: "Turn off the offsite copy?", intro: "New backups are then only kept here.", label: "Turn off", danger: true, proof: true, submit: (v) => api("PUT", `/api/repos/${r.id}/offsite`, { ...v, enabled: false }) }); if (y) { toast(y.waiting ? y.message : "The offsite copy is off"); go("repos"); } }, "trash"));
+    can("admin") && choice("Turn it off", "What was copied stays where it is.", async () => { const y = await ask({ title: "Turn off the offsite copy?", intro: "New backups are then only kept here.", label: "Turn off", danger: true, proof: true, submit: (v) => api("PUT", farUrl(r), { ...v, enabled: false }) }); if (y) { toast(y.waiting ? y.message : "The offsite copy is off"); go("repos"); } }, "trash"));
 }
+// The address of a copy: a repository can have more than one.
+const farUrl = (r, what = "") => `/api/repos/${r.id}/offsite${what}?n=${r.offsite.n ?? 1}`;
 async function offsiteForm(r, way) {
   const [vms, points] = await Promise.all([get("/api/vms").catch(() => []), get("/api/points").catch(() => [])]), known = new Map([...points.filter((p) => p.repo === r.id).map((p) => [p.vm_key, p.vm_name]), ...vms.filter((v) => !v.excluded).map((v) => [v.key, v.name])]);
   const o = r.offsite, same = o.kind === way.kind && (o.kind !== "link" || o.side === way.id), was = same ? o : {}, aim = await get("/api/goals"), site = (await get("/api/settings")).site, key = way.id === "ssh" ? (await get("/api/offsite/key")).public_key : "";
@@ -1165,7 +1185,7 @@ async function offsiteForm(r, way) {
       { k: "n1", note: h("div", null, find2, found) }, { k: "s_nfs", label: "Shared folder", ph: "/mnt/tank/offsite", value: sh.kind === "nfs" ? sh.share : "", show: (v) => !smb(v), hint: "Its full path on the NAS." }, { k: "s_smb", label: "Share name", ph: "offsite", value: sh.kind === "smb" ? sh.share : "", show: smb }, ...(sh.folder ? [{ k: "s_folder", label: "Folder inside the share", value: sh.folder, hint: "Made for you if it is not there. With another folder, everything is copied again." }] : siteFields("vmbackup-offsite", site, "s_folder"))],
     folder: [{ k: "path", label: "Folder on this server", ph: `/mnt/offsite/${folderFor("backups", site)}`, value: was.path, hint: "Under a share or disk that is mounted already. A folder on this server's own disk is refused." }],
   }[way.id];
-  const x = await ask({ title: `${way.label}`, intro: r.protected === false ? "This repository has no passphrase, so whoever can read the copy can read the backups." : "The files are already encrypted, so the other NAS never needs your passphrase.", label: net ? "Save and continue" : "Test and save", proof: true, fields: [
+  const x = await ask({ title: `${way.label}`, intro: r.nas ? "This repository leaves encryption to the NAS, so whoever can read the copy can read the backups." : r.protected === false ? "This repository has no passphrase, so whoever can read the copy can read the backups." : "The files are already encrypted, so the other NAS never needs your passphrase.", label: net ? "Save and continue" : "Test and save", proof: true, fields: [
     { k: "g0", group: "To", hint: `From ${r.name}, to this place:` }, ...FIELDS,
     { k: "gw", group: "What to copy" },
     { k: "vms", label: "Virtual machines", type: "select", value: o.vms || "all", options: [["all", "Every VM in this repository, new ones too"], ["only", "Only the VMs I choose"], ["except", "Every VM except those I choose"]] },
@@ -1173,40 +1193,46 @@ async function offsiteForm(r, way) {
     { k: "every", label: "Backups of each VM", type: "select", value: o.every || "all", options: EVERY_FAR },
     { k: "n9", note: h("p.hint", null, "Every backup that is copied can be restored by itself. Copying fewer backups or VMs saves time and space there. What is there already stays until it expires.") },
     { k: "g1", group: "When" },
-    ...(way.id === "here" || way.id === "there" ? [{ k: "port", label: "UDP port", type: "number", min: 1024, max: 65535, value: was.port || 51820, show: more, hint: "Change it only if this one is taken." }] : []),
     { k: "when", label: "Copy", type: "select", options: [["after", "As soon as each backup job finishes"], ["daily", "At a set time"], ["manual", "Only when I start it"]], value: o.when }, { k: "time", label: "Start time", type: "time", value: o.time || "03:00", show: (v) => v.when === "daily" },
     { k: "days", label: "On these days", type: "many", options: DAYS.map((d, i) => [i, d]), value: o.days?.length ? o.days : [0, 1, 2, 3, 4, 5, 6], show: (v) => v.when === "daily" },
-    { k: "more", label: "Change the hours, the speed, or how long backups are kept there", type: "check", value: !!(o.from || o.mbit || o.keep_days || o.keep_deleted_days) && !!o.kind },
-    { k: "only", label: "Copy only between certain hours", type: "check", value: !!o.from, show: more, hint: "What is not finished goes on the next night. A copy that you start yourself runs at once." }, { k: "from", label: "From", type: "time", value: o.from || "22:00", show: (v) => v.more && v.only }, { k: "until", label: "Until", type: "time", value: o.until || "06:00", show: (v) => v.more && v.only },
-    { k: "mbit", label: "Speed limit in Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going." },
+    { k: "hours", label: "Hours", type: "select", value: !o.from ? "any" : o.outside === "slow" ? "slow" : "only", options: [["any", "Copy at any hour"], ["only", "Copy only between two times"], ["slow", "Full speed between two times, slower for the rest of the day"]] },
+    { k: "from", label: "From", type: "time", value: o.from || "01:00", show: (v) => v.hours !== "any", hint: "For when the internet is used the least." },
+    { k: "until", label: "Until", type: "time", value: o.until || "06:00", show: (v) => v.hours !== "any" },
+    { k: "nh", note: h("p.hint", null, "If a NAS switches off at night, choose a time a few minutes before that. The copy stops by itself then, keeps what it has sent, and goes on the next time. A copy that you start yourself runs at once."), show: (v) => v.hours === "only" },
+    { k: "slow_mbit", label: "Speed for the rest of the day", unit: "Mbit/s", type: "number", min: 1, value: o.slow_mbit || 50, show: (v) => v.hours === "slow" },
+    { k: "more", label: "Change the speed limit, or how long backups are kept there", type: "check", value: !!(o.mbit || o.keep_days || o.keep_deleted_days) && !!o.kind },
+    ...(way.id === "here" || way.id === "there" ? [{ k: "port", label: "UDP port", type: "number", min: 1024, max: 65535, value: was.port || 51820, show: more, hint: "Change it only if this one is taken." }] : []),
+    { k: "mbit", label: "Highest speed", unit: "Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going." },
     { k: "check_days", label: "Compare the whole copy every", unit: "days", type: "number", min: 0, max: 365, value: o.check_days ?? 30, show: more, hint: "Reads every file on both sides and replaces what is damaged. 0 means only when you ask." },
     { k: "g2", group: "How long backups are kept there", show: more },
     { k: "keep_by", label: "Keep backups on the other NAS", type: "select", options: [["general", `As the general default says: ${plural(aim.remote_days, "day")}`], ["own", "For its own number of days"]], value: o.keep_days || o.keep_deleted_days ? "own" : "general", show: more, hint: "The general default is on the RPO and RTO page." },
     { k: "keep_days", label: "Keep backups there for", unit: "days", type: "number", min: 1, max: 3650, value: o.keep || aim.remote_days, show: (v) => v.more && v.keep_by === "own", hint: "Whatever is still kept here stays there too. What you delete here stays there for at least a week, or for this many days if that is less." }],
   submit: (v) => {
     if (v.vms !== "all" && !v.vm_keys.length) throw new Error("Choose at least one VM");
+    if (v.hours !== "any" && (!v.from || !v.until || v.from === v.until)) throw new Error("Choose two different times, from and until");
     if (v.when === "daily" && !v.days.length) throw new Error("Choose at least one day");
-    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from: v.only ? v.from : "", until: v.only ? v.until : "", mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
+    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from: v.hours === "any" ? "" : v.from, until: v.hours === "any" ? "" : v.until, outside: v.hours === "slow" ? "slow" : "wait", slow_mbit: v.slow_mbit || 50, mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
     if (net) Object.assign(body, { side: way.id, host: v.host || "", port: v.port || 51820, path: v.path, tail_key: v.tail_key || "" });
     if (way.id === "ssh") Object.assign(body, { host: v.host, port: v.port, user: v.user, path: v.path, host_key: v.host_key });
     if (way.id === "folder") body.path = v.path;
     if (way.id === "share" && v.site != null) body.site = v.site;
     if (way.id === "share") body.share = { kind: v.s_kind, host: v.s_host, share: smb(v) ? v.s_smb : v.s_nfs, folder: v.s_folder, user: smb(v) ? v.s_user : "", password: smb(v) ? v.s_pw : "" };
-    return api("PUT", `/api/repos/${r.id}/offsite`, body);
+    return api("PUT", farUrl(r), body);
   } });
   if (!x) return;
+  if (x.n) r = { ...r, offsite: { ...r.offsite, n: x.n } };
   go("repos");
   if (x.setup) linkSetup(r, x.setup); else toast(x.waiting ? x.message : "Offsite copy saved");
 }
 const LINK = { waiting: ["warn", "Waiting for the other NAS"], contact: ["warn", "The other NAS made contact. Trying its folder"], ready: ["good", "Connected"], lost: ["bad", "No contact with the other NAS"], broken: ["bad", "The link does not work"] };
 const linkMark = (l) => h("p", null, mark(...LINK[l.state]), l.why && h("span.quiet", null, ` ${l.why}`));
 async function offsiteText(r, fresh = false) {
-  const x = await ask({ title: fresh ? "Make new keys?" : "Show the text for the other NAS", intro: fresh ? "The old text stops working at once. Copies go on when you have pasted the new one." : "It holds keys, so this server asks who you are.", label: fresh ? "Make new keys" : "Show it", danger: fresh, proof: true, submit: (v) => post(`/api/repos/${r.id}/offsite/setup${fresh ? "?fresh=true" : ""}`, v) });
+  const x = await ask({ title: fresh ? "Make new keys?" : "Show the text for the other NAS", intro: fresh ? "The old text stops working at once. Copies go on when you have pasted the new one." : "It holds keys, so this server asks who you are.", label: fresh ? "Make new keys" : "Show it", danger: fresh, proof: true, submit: (v) => post(farUrl(r, "/setup") + (fresh ? "&fresh=true" : ""), v) });
   if (x?.setup) linkSetup(r, x.setup);
 }
 // The one thing to do on the other side, with a live answer to "does it work?".
 async function linkSetup(r, setup) {
-  const o = await get(`/api/repos/${r.id}/offsite`), c = command(setup.text), live = h("div", { role: "status" }), nas = h("div"), docker = h("div"), kind = h("div.row", { role: "group", "aria-label": "Kind of NAS" });
+  const o = await get(farUrl(r)), c = command(setup.text), live = h("div", { role: "status" }), nas = h("div"), docker = h("div"), kind = h("div.row", { role: "group", "aria-label": "Kind of NAS" });
   c.el.classList.add("long");
   const place = { here: "the router at this place", there: "the router at the other place" }[o.side], since = Date.now();
   const pick = (truenas) => { nas.hidden = !truenas; docker.hidden = truenas; [...kind.children].forEach((b, i) => b.setAttribute("aria-pressed", String((i === 0) === truenas))); };
@@ -1221,7 +1247,7 @@ async function linkSetup(r, setup) {
   const hint = () => o.side === "here" ? `Nothing has reached this server on UDP port ${o.port} yet. Check the port rule on the router here, that ${o.host} is this place's address, and the app's log on the other NAS.` : o.side === "there" ? `${o.host} does not answer on UDP port ${o.port} yet. Check the port rule on the other router, and that the app runs there.` : "The other NAS has not joined yet. Look in the log of its tailscale container. The auth key must be a reusable one.";
   const look = async () => {
     if (!d.open) return;
-    const s = await get(`/api/repos/${r.id}/offsite`).catch(() => null), l = s?.link;
+    const s = await get(farUrl(r)).catch(() => null), l = s?.link;
     if (l) live.replaceChildren(linkMark(l), ...(l.state === "ready" ? [h("p", null, s.last && !s.last.ended ? "The first copy has started. You can close this and follow it under Activity." : "Everything works. You can close this."), l.expires && expiry(l)].filter(Boolean) : l.state === "waiting" && Date.now() - since > 90e3 ? [h("p.quiet", null, hint())] : [h("p.quiet", null, "This page notices it by itself. You can also close it and come back later.")]));
     if (l?.state !== "ready") setTimeout(look, 4000); else go("repos");
   };
@@ -1230,10 +1256,10 @@ async function linkSetup(r, setup) {
 const expiry = (l) => h("p.warn", null, `Tailscale signs a machine out on ${new Date(`${l.expires}T12:00`).toLocaleDateString()}. In its Machines page, choose Disable key expiry for this server and for the other NAS.`);
 async function bringBack(r) {
   toast("Looking at the other NAS...");
-  const pts = await get(`/api/repos/${r.id}/offsite/points`);
+  const pts = await get(farUrl(r, "/points"));
   if (!pts.length) return show("Nothing to bring back", h("p", null, "Every backup on the other NAS is here as well."));
   const x = await ask({ title: "Bring backups back", label: "Bring them back", intro: `${plural(pts.length, "backup")} ${pts.length === 1 ? "is" : "are"} only on the other NAS any more. Only the data that is missing here gets fetched. They then stay here until you let them expire.`, fields: [{ k: "points", label: "Backups", type: "many", value: [], options: pts.map((p) => [p, `${p.vm_name}, ${when(p.created)}`]) }],
-    submit: (v) => { if (!v.points.length) throw new Error("Choose at least one backup"); return post(`/api/repos/${r.id}/offsite/bring`, { points: v.points.map((p) => ({ vm_key: p.vm_key, point: p.point })) }); } });
+    submit: (v) => { if (!v.points.length) throw new Error("Choose at least one backup"); return post(farUrl(r, "/bring"), { points: v.points.map((p) => ({ vm_key: p.vm_key, point: p.point })) }); } });
   if (x) watchRun(x.run);
 }
 

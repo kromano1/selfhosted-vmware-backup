@@ -255,7 +255,7 @@ def self_check(engine) -> list[dict]:
     jobs = [json.loads(j["spec"]) for j in db.q("SELECT spec FROM jobs WHERE enabled=1")]
     rule("Backups are immutable for at least 7 days", jobs and all(int(j.get("immutable_days", 0)) >= 7 for j in jobs),
          "Set an immutability period on each job, and take storage snapshots of the repository share.", "jobs")  # fmt: skip
-    off = any((db.setting(f"offsite:{r['id']}") or {}).get("enabled") for r in db.q("SELECT id FROM repos"))
+    off = any((db.setting(r["k"]) or {}).get("enabled") for r in db.q("SELECT k FROM settings WHERE k LIKE 'offsite:%'"))
     rule("A second copy exists elsewhere", off or (jobs and all(j.get("copy_repo") for j in jobs)),
          "Turn on the offsite NAS copy for each repository.", "repos")  # fmt: skip
     rule("Restores have been tested in the last 90 days",

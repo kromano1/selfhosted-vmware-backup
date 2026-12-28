@@ -74,7 +74,7 @@ Do not open SSH to the internet for this. The links above are safer and need les
 
 ## See what is where
 
-The copy has a card of its own under **Repositories**. It says from where to where it copies, what, when, how much room there is, and what is there now. While it runs, **Show progress** names the backups on their way. **Browse the copy** lists every VM and backup on the other NAS, and whether it is here as well.
+Each copy has a card of its own under **Repositories**. A repository can have several: choose **Add repository**, then **Keep a copy on it**. It says from where to where it copies, what, when, how much room there is, and what is there now. While it runs, **Show progress** names the backups on their way. **Browse the copy** lists every VM and backup on the other NAS, and whether it is here as well.
 
 ## On a share
 
@@ -89,7 +89,26 @@ Choose the NAS and the share, and this server connects it, the same way as for a
 - Refuses to run if a share is not connected, instead of filling this server's disk.
 - Needs no passphrase on the far side. Everything is already encrypted, if the repository has a passphrase and does not leave compression to the NAS.
 
+### Is it private on the way?
+
+| Way | On the way |
+|---|---|
+| Private link, with an open port or Tailscale | Encrypted by WireGuard |
+| SSH | Encrypted by SSH |
+| NFS or SMB share | The connection is not encrypted, but the files are, before they leave this server |
+
+Two settings take that last protection away. **Without a passphrase**, the key goes along with the files. **If the NAS compresses**, the data is sent as it is. Use a VPN, a private link or SSH then.
+
 ### How fast it is
+
+**Test the speed** on the card of a copy reads and sends about 800 MB for a trial. It says how fast this server reads the backups, and how fast it sends them over one connection and over four, and so which part is the slow one.
+
+- **Reading is slow:** look at this server's connection to its own NAS, and at that NAS's disks.
+- **One connection is much slower than four:** packets get lost on the line, or are too large for the VPN. With IPsec on pfSense, turn on **MSS clamping on VPN traffic** under **System > Advanced > Firewall & NAT** at both places, with 1360 or a little less.
+- **All are slow:** measure the VPN without this server, with `iperf3` between the two places. If that is slow too, look at the encryption: AES-GCM with AES-NI turned on is the fastest on most firewalls.
+
+A share over NFS uses four connections. At 1 Gbit/s, with a round trip of 20 milliseconds and 2 in 10,000 packets lost, that is 99 MB per second. With one connection it was 21.
+
 
 Measured on a simulated line of 200 Mbit/s with a round trip of 80 milliseconds, where 1 in 5000 packets got lost: 21 MB per second, which is nearly all of the line. A plain rsync over one connection managed 2 MB per second there. On a clean line with the same delay, SSH went from 23 to 72 MB per second.
 
@@ -106,9 +125,15 @@ Every backup that is copied is complete on the other side and can be restored by
 
 **When:** as soon as each backup job finishes, at a set time on the days you choose, or only when you start it. With the last, nothing warns you that the copy is old.
 
-Tick **Change the hours, the speed, or how long backups are kept there** for these:
+**Hours:**
 
-- **Copy only between certain hours.** What is not finished goes on the next night. A copy that you start yourself runs at once.
+- **Copy only between two times**, for when the internet is used the least. If a NAS switches off at night, let the hours end a few minutes before that. The copy then stops within seconds, keeps what it has sent, and goes on the next time. The card says how much did not make it.
+- **Full speed between two times, slower for the rest of the day.** The copy goes on all day without getting in the way.
+
+A copy that you start yourself runs at once and at full speed.
+
+Tick **Change the speed limit, or how long backups are kept there** for these:
+
 - **Speed limit.** A little under your upload speed keeps other traffic going.
 - **Compare the whole copy** every 30 days. This reads every file on both sides, sends only checksums over the line, and replaces what is damaged.
 - **How long backups are kept there.** The general default is on the **RPO and RTO** page.
