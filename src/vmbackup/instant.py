@@ -192,7 +192,8 @@ def move(engine, name: str, datastore: str, user: str) -> int:
             raise InstantError("That VM is already being moved")
         s.update(state="moving", move_to=datastore)
     try:
-        s["run"] = engine.start("move", f"Move {s['vm_name']} to permanent storage", user, lambda r: finalize(engine, r, name, datastore))
+        s["run"] = engine.start("move", f"Move {s['vm_name']} to permanent storage", user, lambda r: finalize(engine, r, name, datastore),
+                                stop="cancel")  # vCenter copies the disks, and it cannot wait halfway
     except BaseException:
         s["state"] = "running"
         raise

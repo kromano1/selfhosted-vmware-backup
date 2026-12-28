@@ -47,6 +47,7 @@ ZERO = bytes(BLOCK_SIZE)
 INCOMPLETE = " (incomplete restore)"
 LOOK, AGAIN = 5, 15  # seconds to wait for a storage that does not answer, and until a job looks for it again
 HOLD = 4 * 3600  # A paused backup goes on by itself after this: the snapshot of the VM it was reading grows all the while.
+HOLDS = {"maintenance": 1800, "offsite": 12 * 3600}  # Backups wait for a clean-up, and nothing waits for a copy.
 
 
 class EngineError(Exception):
@@ -75,6 +76,7 @@ class Run:
         self.rate: float | None = None
         self.pending: dict[str, int] = {}  # per VM, the disks still to come, whose size is not in the total yet
         self._marks: deque[tuple[float, int]] = deque([(time.monotonic(), 0)])  # how far the work was, over the last minute
+        self.longest = HOLD
         self.until = 0.0  # when a paused run goes on by itself, or 0 while it is not paused
         self._since = self._idle = 0.0
         self._go = threading.Event()
@@ -170,10 +172,10 @@ class Run:
                 raise EngineError("This run is being cancelled")
             if not self.until:
                 self._since = time.monotonic()
-            self.until = time.time() + HOLD
+            self.until = time.time() + self.longest
             self._go.clear()
             self.stats["paused"] = {"by": by, "until": self.until}
-        self.log(f"Paused by {by}. It continues by itself after {HOLD // 3600} hours")
+        self.log(f"Paused by {by}. It continues by itself after {report.span(self.longest)}")
         self.save()
 
     def resume(self, why: str) -> None:
@@ -572,7 +574,9 @@ class Engine:
 
     # ------------------------------------------------------------------ runs
 
-    def start(self, kind: str, title: str, user: str, fn: Callable[[Run], None], job: int | None = None) -> int:
+    def start(self, kind: str, title: str, user: str, fn: Callable[[Run], None], job: int | None = None,
+              stop: str = "pause") -> int:  # fmt: skip
+        """Do some work in the background. "stop" says what a person can do to it: pause and cancel it, only cancel it, or neither."""
         with self._m:
             if update.running():
                 raise EngineError("The server is being updated. Try again in a few minutes.")
@@ -585,6 +589,8 @@ class Engine:
                 job, kind, title, "queued", time.time(), user,
             )  # fmt: skip
             run = self.active[rid] = Run(self.db, rid)
+            run.longest = HOLDS.get(kind, HOLD)
+            run.stats.update(can_pause=stop == "pause", no_cancel=stop == "no")
 
         def body() -> None:
             status, error = "success", ""
@@ -602,7 +608,7 @@ class Engine:
                 status, error = "failed", msg(e)
                 run.log(error, "error")
                 traceback.print_exc()
-            for k in ("paused", "stopping"):
+            for k in ("paused", "stopping", "can_pause", "no_cancel", "risky"):
                 run.stats.pop(k, None)
             run.save()
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
@@ -737,7 +743,7 @@ class Engine:
             if not vm:
                 raise EngineError(f"{j['name']} does not back up this VM")
             title = f"{vm.name} ({j['name']})"
-        return self.start("backup", title, user, lambda run: self._job(run, jid, j["name"], spec, only), jid)
+        return self.start("backup", title, user, lambda run: self._job(run, jid, j["name"], spec, only), jid, "cancel")
 
     def select_vms(self, spec: dict) -> list:
         vms = self.vcenter(spec["vcenter"]).list_vms()
@@ -1415,6 +1421,7 @@ class Engine:
                     raise EngineError(f"This restore point is damaged, so nothing was changed: {bad[0]}")
                 run.log("Shutting the VM down")
                 run.phase("Shutting the VM down", sum(s["capacity"] for s, _ in pairs), 2, 2)
+                run.stats["risky"] = True  # stopping from here on leaves the VM half overwritten
                 vc.power_off(vm)
                 # Writes from here bypass the VM's own tracking, so its next backup must read everything.
                 self.db.x("INSERT OR REPLACE INTO force_full VALUES(?)", vm_key)
@@ -1560,6 +1567,8 @@ class Engine:
 
     def _reap_browsers(self) -> None:
         for sid, b in list(self.browsers.items()):
+            if b.get("run") in self.active:
+                continue  # its files are being restored, or that is paused
             last = b["fs"].used if b["fs"] else b["at"]
             if b["state"] != "opening" and time.monotonic() - last > self.BROWSE_IDLE or b["left"] and time.monotonic() - b["left"] > 600:
                 self.close_browser(sid)
@@ -1570,6 +1579,7 @@ class Engine:
         fs = b["fs"]
 
         def work(run: Run) -> None:
+            b["run"] = run.id
             tmp = self.spool / f"part-{run.id}"
             out = self.spool / f"{run.id}.zip"
             n = 0
@@ -1613,6 +1623,7 @@ class Engine:
             raise EngineError("Choose a destination folder")
 
         def work(run: Run) -> None:
+            b["run"] = run.id
             vc = self.vcenter(t["vcenter"])
             vm = vc.vm(t["vm"])
             sep = "\\" if (vm.config.guestId or "").lower().startswith("win") else "/"
@@ -1647,6 +1658,7 @@ class Engine:
         repo = self.repo(rid)
 
         def work(run: Run) -> None:
+            run.stats["on"] = rid
             pts = [repo.load_point(vm_key, pid)] if vm_key and pid else []
             if not pts:
                 newest: dict[str, dict] = {}
@@ -1674,11 +1686,13 @@ class Engine:
         nm = self.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
 
         def work(run: Run) -> None:
+            run.stats["on"] = rid
             for sid, b in list(self.browsers.items()):
-                if b["repo"] == rid and b["left"]:  # nobody is looking at these, and cleaning up needs them closed
+                if b["repo"] == rid and b["left"] and b.get("run") not in self.active:
+                    # nobody is looking at these, and cleaning up needs them closed
                     self.close_browser(sid)
             try:
-                r = repo.collect_garbage(progress=run.phase, tick=lambda n: run.bump(done=n))
+                r = repo.collect_garbage(progress=run.phase, tick=lambda n: run.bump(done=n), check=run.check)
             except RepositoryBusy as e:
                 run.log(str(e), "warning")
                 r = {"freed": 0, "packs_removed": 0, "packs_rewritten": 0}

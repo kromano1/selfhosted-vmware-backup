@@ -2,6 +2,16 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.12.0
+
+- Pause and Cancel are there for every kind of work, not only for backups: offsite copies, checks, clean-ups and restores. Moving a VM to storage and the speed test can be cancelled.
+- The buttons are always in sight at the bottom of the progress window, and also beside everything that is running: on the Virtual machines, Jobs, Activity, Recovery and Repositories pages.
+- A paused offsite copy sends nothing, and then goes on where it was. It continues by itself after 12 hours, a clean-up after 30 minutes because backups wait for it, and everything else after 4 hours.
+- Cancelling an offsite copy, a comparison or a clean-up works within seconds, also in the middle of a large file.
+- Before you cancel, the console says what becomes of the work.
+- Compare both sides shows how far it is.
+- Test the speed says whether the line or the other NAS is the slow part. It also tries eight files at a time, and copies use that from then on if it is faster.
+
 ## 1.11.0
 
 - Add repository offers every way to reach a NAS: straight over NFS or SMB, or as a copy at another place through an open port, Tailscale, SSH or a share.

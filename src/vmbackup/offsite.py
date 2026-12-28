@@ -19,7 +19,9 @@ import contextlib
 import hashlib
 import os
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,6 +59,7 @@ class Paused(Exception):
 
 
 STREAMS = 4
+MOST = 8  # files at a time, where a trial showed that it is faster
 PACE = 60  # seconds of work in one batch, so that a pause or a new speed limit need not wait long
 # Minutes to wait before each new try. It starts over whenever some data got through.
 WAITS = (1, 2, 5, 10, 15, 30)
@@ -111,6 +114,20 @@ def check_config(cfg: dict) -> None:
             raise OffsiteError("Read and confirm the NAS's SSH key first")
 
 
+def _end(p: subprocess.Popen) -> None:
+    """Stop rsync with all its helpers. What is half sent is kept there, and only one of them may write to it at a time."""
+    for sig, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            p.poll()
+            try:
+                os.killpg(p.pid, sig if until - time.monotonic() > seconds - 0.05 else 0)
+            except (ProcessLookupError, PermissionError):
+                p.wait()
+                return
+            time.sleep(0.1)
+
+
 class Target:
     """Runs rsync against one destination, with a fixed argument list and never a shell."""
 
@@ -149,6 +166,7 @@ class Target:
             root = f"{cfg['user']}@{cfg['host']}:{root}"
         if cfg["kind"] in ("link", "ssh") and any(r.id == repo_id and r.plain for r in list(engine._repos.values())):
             self.base.append("--compress")  # the files are stored as they are, and the line is the slow part
+        self.hold = None  # the run, if somebody can pause it
         self.root = root
         self.dest = f"{root}/{repo_id}"
 
@@ -157,28 +175,52 @@ class Target:
         with tempfile.TemporaryFile("w+") as err, tempfile.TemporaryFile("w+") as names:
             names.write(given)
             names.seek(0)
-            p = subprocess.Popen(cmd, stdin=names, stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1, env=self.env)
-            out: list[str] = []
-            try:
-                for ln in p.stdout:
-                    m = PROGRESS.match(ln) if tick else None
-                    if m:
-                        tick(int(m[1].replace(",", "")))
-                    elif len(out) < 2_000_000:
-                        out.append(ln)
-                    if check:
-                        check()
-                p.wait()
-            except BaseException:
-                p.terminate()
-                p.wait()
-                raise
+            while True:
+                p = subprocess.Popen(cmd, stdin=names, stdout=subprocess.PIPE, stderr=err, env=self.env, start_new_session=True)
+                try:
+                    out = self._follow(p, tick, check)
+                except BaseException:
+                    _end(p)
+                    raise
+                if out is not None:
+                    break
+                # Paused. A connection that is only held would be dropped, so it starts anew and goes on from what is there.
+                _end(p)
+                check()  # comes back when the pause is over
+                for f in (names, err):
+                    f.seek(0)
+                err.truncate()
             err.seek(0)
             text = err.read().strip()
         if p.returncode not in (0, 24):  # 24: a file vanished while copying, which clean-up can cause
             dropped = p.returncode in (10, 12, 30, 35, 255) and "Permission denied (" not in text and "key verification failed" not in text
             raise (LinkDown if dropped else OffsiteError)(self.explain(p.returncode, text))
-        return "".join(out)
+        return "\n".join(out)
+
+    def _follow(self, p, tick, check) -> list[str] | None:
+        """Read what rsync says until it ends. It can be silent for hours, so look every second if it has to stop. None: paused."""
+        out: list[str] = []
+        rest, fd, ear = b"", p.stdout.fileno(), select.poll()
+        ear.register(fd, select.POLLIN)
+        with p.stdout:
+            while True:
+                if check and self.hold and self.hold.until:
+                    return None
+                if check:
+                    check()
+                if not ear.poll(1000):
+                    continue
+                data = os.read(fd, 1 << 16)
+                *lines, rest = re.split(rb"[\r\n]", rest + data)
+                for ln in (x.decode(errors="replace") for x in ([*lines, rest] if not data else lines) if x):
+                    m = PROGRESS.match(ln) if tick else None
+                    if m:
+                        tick(int(m[1].replace(",", "")))
+                    elif len(out) < 2_000_000:
+                        out.append(ln)
+                if not data:
+                    p.wait()
+                    return out
 
     def explain(self, code: int, text: str) -> str:
         lines = text.splitlines()
@@ -316,11 +358,14 @@ class Count:
         seen = [0]
 
         def tick(n: int) -> None:
+            if n < seen[0]:
+                seen[0] = 0  # started anew after a pause, with what is left
             new = max(0, n - seen[0])
-            seen[0] += new
+            seen[0] = n
             with self.lock:
                 self.total += new
-            self.run.bump(done=new)
+            left = self.run.stats["total"] - self.run.stats["done"]
+            self.run.bump(done=min(new, max(0, left)))  # part of a file can be counted twice after a pause
 
         return tick
 
@@ -330,7 +375,7 @@ def _here(folder: Path) -> dict[str, os.stat_result]:
             if f.is_file() and not (f.name[0] == "." and f.name.endswith(".tmp"))}  # fmt: skip
 
 
-def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None) -> None:
+def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None, at_once: int = STREAMS) -> None:
     """Send files over several connections at once, in batches that take about a minute."""
     left, lock, stop = deque(sizes.items()), threading.Lock(), threading.Event()
 
@@ -363,8 +408,8 @@ def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None) -> None:
             stop.set()  # the others stop as well, and what failed first is what gets reported
             raise
 
-    with ThreadPoolExecutor(STREAMS, thread_name_prefix="stream") as pool:
-        jobs = [pool.submit(work) for _ in range(min(STREAMS, len(sizes)))]
+    with ThreadPoolExecutor(at_once, thread_name_prefix="stream") as pool:
+        jobs = [pool.submit(work) for _ in range(min(at_once, len(sizes)))]
     failed = [e for j in jobs if (e := j.exception())]
     if failed:
         raise next((e for e in failed if str(e) != "Another connection failed"), failed[0])
@@ -389,6 +434,7 @@ def _space(t: Target, cfg: dict) -> list[int] | None:
 def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
     """Bring the other side up to date. Returns the free and total space there, if it is known, and what it then holds."""
     t = Target(engine, repo.id, cfg)
+    t.hold = run
     # A missing marker means the share is not mounted. Copying anyway would fill the local disk.
     try:
         t.run(["--list-only"], f"{t.dest}/{MARKER}", None, check=run.check)
@@ -399,10 +445,12 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
     if not (repo.path / "vmbackup-repo.json").exists():
         raise OffsiteError("The repository itself is not available")
 
+    at_once = cfg.get("at_once", STREAMS)
+
     def speed() -> list[str]:
         """Asked for each batch anew, because it can differ by the time of day."""
         n = limit(cfg, time.time())
-        return [f"--bwlimit={max(1, n * 1000 // 8 // STREAMS)}K"] if n else []
+        return [f"--bwlimit={max(1, n * 1000 // 8 // at_once)}K"] if n else []
 
     copy = ["-t", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--chmod=D700,F600"]
     deep = f"offsite_repair:{_mark(repo.id, cfg)}"
@@ -453,7 +501,8 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
             run.now(f"Copying the data of {_many(len(fresh), 'new backup')} to {machine(cfg)}" if fresh else "Copying backup data")
             sizes = {n: packs[n].st_size for n in sorted(new, key=lambda n: packs[n].st_mtime)}
             _streams(run, sizes, sent, lambda names, tick, check: t.run(
-                [*copy, *speed(), "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names), hours)  # fmt: skip
+                [*copy, *speed(), "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names),
+                hours, at_once)  # fmt: skip
         for part, words in (("settings", "the server's settings"), ("points", "the list of restore points")):
             if lists[part]:
                 run.now(f"Copying {words}")
@@ -568,58 +617,77 @@ def _purge(t: Target, days: int, run) -> int:
 
 
 def try_speed(run, repo, cfg: dict, engine) -> dict:
-    """Send a few data files for a trial, and say which part is the slow one: reading here, one connection, or all of them."""
+    """Send a few data files for a trial, and say which part is the slow one: this side, the line, or the other NAS."""
     t = Target(engine, repo.id, cfg)
     t.run(["--list-only"], f"{t.dest}/{MARKER}", None, check=run.check)
     copy = ["--ignore-times", "--whole-file", "--info=progress2,name0", "--files-from=-"]  # nothing is held back by a speed limit
     with repo.lock.shared():
         packs = sorted(((f.stat().st_size, n) for n, f in ((str(p.relative_to(repo.path / "packs")), p)
                         for p in (repo.path / "packs").rglob("*") if p.is_file() and p.name[0] != ".")), reverse=True)  # fmt: skip
-        some = [n for _, n in packs[: 3 * STREAMS]]
+        some = [n for _, n in packs[: 2 * MOST]]
         if len(some) < 2 * STREAMS or packs[len(some) - 1][0] < 16e6:
             raise OffsiteError("There is too little backup data for a trial yet. Try it after a backup of about a gigabyte.")
-        sizes, first = {n: size for size, n in packs[: len(some)]}, some[:2]
+        sizes = {n: size for size, n in packs[: len(some)]}
 
-        def read(n: str) -> None:
+        def read(f: Path) -> None:
             run.check()
-            with open(repo.path / "packs" / n, "rb") as f:
-                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # from the disk or the NAS, not from memory
-                while b := f.read(1 << 22):
+            with open(f, "rb") as g:
+                os.posix_fadvise(g.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # from the disk or the NAS, not from memory
+                while b := g.read(1 << 22):
                     run.bump(done=len(b))
+
+        def read_all(folder: Path) -> None:
+            with ThreadPoolExecutor(STREAMS) as pool:
+                list(pool.map(read, [folder / n for n in some]))
 
         def timed(what: str, names: list[str], work) -> float:
             total = sum(sizes[n] for n in names)
             run.phase(what, total)
             t0 = time.monotonic()
-            work(names)
-            return total / max(0.05, time.monotonic() - t0)
+            work()
+            rate = total / max(0.05, time.monotonic() - t0)
+            run.log(f"{what}: {_pace(rate)}")
+            return rate
 
-        def send(names: list[str]) -> None:
+        def send(names: list[str], at_once: int) -> None:
             _streams(run, {n: sizes[n] for n in names}, Count(run), lambda given, tick, check: t.run(
-                copy, f"{repo.path}/packs/", f"{t.dest}/{TRIAL}/", tick, check, given))  # fmt: skip
+                copy, f"{repo.path}/packs/", f"{t.dest}/{TRIAL}/", tick, check, given), None, at_once)  # fmt: skip
 
         try:
-            with ThreadPoolExecutor(STREAMS) as pool:
-                reads = timed("Reading backups here", some, lambda names: list(pool.map(read, names)))
-            alone = timed("Sending over one connection", first, lambda names: t.run(
-                copy, f"{repo.path}/packs/", f"{t.dest}/{TRIAL}/", Count(run).stream(), run.check, "\n".join(names)))  # fmt: skip
-            sends = timed(f"Sending over {STREAMS} connections", some, send)
+            reads = timed("Reading backups here", some, lambda: read_all(repo.path / "packs"))
+            alone = timed("Sending one file at a time", some[:2], lambda: send(some[:2], 1))
+            tried = {n: timed(f"Sending {n} files at a time", some, lambda n=n: send(some, n))
+                     for n in (STREAMS, MOST) if len(some) >= 2 * n}  # fmt: skip
+            back = None
+            if cfg["kind"] == "share":
+                # The other NAS still has these in memory, so its disks play no part in this. What is left is the line.
+                back = timed("Reading them back from the other NAS's memory", some, lambda: read_all(Path(t.dest) / TRIAL))
         finally:
             with contextlib.suppress(OffsiteError), tempfile.TemporaryDirectory() as empty:
                 t.run(["-r", "--delete", f"--include=/{TRIAL}/***", "--exclude=*"], f"{empty}/", f"{t.dest}/")
-    out = {"reads": reads, "alone": alone, "sends": sends, "at": time.time()}
-    run.log(f"Reading here: {_pace(reads)}")
-    run.log(f"Sending over one connection: {_pace(alone)}")
-    run.log(f"Sending over {STREAMS} connections, as a copy does: {_pace(sends)}")
-    if reads < 1.3 * sends:
-        why = "Reading the backups here is the slow part, so look at this server's connection to its NAS and at that NAS's disks."
-    elif sends > 2 * alone:
-        why = ("Each connection by itself is slow, which points to the line between the places: packets that get lost, or are too large "
-               "for a VPN. A copy makes up for some of that with several connections.")  # fmt: skip
-    else:
-        why = "The line, a VPN's encryption, or the disks of the other NAS set this speed."
+    best = MOST if tried.get(MOST, 0) > 1.15 * tried[STREAMS] else STREAMS
+    sends = tried[best]
+    if best != STREAMS:
+        run.log(f"From now on, {best} files are copied at a time, because that is faster here")
+    why = _why(reads, alone, sends, back)
     run.log(why)
-    return out | {"why": why}
+    return {"reads": reads, "alone": alone, "sends": sends, "back": back, "at_once": best, "at": time.time(), "why": why}
+
+
+def _why(reads: float, alone: float, sends: float, back: float | None) -> str:
+    """Which part sets the speed, and what helps."""
+    if reads < 1.3 * sends:
+        return "Reading the backups here is the slow part, so look at this server's connection to its NAS and at that NAS's disks."
+    if back and back > 1.4 * sends:
+        return (f"The other NAS is the slow part: the line carried {_pace(back)}, when its disks were not needed. It confirms each file "
+                "only when that is safe on its disks. On TrueNAS, a fast SSD as a log device for that pool helps.")  # fmt: skip
+    if back:
+        return ("The line between the places is the slow part, or the VPN on it: reading from the other NAS's memory is no faster. "
+                "Look at the processors of both firewalls while a copy runs.")  # fmt: skip
+    if sends > 2 * alone:
+        return ("Each connection by itself is slow, which points to the line between the places: packets that get lost, or are too large "
+                "for a VPN. A copy makes up for some of that by sending several files at a time.")  # fmt: skip
+    return "The line, a VPN's encryption, or the disks of the other NAS set this speed."
 
 
 def _pace(rate: float) -> str:
@@ -629,6 +697,7 @@ def _pace(rate: float) -> str:
 def compare(engine, run, repo, cfg: dict, hours=None) -> None:
     """Read every file on both sides and report any difference. Slow on purpose."""
     t = Target(engine, repo.id, cfg)
+    t.hold = run
     run.now("Reading every file on both sides. This takes as long as a full copy.")
 
     def check() -> None:
@@ -644,8 +713,17 @@ def compare(engine, run, repo, cfg: dict, hours=None) -> None:
         # What was made since the last copy is not missing there: it has not been sent yet.
         gone = [] if narrowed(cfg) else [f"{part}/{n}" for part in there for n, f in here[part].items()
                                          if n not in there[part] and f.st_mtime < (sent.get("asof") or 0)]  # fmt: skip
-        out = t.run(["--files-from=-", "--checksum", "--dry-run", "--itemize-changes"], f"{repo.path}/", f"{t.dest}/", check=check,
-                    given="\n".join(both))  # fmt: skip
+        # A few gigabytes at a time, which shows how far it is, and a pause loses no more than that.
+        size = {name: here[name.split("/", 1)[0]][name.split("/", 1)[1]].st_size for name in both}
+        run.bump(total=sum(size.values()))
+        out = ""
+        while both:
+            some = [both.pop()]
+            while both and len(some) < 512 and sum(size[n] for n in some) < 4e9:
+                some.append(both.pop())
+            out += t.run(["--files-from=-", "--checksum", "--dry-run", "--itemize-changes"], f"{repo.path}/", f"{t.dest}/",
+                         check=check, given="\n".join(some)) + "\n"  # fmt: skip
+            run.bump(done=sum(size[n] for n in some))
     bad = [ln.split(None, 1)[1] for ln in out.splitlines() if ln.startswith("<f") or ln.startswith(">f")] + gone
     if bad:
         engine.db.set_setting(f"offsite_repair:{_mark(repo.id, cfg)}", True)
@@ -670,6 +748,7 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     repo = engine.repo(rid)
     name = engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
     # Somebody who starts it by hand wants it now, whatever the hours are.
+    cfg["at_once"] = ((engine.db.setting(key) or {}).get("speed") or {}).get("at_once", STREAMS)
     cfg["by_hand"] = user != "scheduler"
     hours = (lambda: allowed(cfg, time.time())) if user == "scheduler" and cfg.get("from") else None
 
@@ -680,6 +759,9 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
         if what == "bring":
             _persist(run, lambda: bring(engine, run, rid, repo, cfg, points or []))
             return
+        if cfg["kind"] == "share":
+            with contextlib.suppress(storage.StorageError):  # connected by an older version, it may still be a slow connection
+                storage.ask("again", name=cfg["mount"], fast=True)
         if what == "speed":
             note(speed=try_speed(run, repo, cfg, engine))
             return
@@ -687,9 +769,6 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
             note(checked=time.time())
             _persist(run, lambda: compare(engine, run, repo, cfg, hours))
             return
-        if cfg["kind"] == "share":
-            with contextlib.suppress(storage.StorageError):  # connected by an older version, it may still be a slow connection
-                storage.ask("again", name=cfg["mount"], fast=True)
         asof = time.time()  # what is backed up from now on waits for the next copy
         try:
             result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours))
@@ -706,7 +785,7 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     far = machine(cfg)
     title = {"copy": f"Copy {name} to {far}", "check": f"Check the copy of {name} on {far}",
              "speed": f"Speed from {name} to {far}", "bring": f"Bring back backups to {name}"}[what]  # fmt: skip
-    r = engine.start("offsite", title, user, work)
+    r = engine.start("offsite", title, user, work, stop="cancel" if what == "speed" else "pause")
     note(run=r)
     return r
 
@@ -775,6 +854,7 @@ def bring(engine, run, rid: int, repo, cfg: dict, points: list[dict]) -> None:
     ones made just before the restore point, until nothing it needs is missing.
     """
     t = Target(engine, repo.id, cfg)
+    t.hold = run
     got = Count(run)
     fetch = ["-t", "--partial-dir=.partial", "--info=progress2,name0", "--files-from=-"]
     with repo.lock.shared():

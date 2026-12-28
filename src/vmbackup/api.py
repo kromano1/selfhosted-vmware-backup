@@ -1384,6 +1384,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.post("/api/runs/{rid}/cancel")
     def cancel(rid: int, req: Request, u=Run):
         if run := engine.active.get(rid):
+            if run.stats.get("no_cancel"):
+                raise EngineError("This takes only a moment, or runs inside a VM, so it cannot be stopped halfway")
             run.stop(u["name"])
             log(req, u, "run cancelled", str(rid))
         return {"ok": True}
@@ -1392,7 +1394,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def pause(rid: int, req: Request, u=Run):
         run = engine.active.get(rid)
         if not run or not run.stats.get("can_pause"):
-            raise EngineError("Only a backup job that is running can be paused")
+            raise EngineError("Only work that is running, and that this server does by itself, can be paused")
         run.pause(u["name"])
         log(req, u, "run paused", str(rid))
         return {"until": run.until}
@@ -1506,7 +1508,8 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         t = {**b.model_dump(exclude={"repo", "vm_key", "point", "vcenter"}), "user": u["name"]}
         log(req, u, "instant recovery", f"{b.point} as {b.name}")
         return {"run": engine.start("restore", f"Start {b.name} from backup", u["name"],
-                                    lambda r: instant.begin(engine, r, b.repo, b.vm_key, b.point, b.vcenter, t) and None)}  # fmt: skip
+                                    lambda r: instant.begin(engine, r, b.repo, b.vm_key, b.point, b.vcenter, t) and None,
+                                    stop="no")}  # fmt: skip
 
     def _live(name: str) -> dict:
         if name not in instant.live:
@@ -1527,7 +1530,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if s["state"] == "moving":
             raise EngineError("It is being moved to storage. Cancel that first, under Activity.")
         log(req, u, "instant recovery discarded", s["vm_name"])
-        return {"run": engine.start("restore", f"Discard {s['vm_name']}", u["name"], lambda r: instant.end(engine, name))}
+        return {"run": engine.start("restore", f"Discard {s['vm_name']}", u["name"], lambda r: instant.end(engine, name), stop="no")}
 
     @app.get("/api/replicas")
     def replicas(u=View):
@@ -1539,7 +1542,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if not key.startswith("replica:"):
             raise HTTPException(404, "Replica not found")
         log(req, u, "replica started", key)
-        return {"run": engine.start("restore", "Start replica", u["name"], lambda r: instant.failover(engine, r, key, connect))}
+        return {"run": engine.start("restore", "Start replica", u["name"], lambda r: instant.failover(engine, r, key, connect), stop="no")}
 
     # ------------------------------------------------------------------ files
 

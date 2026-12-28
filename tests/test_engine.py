@@ -505,7 +505,7 @@ def test_a_job_can_be_paused_and_goes_on_where_it_was(env, monkeypatch):
 def test_a_pause_ends_by_itself(env, monkeypatch):
     fill(env, 0, 20 * MB)
     n, run = slowed(env, monkeypatch, job(env))
-    monkeypatch.setattr("vmbackup.engine.HOLD", 0.5)
+    run.longest = 0.5
     run.pause("alex")
     env.wait(n)
     assert "Continued by itself" in str(env.db.q("SELECT msg FROM runlog WHERE run=?", n))

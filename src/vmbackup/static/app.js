@@ -70,11 +70,19 @@ const mark = (cls, text) => h(`span.state.${cls}`, null, MARK[cls] && icon(MARK[
 // What a run is doing, which is more than its status says.
 const doing = (r) => r.status !== "running" && r.status !== "queued" ? r.status : r.stats?.stopping ? "stopping" : r.stats?.paused ? "paused" : r.status;
 // Pause, Resume and Cancel, wherever a run is shown. "after" shows the result.
+// What happens to the work when somebody cancels it.
+const STOPPED = {
+  backup: "VMs that are finished keep their new backup. The one being read now does not get one, and its snapshot is removed. Older backups stay as they are.",
+  offsite: "What was sent already stays on the other NAS, and the next copy goes on from there. The backups here are not touched.",
+  verify: "Nothing is changed. What was not checked yet stays unchecked.", maintenance: "No backup is lost. What was not cleaned up waits for the next time.",
+  move: "The VM keeps running from the backup. You can move it again under Recovery.", files: "Files that are restored already stay.",
+};
 function runButtons(r, after) {
   const s = r.stats, act = (what) => async () => { await post(`/api/runs/${r.id}/${what}`); await after(); };
-  if (!["running", "queued"].includes(r.status) || s.stopping || !can("run")) return [];
+  if (!["running", "queued"].includes(r.status) || s.stopping || s.no_cancel || !can("run")) return [];
+  const intro = r.status === "queued" ? "It has not started yet." : s.risky ? "The VM is being overwritten. If you stop now, it cannot start until you restore it once more." : r.kind === "restore" ? "What is being restored stays incomplete and cannot be used. The backup is not touched, so you can restore it again." : STOPPED[r.kind] || "The work stops as soon as it safely can.";
   return [r.status === "running" && s.can_pause && (s.paused ? btn("Resume", act("resume"), "main") : btn("Pause", act("pause"))), " ",
-    btn("Cancel", async () => { await ask({ title: `Cancel ${r.title}?`, intro: r.kind === "backup" ? "VMs that are finished keep their new backup. The one being read now does not get one, and its snapshot is removed. Older backups stay as they are." : "The work stops as soon as it safely can.", label: "Cancel it", back: "Keep it going", danger: true, submit: () => post(`/api/runs/${r.id}/cancel`) }); await after(); }, "danger")];
+    btn("Cancel", async () => { await ask({ title: `Cancel ${r.title}?`, intro, label: "Cancel it", back: "Keep it going", danger: true, submit: () => post(`/api/runs/${r.id}/cancel`) }); await after(); }, "danger")];
 }
 const state = (s) => mark(STATE[s]?.[1] || "x", STATE[s]?.[0] || s);
 const CONSISTENT = { application: "Application-consistent", filesystem: "Filesystem-consistent", crash: "Crash-consistent" };
@@ -336,7 +344,7 @@ VIEWS.vms = async () => {
   const next = jobs.filter((j) => j.next_run).sort((a, b) => a.next_run - b.next_run)[0], last = runs.find((r) => r.kind === "backup" && r.ended);
   const failed = runs.filter((r) => r.status === "failed" && now - r.started < 86400).length;
   const room = repos.filter((r) => r.total).sort((a, b) => a.free / a.total - b.free / b.total)[0];
-  const live = runs.find((r) => r.status === "running"); if (live) again(8000);
+  const going = runs.filter((r) => r.status === "running"), live = going[0]; if (live) again(8000);
   const row = (v) => h("tr.pick", { tabindex: "0", "data-n": v.name.toLowerCase(), onclick: () => go("point", v.key, v), onkeydown: (e) => e.key === "Enter" && go("point", v.key, v) },
     td(h("b", null, v.name), h("div.small.quiet", null, [v.guest || "Unknown guest", v.size && fmt(v.size)].filter(Boolean).join(", "))), td(strip(by.get(v.key) || [], (i) => dayDetail(i, by.get(v.key) || [], v.name, v.jobs))),
     td(v.last ? ago(v.last) : "Never", v.last && h("div.small.quiet", null, CONSISTENT[v.consistency])), td(by.get(v.key)?.length ? plural(by.get(v.key).length, "point") : "None"),
@@ -347,7 +355,7 @@ VIEWS.vms = async () => {
       [old && `${old === have.length && old > 1 ? "all" : old} out of date, the newest from ${ago(Math.max(...have.map((v) => v.last)))}`, never.length && `${never.length} not backed up yet`, open.length && `${open.length} not in any job`, vms.some((v) => v.away) && "as last seen, because a repository is not connected now", out.length && `${out.length} excluded: ${some(out.map((v) => v.name))}`].filter(Boolean).join(", ") || "Every VM has a recent enough backup.",
       h("input", { type: "search", placeholder: "Find a VM", "aria-label": "Find a VM", oninput: (e) => { for (const r of body.children) r.hidden = !r.dataset.n.includes(e.target.value.toLowerCase()); } })),
     h("dl.facts", null,
-      live ? fact("Running now", btn(live.title, async () => watchRun(live.id), "link"), mini(live.stats) || "Starting") : fact("Last run", last ? state(last.status) : "Not yet", last && `${last.title}, ${ago(last.ended)}`, last && (() => watchRun(last.id))),
+      live ? fact("Running now", btn(live.title, async () => watchRun(live.id), "link"), [mini(live.stats) || "Starting", h("div.row.tight", null, runButtons(live, () => go("vms"))), going.length > 1 && btn(`${going.length - 1} more running`, () => { sift = { text: "", kind: "", status: "running", days: 0, who: "" }; return go("activity"); }, "link")]) : fact("Last run", last ? state(last.status) : "Not yet", last && `${last.title}, ${ago(last.ended)}`, last && (() => watchRun(last.id))),
       fact("Next run", next ? when(next.next_run) : "Nothing scheduled", next?.name, next ? () => jobDetail(next.id) : () => go("jobs")),
       fact("Failures in 24 hours", failed ? mark("bad", String(failed)) : mark("good", "None"), failed ? "Show what went wrong" : null, () => failures(runs.filter((r) => r.status === "failed" && now - r.started < 86400))),
       fact("Tightest repository", room ? `${fmt(room.free)} free` : "None", room && `${room.name}, ${Math.round(100 * room.free / room.total)}% of ${fmt(room.total)}`, () => go("repos"))),
@@ -834,7 +842,7 @@ VIEWS.activity = async () => {
     const items = r.stats.items || [], bad = items.filter((i) => i.status === "failed").length, why = r.error || items.find((i) => i.error)?.error, live = r.status === "running", s = r.stats;
     return h("tr.pick", { tabindex: "0", onclick: () => watchRun(r.id), onkeydown: (e) => e.key === "Enter" && watchRun(r.id) },
       td(h("b", null, r.title), h("div.small.quiet", null, `${kindOf(r.kind)}, ${r.user === "scheduler" ? "on schedule" : `by ${r.user}`}`)),
-      td(state(doing(r)), why && r.status !== "success" && h("div.small.quiet.why", { title: why }, why), live && mini(s)),
+      td(state(doing(r)), why && r.status !== "success" && h("div.small.quiet.why", { title: why }, why), live && mini(s), h("div.row.tight", null, runButtons(r, () => go("activity")))),
       td(items.length ? [items.length === 1 ? items[0].name : plural(items.length, "VM"), bad > 0 && items.length > 1 && h("div.small.bad", null, `${bad} failed`)] : ""), td(when(r.started), h("div.small.quiet", null, ago(r.started))), td(r.status === "queued" ? "" : took(runTime(r))),
       td(s.read ? fmt(s.read) : "", speed(r) && h("div.small.quiet", null, speed(r))), td(s.stored ? fmt(s.stored) : "", s.stored > 0 && s.read > s.stored && h("div.small.quiet", null, `${Math.round(100 * (1 - s.stored / s.read))}% saved`)), td(r.repo || ""));
   };
@@ -883,7 +891,7 @@ function gauge(r) {
     s.elapsed != null && ["Running for", took(s.elapsed), s.step ? `Step ${s.step} of ${s.of}` : null],
     r.kind === "backup" && s.stored > 0 && ["Newly stored", fmt(s.stored), s.read > s.stored && `${Math.round(100 * (1 - s.stored / s.read))}% saved`],
     (s.vms || items.length) > 1 && ["Machines", `${over} of ${s.vms || items.length}`, "finished"], s.written > 0 && ["Written", fmt(s.written), "The rest was the same already"]].filter(Boolean);
-  const hold = s.stopping ? "Cancelling. It stops after the current step and removes the snapshot." : s.paused ? `Paused by ${s.paused.by}. It continues by itself around ${at(s.paused.until)}, because the snapshot of the VM grows while it waits.` : s.now;
+  const hold = s.stopping ? r.kind === "backup" ? "Cancelling. It stops after the current step and removes the snapshot." : "Cancelling. It stops after the current step." : s.paused ? `Paused by ${s.paused.by}. It continues by itself around ${at(s.paused.until)}${{ backup: ", because the snapshot of the VM grows while it waits", maintenance: ", because backups wait until it is done" }[r.kind] || ""}.` : s.now;
   return h("div.gauge", null, hold && h("p", { role: "status" }, hold), meter(p), h("dl", null, facts.map(([a, b, c]) => h("div", null, h("dt", null, a), h("dd", null, b, c && h("div.small.quiet", null, c))))));
 }
 // What a message means and what helps, for the ones that come up most.
@@ -920,7 +928,7 @@ async function watchRun(id) {
   // One VM's lines in the log, for whoever clicks on that VM above it.
   const only = (name) => { find.value = find.value === name ? "" : name; level.value = "all"; refit(); logs.scrollIntoView({ block: "start", behavior: "smooth" }); };
   const d = show("Activity", h("div", null, body, logs)), foot = h("div.row");
-  logs.after(foot);
+  $("footer", d).prepend(foot);
   let last = 0;
   while (d.isConnected) {
     const r = await get(`/api/runs/${id}?after=${last}`), live = ["running", "queued"].includes(r.status), moved = (r.stats.work || 0) + (r.stats.done || 0);
@@ -959,7 +967,7 @@ VIEWS.live = async () => {
     h("h2", null, "Restore from a backup"), h("p.quiet", null, "Files opens the newest backup to look inside. Restore uses it too. To go further back, choose a date."),
     rows.length ? h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, ["Virtual machine", "Newest backup", "Kept", "Stored in", ""].map((x) => h("th", { scope: "col" }, x)))), body)) : !away.length && h("div.sheet.pad", null, h("p", null, why)),
     h("h2", null, "Running from a backup"), h("p.quiet", null, "To start one, choose Restore above, then Start it now from the backup. What it writes is kept on this server until it is moved to storage. The backup itself never changes."),
-    table(["Virtual machine", "From", "State", "Started", ""], run.map((s) => h("tr", null, td(h("b", null, s.vm_name)), td(s.source), td(s.state === "running" ? ["Running", h("div.small.quiet", null, "Needs this server until you move it")] : s.state === "moving" ? ["Moving to storage", mini(runs.find((x) => x.id === s.run)?.stats || {})] : "Starting"), td(ago(s.started)), h("td.act", null, s.state === "moving" && s.run && btn("Show progress", async () => watchRun(s.run)), can("restore") && s.state === "running" && [btn("Move to storage", async () => {
+    table(["Virtual machine", "From", "State", "Started", ""], run.map((s) => h("tr", null, td(h("b", null, s.vm_name)), td(s.source), td(s.state === "running" ? ["Running", h("div.small.quiet", null, "Needs this server until you move it")] : s.state === "moving" ? ["Moving to storage", mini(runs.find((x) => x.id === s.run)?.stats || {})] : "Starting"), td(ago(s.started)), h("td.act", null, s.state === "moving" && s.run && [btn("Show progress", async () => watchRun(s.run)), " ", runButtons(runs.find((x) => x.id === s.run) || { stats: {} }, () => go("live")), " "], can("restore") && s.state === "running" && [btn("Move to storage", async () => {
       const t = await get(`/api/vcenters/${s.vcenter}/targets`); const r = await ask({ title: `Move ${s.vm_name} to permanent storage`, intro: "It keeps running while its disks are copied.", label: "Move VM", fields: [{ k: "datastore", label: "Datastore", type: "select", options: opt(real(t.datastores)), hint: s.need ? `It needs about ${fmt(s.need)}.` : null }, { k: "thin", label: "Thin-provision the disks", type: "check", value: true }], submit: (v) => post(`/api/instant/${s.name}/finalize`, v) }); if (r) watchRun(r.run); }, "main"), " ",
     btn("Discard", async () => { const r = await ask({ title: `Discard ${s.vm_name}?`, intro: "The temporary VM is deleted, with everything written since it started. The backup is not affected.", label: "Discard VM", danger: true, proof: true, submit: (v) => post(`/api/instant/${s.name}/discard`, v) }); if (r) watchRun(r.run); }, "danger")]))), "Nothing is running from a backup."),
     h("h2", null, "Replicas"), h("p.quiet", null, "Updated after each run of a job that keeps one."), table(["Replica", "Copy of", "Up to date as of", ""], reps.map((r) => h("tr", null, td(h("b", null, r.name)), td(r.source || ""), td(r.synced ? when(r.synced) : "First copy not finished"), h("td.act", null, can("restore") && r.synced && btn("Start replica", async () => {
@@ -999,13 +1007,13 @@ function copyCard(r, names, runs) {
   const o = r.offsite, run = o.last && !o.last.ended && runs.find((x) => x.id === o.last.id), able = !r.error;
   const line = (k, ...v) => h("div", null, h("dt", null, k), h("dd", null, v));
   return h("div.sheet.pad.copy", null, h("div.top", null, h("div", null, h("h2", null, `${r.name}, copy on ${o.machine}`), h("p.quiet.small.code", null, o.to)),
-      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? btn("Show progress", async () => watchRun(run.id)) : can("run") && able && [btn("Copy now", async () => watchRun((await post(farUrl(r, "/copy"))).run)), " ", btn("Compare both sides", async () => watchRun((await post(farUrl(r, "/check"))).run)), " ", btn("Test the speed", async () => watchRun((await post(farUrl(r, "/speed"))).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), can("admin") && btn("Change", () => offsiteMenu(r)))),
+      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? [btn("Show progress", async () => watchRun(run.id)), " ", runButtons(run, () => go("repos"))] : can("run") && able && [btn("Copy now", async () => watchRun((await post(farUrl(r, "/copy"))).run)), " ", btn("Compare both sides", async () => watchRun((await post(farUrl(r, "/check"))).run)), " ", btn("Test the speed", async () => watchRun((await post(farUrl(r, "/speed"))).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), can("admin") && btn("Change", () => offsiteMenu(r)))),
     o.last?.status === "failed" && o.last.error && h("p.bad", null, o.last.error), o.link && o.link.state !== "ready" && o.link.why && h("p.warn", null, o.link.why), o.link?.expires && o.link.expires < new Date(Date.now() + 60 * 86400e3).toISOString().slice(0, 10) && h("p.warn", null, `Tailscale signs it out on ${o.link.expires}`),
     !run && o.waiting > 0 && h("p.warn", null, `The hours were too short last time: ${fmt(o.waiting)} did not make it. It follows ${o.next ? when(o.next) : "with the next copy"}. More hours or a higher speed help.`),
-    run && h("div.going", null, run.stats.route && h("p", null, `${run.stats.route.what} on the way`), mini(run.stats)),
+    run && h("div.going", null, run.stats.route && h("p", null, `${run.stats.route.what} on the way`), run.stats.paused || run.stats.stopping ? h("p", null, state(doing(run))) : null, mini(run.stats)),
     o.space && fullness(...o.space),
     h("dl.facts.in", null, fact("Free", o.space ? fmt(o.space[0]) : "Not known", o.space ? `of ${fmt(o.space[1])}` : o.kind === "ssh" ? "SSH does not tell" : "Read at the next copy"), fact("Backups use", o.holds ? fmt(o.holds.size) : "Not known", !o.holds && (o.done ? "Counted at the next copy" : "Nothing copied yet")),
-      fact("Restore points", o.holds ? String(o.holds.points) : "Not known", o.holds && `of ${plural(o.holds.vms, "VM")}`), fact("Last copy", offsiteState(o), o.done && when(o.done), o.last ? () => watchRun(o.last.id) : null)),
+      fact("Restore points", o.holds ? String(o.holds.points) : "Not known", o.holds && `of ${plural(o.holds.vms, "VM")}`), fact("Last copy", run && doing(run) !== "running" ? state(doing(run)) : offsiteState(o), o.done && when(o.done), o.last ? () => watchRun(o.last.id) : null)),
     h("dl.route", null, line("Copied from", h("b", null, r.name), h("div.small.quiet.code", null, whereIs(r))), line("Copied to", h("b", null, o.machine), h("div.small.quiet", null, routeOf(o).short)),
       line("What", whatGoes(o, names), h("div.small.quiet", null, r.protected ? "With the settings of this server, encrypted" : "Without the settings of this server, because there is no passphrase")), line("When", whenGoes(o), o.when !== "manual" && o.next && h("div.small.quiet", null, `Next: ${when(o.next)}`)),
       o.speed && line("Speed", `${(o.speed.sends / 1e6).toFixed(0)} MB/s`, h("div.small.quiet", null, `${(o.speed.sends * 8 / 1e6).toFixed(0)} Mbit/s, tried ${ago(o.speed.at)}. ${o.speed.why}`)), line("On the way", ...onTheWay(r, o)),
@@ -1040,11 +1048,13 @@ async function browse(r, far = false) {
   await pick(far);
 }
 VIEWS.repos = async () => {
-  const repos = await get("/api/repos"), away = repos.some((r) => r.copies.length), names = new Map();
-  const [vms, runs] = await Promise.all([repos.some((r) => r.copies.some((o) => o.vm_keys?.length)) ? get("/api/vms").catch(() => []) : [], away ? get("/api/runs?limit=60") : []]);
+  const repos = await get("/api/repos"), names = new Map();
+  const [vms, runs] = await Promise.all([repos.some((r) => r.copies.some((o) => o.vm_keys?.length)) ? get("/api/vms").catch(() => []) : [], get("/api/runs?limit=60")]);
+  if (runs.some((r) => ["running", "queued"].includes(r.status))) again(4000);
   for (const v of vms) names.set(v.key, v.name);
   return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
     repos.map((r) => { return [h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, whereIs(r))), h("div.row", null, !r.error && btn("Browse backups", () => browse({ ...r, offsite: r.copies[0] || {} }), "main"), can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), !r.error && can("admin") && !r.copies.length && btn("Set up offsite copy", () => offsite(r)), can("admin") && !r.error && btn("Compression", () => whoShrinks(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
+      runs.filter((x) => x.status === "running" && x.kind !== "offsite" && x.stats.on === r.id).map((x) => h("div.going", null, h("p", null, btn(x.title, async () => watchRun(x.id), "link"), " ", state(doing(x))), mini(x.stats), h("div.row.tight", null, runButtons(x, () => go("repos"))))),
       r.error ? h("p.bad", null, r.error) : [r.nas && h("p.warn", null, "The NAS compresses these backups, so new ones are sent and stored without encryption."), !r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder, or listens on the way to it, can read these backups. So this server's settings and passwords are not copied here."), r.protected && !r.nas && h("p.quiet", null, "Backups are encrypted before they leave this server."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), fullness(r.free, r.total), h("dl.facts.in", null, fact("Free", fmt(r.free), [`of ${fmt(r.total)}`, r.days_left != null && h(r.days_left <= 30 ? "span.warn" : "span", null, `. Full in about ${plural(r.days_left, "day")} at this pace`)]), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", r.copies.length > 1 ? plural(r.copies.length, "copy").replace("copys", "copies") : offsiteState(r.copies[0] || {}), r.copies.length ? `On ${r.copies.map((o) => o.machine).join(" and ")}` : can("admin") ? "Set one up" : "These backups are only here", r.copies.length ? () => browse({ ...r, offsite: r.copies[0] }, true) : can("admin") ? () => offsite(r) : null)), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)), r.copies.map((o) => copyCard({ ...r, offsite: o }, names, runs))]; }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
 };
 const NAS_HELP = {

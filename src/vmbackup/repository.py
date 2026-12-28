@@ -503,7 +503,7 @@ class Repository:
     # ------------------------------------------------------------------ garbage collection
 
     def collect_garbage(self, max_waste: float = 0.3, wait: float = 30, progress: Callable[..., None] | None = None,
-                        tick: Callable[[int], None] | None = None) -> dict:  # fmt: skip
+                        tick: Callable[[int], None] | None = None, check: Callable[[], None] | None = None) -> dict:  # fmt: skip
         """Delete unreferenced packs and rewrite wasteful ones.
 
         Aborts before deleting anything if a single manifest or block map cannot be read:
@@ -511,12 +511,14 @@ class Repository:
         """
         if self.read_only:
             raise RepositoryError("Repository is read-only")
-        with self.lock.exclusive(wait):
+        look = check or (lambda: None)  # it can be stopped at any time before the first file is deleted
+        with self.lock.exclusive(wait), Session(self, _locked=True) as session:
             say = progress or (lambda *a: None)
             say("Finding out which data the restore points use", 0, 1, 2)
             self.refresh_index()
             live: set[bytes] = set()
             for p in self.list_points():
+                look()
                 live.update(self.point_chunks(p))
             missing = [c for c in live if not self.has(c)]
             if missing:
@@ -525,12 +527,12 @@ class Repository:
                 packs = self._db.execute("SELECT pack,size FROM pack").fetchall()
             freed = removed = rewritten = 0
             owner: set[bytes] = set()  # chunks already kept by an earlier pack (duplicates are waste)
-            session = Session(self, _locked=True)
             obsolete: list[tuple[bytes, int]] = []
             # Every backup leaves a few part-filled packs. Merge them once there are enough to matter.
             merge_small = sum(size < PACK_SIZE // 4 for _, size in packs) > 64
             say(f"Checking {len(packs)} packs for data that nothing uses any more", sum(size for _, size in packs), 2, 2)
             for pack, size in packs:
+                look()
                 if tick:
                     tick(size)
                 with self._dblock:

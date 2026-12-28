@@ -48,6 +48,7 @@ def restore(engine, kind: str, sid: str, volume: str, paths: list[str], t: dict,
             raise AppError("Enter the mailbox to read and the mailbox to copy into")
 
     def work(run) -> None:
+        b["run"] = run.id
         vc = engine.vcenter(t["vcenter"])
         vm = vc.vm(t["vm"])
         if not (vm.config.guestId or "").lower().startswith("win"):
@@ -78,6 +79,8 @@ def restore(engine, kind: str, sid: str, volume: str, paths: list[str], t: dict,
             vc.guest_upload(vm, creds, SCRIPTS / f"{kind}-restore.ps1", f"{job}\\restore.ps1", True)
             ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
             args = f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{job}\\restore.ps1" -Job "{job}\\job.json"'
+            run.stats.update(can_pause=False, no_cancel=True)
+            run.phase(f"{'SQL Server' if kind == 'sql' else 'Exchange'} is restoring inside the VM. That cannot be stopped from here.")
             code = vc.guest_run(vm, creds, ps, args, 6 * 3600)
             try:
                 res = json.loads(vc.guest_download(vm, creds, f"{job}\\result.json", 65536).decode("utf-8-sig"))

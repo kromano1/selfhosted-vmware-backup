@@ -965,12 +965,27 @@ def test_the_speed_of_a_copy_can_be_tried(world, monkeypatch):
     a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "mbit": 1, "proof": a.proof(db)})
     r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/speed")["run"], "failed")
     assert "too little backup data" in r["error"]
-    for i in range(12):
+    for i in range(17):
         with open(repo.path / "packs" / f"{i:02x}stand-in", "wb") as f:
             f.truncate(20_000_000)
     r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/speed")["run"])
     speed = a("GET", f"/api/repos/{rid}/offsite")["speed"]
+    assert speed["at_once"] in (4, 8) and "Sending 8 files at a time" in str(a("GET", f"/api/runs/{r['id']}"))
+    mb = 1e6
+    assert "The other NAS is the slow part" in offsite._why(246 * mb, 38 * mb, 56 * mb, 110 * mb)
+    assert "The line between" in offsite._why(246 * mb, 38 * mb, 56 * mb, 60 * mb)
+    assert "Reading the backups here" in offsite._why(60 * mb, 38 * mb, 56 * mb, 110 * mb)
+    assert "Each connection by itself" in offsite._why(246 * mb, 10 * mb, 56 * mb, None)
     assert min(speed["reads"], speed["alone"], speed["sends"]) > 1e6 and speed["why"] in str(a("GET", f"/api/runs/{r['id']}"))
+    # On a share, reading back what the other NAS has in memory shows what the line can do.
+    cfg, asked = db.setting(f"offsite:{rid}"), []
+    share = {"kind": "nfs", "host": "nas", "share": "/x", "folder": "y"}
+    db.set_setting(f"offsite:{rid}", {**cfg, "kind": "share", "mount": "m", "share": share})
+    monkeypatch.setattr(offsite.storage, "ask", lambda op, **kw: asked.append((op, kw)) or {})
+    r = finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/speed")["run"])
+    assert "from the other NAS's memory" in str(a("GET", f"/api/runs/{r['id']}")) and asked == [("again", {"name": "m", "fast": True})]
+    assert a("GET", f"/api/repos/{rid}/offsite")["speed"]["back"] > 1e6
+    db.set_setting(f"offsite:{rid}", cfg)
     left = {p.name for p in (tmp / "far" / repo.id).iterdir()}
     assert offsite.TRIAL not in left and offsite.MARKER in left, "a trial leaves nothing behind"
     for f in (repo.path / "packs").glob("*stand-in"):
@@ -978,6 +993,95 @@ def test_the_speed_of_a_copy_can_be_tried(world, monkeypatch):
     a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "proof": a.proof(db)})
     finish(db, engine, a("POST", f"/api/repos/{rid}/offsite/copy")["run"])
     assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+
+
+def test_a_copy_can_be_paused_and_cancelled(world, monkeypatch):
+    """Also while rsync is busy with a file, or says nothing at all."""
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    big = {}
+    for i in range(3):
+        f = repo.path / "packs" / f"{i:02x}stand-in"
+        f.write_bytes(os.urandom(6_000_000))
+        big[f.name] = f.read_bytes()
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    body = {"kind": "folder", "path": str(tmp / "far"), "mbit": 24}  # 750 KB a second for each connection: about eight seconds
+    a("PUT", f"/api/repos/{rid}/offsite", {**body, "proof": a.proof(db)})
+    far = tmp / "far" / repo.id
+
+    def until(what, n=30):
+        for _ in range(n * 20):
+            if what():
+                return
+            time.sleep(0.05)
+        raise AssertionError("it took too long")
+
+    def rsyncs():
+        return [c for c in Path("/proc").glob("[0-9]*/cmdline") if str(tmp).encode() in c.read_bytes()] if Path("/proc").exists() else []
+
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    run = engine.active[n]
+    until(lambda: run.stats["done"] > 1_000_000)
+    a("POST", f"/api/runs/{n}/pause")
+    until(lambda: not rsyncs())
+    at = run.stats["done"]
+    s = a("GET", f"/api/runs/{n}")["stats"]
+    assert s["can_pause"] and s["paused"]["until"] > time.time() + 11 * 3600, "nothing waits for it"
+    time.sleep(1.5)
+    assert run.stats["done"] == at and not rsyncs(), "nothing is sent while it is paused"
+    a("POST", f"/api/runs/{n}/resume")
+    r = finish(db, engine, n)
+    stats = json.loads(r["stats"])
+    assert stats["done"] == stats["total"] and "paused" not in stats and "can_pause" not in stats
+    assert read_copy(far, tmp, "p1") == one and all((far / "packs" / k).read_bytes() == v for k, v in big.items())
+
+    (repo.path / "packs" / "aastand-in").write_bytes(os.urandom(6_000_000))
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    until(lambda: engine.active[n].stats["done"] > 500_000)
+    a("POST", f"/api/runs/{n}/cancel")
+    finish(db, engine, n, "cancelled")
+    assert not rsyncs() and not (far / "packs" / "aastand-in").exists()
+
+    # Something that is silent is stopped as well.
+    quiet = tmp / "rsync"
+    quiet.write_text("#!/bin/sh\nexec sleep 600\n")
+    quiet.chmod(0o755)
+    monkeypatch.setattr(offsite, "_tool", lambda name: str(quiet))
+    n = a("POST", f"/api/repos/{rid}/offsite/check")["run"]
+    time.sleep(1)
+    a("POST", f"/api/runs/{n}/cancel")
+    t0 = time.time()
+    finish(db, engine, n, "cancelled")
+    assert time.time() - t0 < 5
+
+
+def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch):
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    data = {p: add(p) for p in ("p1", "p2")}
+    repo.delete_point("v", "p1")
+    before = {f.name for f in (repo.path / "packs").rglob("*") if f.is_file()}
+    real = repo.list_points
+
+    def slow(*args):
+        run = next(iter(engine.active.values()))
+        assert run.longest == 1800, "backups wait for it, so it is not paused for hours"
+        run.stop("alex")
+        return real(*args)
+
+    with monkeypatch.context() as m:
+        m.setattr(repo, "list_points", slow)
+        finish(db, engine, a("POST", f"/api/repos/{rid}/maintain")["run"], "cancelled")
+    assert {f.name for f in (repo.path / "packs").rglob("*") if f.is_file()} == before
+    finish(db, engine, a("POST", f"/api/repos/{rid}/maintain")["run"])
+    assert {f.name for f in (repo.path / "packs").rglob("*") if f.is_file()} != before
+    assert repo.complete(repo.load_point("v", "p2")) and data
+
+    n = engine.start("restore", "Discard x", "alex", lambda r: time.sleep(1), stop="no")
+    assert "cannot be stopped" in a("POST", f"/api/runs/{n}/cancel", status=409)["error"]
+    finish(db, engine, n)
 
 
 def test_the_offsite_copy_is_never_emptied_because_this_side_is(world, monkeypatch):

@@ -74,7 +74,7 @@ Do not open SSH to the internet for this. The links above are safer and need les
 
 ## See what is where
 
-Each copy has a card of its own under **Repositories**. A repository can have several: choose **Add repository**, then **Keep a copy on it**. It says from where to where it copies, what, when, how much room there is, and what is there now. While it runs, **Show progress** names the backups on their way. **Browse the copy** lists every VM and backup on the other NAS, and whether it is here as well.
+Each copy has a card of its own under **Repositories**. A repository can have several: choose **Add repository**, then **Keep a copy on it**. It says from where to where it copies, what, when, how much room there is, and what is there now. While it runs, **Show progress** names the backups on their way. **Pause** and **Cancel** are beside it: what was sent stays there, and the copy goes on from there. **Browse the copy** lists every VM and backup on the other NAS, and whether it is here as well.
 
 ## On a share
 
@@ -101,11 +101,11 @@ Two settings take that last protection away. **Without a passphrase**, the key g
 
 ### How fast it is
 
-**Test the speed** on the card of a copy reads and sends about 800 MB for a trial. It says how fast this server reads the backups, and how fast it sends them over one connection and over four, and so which part is the slow one.
+**Test the speed** on the card of a copy reads and sends about a gigabyte for a trial. It says how fast this server reads the backups, and how fast it sends them one, four and eight files at a time. If eight are faster, copies use that from then on. On a share, it also reads the files back while the other NAS still has them in memory, which shows what the line can do without that NAS's disks.
 
-- **Reading is slow:** look at this server's connection to its own NAS, and at that NAS's disks.
-- **One connection is much slower than four:** packets get lost on the line, or are too large for the VPN. With IPsec on pfSense, turn on **MSS clamping on VPN traffic** under **System > Advanced > Firewall & NAT** at both places, with 1360 or a little less.
-- **All are slow:** measure the VPN without this server, with `iperf3` between the two places. If that is slow too, look at the encryption: AES-GCM with AES-NI turned on is the fastest on most firewalls.
+- **Reading here is slow:** look at this server's connection to its own NAS, and at that NAS's disks.
+- **The other NAS is slow:** it confirms each file only when that is safe on its disks. A fast SSD as a log device (SLOG) for the pool helps on TrueNAS.
+- **The line is slow:** measure it without this server, with `iperf3` between the two places. If that is slow too, look at the processors of both firewalls. AES-GCM with AES-NI turned on is the fastest on most of them. With IPsec on pfSense, also turn on **MSS clamping on VPN traffic** under **System > Advanced > Firewall & NAT** at both places, with 1360 or a little less.
 
 A share over NFS uses four connections. At 1 Gbit/s, with a round trip of 20 milliseconds and 2 in 10,000 packets lost, that is 99 MB per second. With one connection it was 21.
 
