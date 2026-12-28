@@ -1,13 +1,13 @@
 set -u
 modprobe tcp_bbr; modprobe sch_netem; sysctl -q net.ipv4.tcp_allowed_congestion_control="reno cubic bbr"
-ip netns add cli; ip link add a type veth peer name b netns cli
-ip addr add 10.99.0.1/24 dev a; ip link set a mtu 1400 up; ip -n cli addr add 10.99.0.2/24 dev b; ip -n cli link set b mtu 1400 up; ip -n cli link set lo up
+ip netns add cli; ip link add va type veth peer name vb netns cli
+ip addr add 10.99.0.1/24 dev va; ip link set va mtu 1400 up; ip -n cli addr add 10.99.0.2/24 dev vb; ip -n cli link set vb mtu 1400 up; ip -n cli link set lo up
 mkdir -p /srv/far /srv/from /mnt/far; mount -t tmpfs -o size=4g none /srv/far; mount -t tmpfs -o size=2g none /srv/from
 chmod 777 /srv/far; echo '/srv/far 10.99.0.0/24(rw,sync,no_subtree_check,no_root_squash,fsid=77)' >/etc/exports; exportfs -ra; systemctl restart nfs-server; sleep 2
 for i in $(seq 0 15); do head -c 67108864 /dev/urandom >/srv/from/$i; done
 line() { # one-way ms, loss %
-  ip netns exec cli tc qdisc replace dev b root netem delay $1ms loss $2% rate 900mbit limit 20000
-  tc qdisc replace dev a root netem delay $1ms loss $2% rate 900mbit limit 20000; }
+  ip netns exec cli tc qdisc replace dev vb root netem delay $1ms loss $2% rate 900mbit limit 20000
+  tc qdisc replace dev va root netem delay $1ms loss $2% rate 900mbit limit 20000; }
 copy() { # streams
   local s=$(date +%s.%N) p=()
   for w in $(seq 0 $(($1-1))); do (for i in $(seq 0 15); do [ $((i % $1)) = $w ] && echo $i; done | rsync -t --ignore-times --partial-dir=.partial --files-from=- /srv/from/ /mnt/far/) & p+=($!); done; wait "${p[@]}"
