@@ -1,0 +1,15 @@
+name: speed
+on: {push: {branches: [speed-test]}}
+permissions: {contents: read}
+jobs:
+  speed:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq --no-install-recommends nfs-kernel-server nfs-common rsync >/dev/null 2>&1
+          sudo apt-get install -yq "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || true
+          sudo bash speed.sh
