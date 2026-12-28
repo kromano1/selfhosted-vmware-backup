@@ -76,7 +76,7 @@ def tell_systemd(text: str) -> None:
 def serve(a) -> int:
     import uvicorn
 
-    from . import instant, ports
+    from . import clock, instant, ports
     from .api import create_app
     from .engine import Engine
 
@@ -84,6 +84,7 @@ def serve(a) -> int:
     state = a.state
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = open_db(state)
+    clock.apply(db)
     cert, key = a.cert or state / "tls.crt", a.key or state / "tls.key"
     if not a.cert and not cert.exists():
         make_certificate(cert, key)

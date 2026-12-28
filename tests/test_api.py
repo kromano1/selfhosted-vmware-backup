@@ -285,6 +285,53 @@ def test_the_site_name_is_kept(world):
     a("PUT", "/api/settings", {**s, "site": "a/b", "proof": a.proof(db)}, 422)
 
 
+def test_schedules_follow_the_chosen_time_zone(world):
+    from vmbackup import clock
+
+    _, db, engine, a, tmp = world
+    a.enrol()
+    before = os.environ.get("TZ")
+
+    def put(zone, status=200):
+        return a("PUT", "/api/clock", {"zone": zone, "proof": a.proof(db)}, status)
+
+    def job(name, **plan):
+        return db.x("INSERT INTO jobs(name,enabled,spec,next_run) VALUES(?,1,?,?)", name, json.dumps({"schedule": plan}), 5.0)
+
+    def tokyo(t):
+        return time.strftime("%H:%M", time.gmtime(t + 9 * 3600))
+
+    try:
+        put("Mars/Olympus", 400)
+        assert put("UTC")["offset"] == 0 and a("GET", "/api/me")["clock"]["zone"] == "UTC"
+        daily, every = job("daily", type="daily", time="07:15"), job("every", type="interval", hours=6)
+        cfg = {"enabled": True, "when": "daily", "time": "08:00", "from": "", "until": ""}
+        db.set_setting("offsite:7", cfg)
+        db.set_setting("offsite_next:7", 5.0)
+        soon = time.time() + 11 * 3600  # hours that are not now, wherever in the day this test runs
+        db.set_setting("offsite:8", {**cfg, "when": "after", "from": tokyo(soon), "until": tokyo(soon + 3600)})
+        db.set_setting("offsite_next:8", 5.0)
+        db.set_setting("offsite:9", {**cfg, "when": "after"})  # nothing is planned, and that stays so
+        assert put("Asia/Tokyo")["offset"] == 540
+        runs = {j["id"]: j["next_run"] for j in db.q("SELECT id,next_run FROM jobs")}
+        assert tokyo(runs[daily]) == "07:15" and time.time() < runs[daily] < time.time() + 86401 and runs[every] == 5.0
+        assert tokyo(db.setting("offsite_next:7")) == "08:00" and db.setting("offsite_next:9") is None
+        assert tokyo(db.setting("offsite_next:8")) == tokyo(soon) and db.setting("offsite_next:8") > time.time()
+
+        put("")
+        assert "TZ" not in os.environ and a("GET", "/api/clock")["zone"] == clock.machine()
+        db.set_setting("zone", "Gone/Nowhere")
+        clock.apply(db)
+        assert "TZ" not in os.environ, "a zone that this machine lacks counts as none, not silently as UTC"
+        zones = a("GET", "/api/clock")["zones"]
+        assert "America/New_York" in zones and "UTC" in zones and not [z for z in zones if z.startswith(("US/", "Etc/"))]
+    finally:
+        os.environ.pop("TZ", None)
+        if before is not None:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
 def test_two_person_approval(world):
     _, db, _, a, tmp = world
     a.enrol()

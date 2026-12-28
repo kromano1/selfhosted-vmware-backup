@@ -128,7 +128,7 @@ a.button{border:1px solid var(--line);border-radius:4px;padding:.4rem .85rem;min
 @media(max-width:1100px){.sift{grid-template-columns:1fr 1fr}.sift input{grid-column:1/-1}}
 .kinds{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin:.5rem 0 1.2rem}.kinds .choice{margin:0;height:100%}
 .goes{display:flex;gap:.8rem;align-items:center;min-width:11rem}.goes>.ico{width:1.5rem;height:1.5rem;color:var(--act);stroke-width:1.7}
-h2.next{margin-top:2rem}
+.oclock{font-size:2rem;font-weight:600;line-height:1.2;margin:.2rem 0 .3rem}.note.row{justify-content:space-between}h2.next{margin-top:2rem}
 details.how{border:0;background:var(--sunk);padding:.7rem 1rem;margin-bottom:1rem;border-radius:4px}details.how ol{margin:.5rem 0 0;padding-left:1.3rem}details.how li{margin:.25rem 0}details.how p{margin:.4rem 0 0}
 .tryout{margin-bottom:1rem}.tryout p{margin:0 0 .5rem}
 .kept{background:var(--sunk);border-radius:4px;padding:.8rem 1rem;margin-bottom:1rem}.kept h3{margin:0 0 .5rem}.kept dl{display:grid;grid-template-columns:auto 1fr;gap:.2rem 1.1rem;margin:0}.kept dl>div{display:contents}.kept dt{color:var(--quiet)}.kept dd{margin:0;overflow-wrap:anywhere}.kept p{margin:.6rem 0 0}

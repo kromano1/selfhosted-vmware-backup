@@ -94,6 +94,10 @@ ExecStart=/opt/vmbackup/venv/bin/vmbackup serve --state /var/lib/vmbackup --cert
 
 The Windows app and guest agents pin the certificate, so they must be told about a new one.
 
+### The server's time
+
+Jobs, hours for copying, the daily clean-up and summaries follow the server's time zone, which on Ubuntu is often UTC. Choose yours under **Settings > General > Set the server time**. If it differs from your computer's, the console says so. It changes only this program, not the machine.
+
 ## 5. Firewall
 
 | From | To | Port | For |

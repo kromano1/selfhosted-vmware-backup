@@ -394,6 +394,14 @@ def op_again(req: dict) -> dict:
     return {}
 
 
+def op_clock(_req: dict) -> dict:
+    """Turn on the machine's own service that keeps its clock right. Schedules, locks and sign-in codes depend on the time."""
+    r = run("timedatectl", "set-ntp", "true")
+    if r.returncode:
+        raise StorageError(f"The machine did not turn on its automatic clock: {(r.stderr or r.stdout).strip()[:200]}")
+    return {}
+
+
 def op_remove(req: dict) -> dict:
     name = name_of(req)
     unmount(BASE / name)
@@ -409,7 +417,8 @@ def op_list(_req: dict) -> dict:
     return {"shares": out}
 
 
-OPS = {"find": op_find, "test": op_test, "connect": op_connect, "again": op_again, "remove": op_remove, "list": op_list}
+OPS = {"find": op_find, "test": op_test, "connect": op_connect, "again": op_again, "remove": op_remove, "list": op_list,
+       "clock": op_clock}  # fmt: skip
 
 
 @contextlib.contextmanager

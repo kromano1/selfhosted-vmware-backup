@@ -26,6 +26,7 @@ from . import (
     __version__,
     alerts,
     apps,
+    clock,
     directory,
     goals,
     guestfs,
@@ -397,6 +398,11 @@ class SettingsIn(M):
     proof: Proof
 
 
+class ZoneIn(M):
+    zone: Annotated[str, Field(max_length=64)]  # empty: the machine's own
+    proof: Proof
+
+
 class AlertDraft(M):
     id: Annotated[str, Field(pattern=r"^[0-9a-f]{12}$")] | None = None
     kind: Literal["discord", "slack", "teams", "googlechat", "mattermost", "telegram", "ntfy", "pushover", "gotify", "matrix",
@@ -689,7 +695,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         required = bool(db.setting("require_mfa", False))
         return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "source": u["source"], "must_change": bool(u["must_change"]),
                 "mfa_required": required, "need_mfa": required and not u["mfa"], "can": sorted(ROLES[u["role"]]),
-                "version": __version__, "fingerprint": fingerprint,
+                "version": __version__, "fingerprint": fingerprint, "clock": clock.status(db),
                 "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
 
     @app.post("/api/me/password")
@@ -1663,6 +1669,27 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if db.setting("four_eyes", False) and not b.four_eyes:
             return guarded(req, u, "turn off approvals", "Second-person approval", {})
         db.set_setting("four_eyes", b.four_eyes)
+        return {"ok": True}
+
+    @app.get("/api/clock")
+    def server_time(u=View):
+        return {**clock.status(db), "kept": clock.kept(), "zones": clock.zones()}
+
+    @app.put("/api/clock")
+    def set_zone(b: ZoneIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "server time")
+        if b.zone and b.zone not in clock.zones():
+            raise HTTPException(400, "This server does not know that time zone")
+        clock.choose(db, b.zone)
+        log(req, u, "server time changed", b.zone or f"as the machine, {clock.machine()}")
+        return clock.status(db)
+
+    @app.post("/api/clock/keep")
+    def keep_clock(req: Request, u=Admin):
+        """Let the machine set its clock from the internet, or from the time server that its network names."""
+        storage.ask("clock")
+        clock.look_again()
+        log(req, u, "automatic clock turned on")
         return {"ok": True}
 
     @app.get("/api/alerts")

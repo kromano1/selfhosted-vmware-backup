@@ -2,6 +2,12 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.13.0
+
+- Set the server time under Settings, General. Jobs, hours for copying, the daily clean-up and summaries all follow the time zone you choose there. Until you do, they follow the machine, which on Ubuntu is often UTC.
+- If the server's time zone is not the one of your computer, the Jobs and Repositories pages say so, and every field for a time says what time it is on the server.
+- Settings, General shows the server's clock, warns if it differs from your computer's, and can turn on the machine's automatic clock.
+
 ## 1.12.0
 
 - Pause and Cancel are there for every kind of work, not only for backups: offsite copies, checks, clean-ups and restores. Moving a VM to storage and the speed test can be cancelled.

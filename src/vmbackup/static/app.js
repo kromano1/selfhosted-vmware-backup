@@ -97,6 +97,28 @@ const btn = (label, fn, cls = "") => h(cls ? `button.${cls}` : "button", {
   type: "button", onclick: async (ev) => { ev.stopPropagation(); const b = ev.currentTarget; b.disabled = true; try { await fn(); } catch (e) { toast(e.message); } finally { b.disabled = false; } },
 }, label);
 
+// ---------------------------------------------------------------- the server's time
+const MY_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone, OCLOCK = { hour: "numeric", minute: "2-digit" };
+// Pages show times as this computer has them, and schedules follow the server. Say so wherever the two differ.
+const otherClock = () => !!me?.clock && me.clock.offset !== -new Date().getTimezoneOffset();
+const serverNow = (c = me.clock) => new Date(Date.now() + c.offset * 60e3).toLocaleTimeString([], { ...OCLOCK, timeZone: "UTC" });
+const placeName = (z) => z.replaceAll("_", " ");
+const apart = (c = me.clock) => { const m = c.offset + new Date().getTimezoneOffset(), a = Math.abs(m); return `${[a >= 60 && plural(Math.floor(a / 60), "hour"), a % 60 && plural(a % 60, "minute")].filter(Boolean).join(" and ")} ${m > 0 ? "ahead of" : "behind"} this computer`; };
+const byServer = () => otherClock() ? " on the server's clock" : "";
+const clockNote = () => otherClock() && h("div.note.row", null, h("span", null, h("b", null, `It is ${serverNow()} on this server, ${apart()}. `), "Schedules follow the server's clock."), can("admin") && btn("Set the server time", () => editClock()));
+async function editClock() {
+  const c = await get("/api/clock"), mine = c.zones.includes(MY_ZONE), now = (z) => new Date().toLocaleTimeString([], { ...OCLOCK, weekday: "long", timeZone: z || c.machine }), says = h("p", { role: "status" });
+  const tell = (z) => { let t = ""; try { t = `It is ${now(z)} there.`; } catch { } says.textContent = t; };
+  const start = c.chosen || (mine && otherClock() ? MY_ZONE : "");
+  tell(start);
+  const x = await ask({ title: "Server time", label: "Save", proof: true, intro: "Jobs, copy hours, the daily clean-up and summaries all follow this.", submit: (v) => api("PUT", "/api/clock", v), fields: [
+    { k: "zone", label: "Time zone", type: "select", value: start, change: (v) => tell(v.zone), options: [["", `The same as the machine, ${placeName(c.machine)}`], ...(mine ? [[MY_ZONE, `The same as this computer, ${placeName(MY_ZONE)}`]] : []), ...c.zones.filter((z) => z !== MY_ZONE).map((z) => [z, placeName(z)])] },
+    { k: "nz", note: says },
+    { k: "nk", note: h("p.hint", null, "Schedules keep their numbers: what starts at 01:00 now starts at 01:00 in the new time zone. Work that is running goes on.") }] });
+  if (!x) return;
+  me.clock = x; toast(`Schedules now follow ${placeName(x.zone)}`); go(page);
+}
+
 // ---------------------------------------------------------------- forms
 // A field is {k, label, type, hint, options, value, show, opt}. show(values) hides fields that do not apply.
 function form(fields, values = {}) {
@@ -105,7 +127,7 @@ function form(fields, values = {}) {
   let host = box;
   const read = () => Object.fromEntries(Object.entries(inputs).map(([k, f]) => [k, f.get()]));
   const refresh = () => { const v = read(); for (const f of fields) { if (f.show && wraps[f.k]) wraps[f.k].hidden = !f.show(v); if (f.live) wraps[f.k].replaceChildren(...[f.live(v)].flat().filter(Boolean)); } };
-  for (const f of fields) {
+  for (let f of fields) {
     if (f.group) { host = f.fold ? h("details.fold", null, h("summary", null, f.group)) : h("fieldset", null, h("legend", null, f.group), f.hint && h("p.quiet.small", null, f.hint)); wraps[f.k] = host; box.append(host); continue; }
     if (f.live) { host.append(wraps[f.k] = h("div.sum", { role: "status" })); continue; }
     if (f.note) { host.append(wraps[f.k] = f.note); continue; }
@@ -134,6 +156,8 @@ function form(fields, values = {}) {
         get = () => f.type === "number" ? Number(el.value) : f.type === "password" ? el.value : el.value.trim();
       }
       if (f.unit) el.setAttribute("aria-label", `${f.label}, in ${f.unit}`);
+      // A time of day is the server's, which matters where that is not the time here.
+      if ((f.type === "time" || f.max === 23) && otherClock()) f = { ...f, hint: `${f.hint ? `${f.hint} ` : ""}On the server's clock, where it is ${serverNow()} now.` };
       wraps[f.k] = f.unit ? h("div.f.say", null, h("label", { for: id }, f.label), el, h("span", null, f.unit), f.hint && h("p.hint", null, f.hint)) : h("div.f", null, h("label", { for: id }, f.label), el, f.hint && h("p.hint", null, f.hint));
     }
     el?.addEventListener("input", () => { f.change?.(read(), inputs); refresh(); });
@@ -278,6 +302,7 @@ async function look() {
   let x; try { x = await get("/api/me"); } catch { return; }
   if (!me || $("dialog[open]")) return;
   if (x.version !== me.version) { location.reload(); return; }
+  me.clock = x.clock;
   if (x.update !== me.update) { me.update = x.update; showUpdate(); }
 }
 setInterval(look, 60e3);
@@ -633,7 +658,7 @@ async function exchange(id, files) {
 }
 
 // ---------------------------------------------------------------- jobs
-const scheduleText = (s) => s.type === "manual" ? "Only when started" : s.type === "interval" ? `Every ${plural(s.hours, "hour")}` : `${!s.days?.length || s.days.length === 7 ? "Every day" : s.days.map((d) => DAYS[d]).join(", ")} at ${s.time}`;
+const scheduleText = (s) => s.type === "manual" ? "Only when started" : s.type === "interval" ? `Every ${plural(s.hours, "hour")}` : `${!s.days?.length || s.days.length === 7 ? "Every day" : s.days.map((d) => DAYS[d]).join(", ")} at ${s.time}${byServer()}`;
 // Which VMs a job does not back up, and why. Said by name wherever a job is shown.
 const some = (l, n = 6) => l.length > n + 1 ? `${l.slice(0, n).join(", ")} and ${l.length - n} more` : l.join(", ");
 const FIXED = ["self", "replica", "temporary", "never"];
@@ -670,7 +695,7 @@ VIEWS.jobs = async () => {
     const { all, out } = leftOut(vms, j, j.enabled || j.select !== "tag" ? j.id : null), names = out.filter((x) => ["here", "word", "never"].includes(x[1])).map((x) => x[0].name);
     return names.length > 0 && h("div.small", null, h("span.warn", null, j.select === "all" ? "Excluded: " : "Not in this job: "), `${some(names, 3)} `, btn("Show all", () => show(`What ${j.name} leaves out`, h("div.sum", null, whoIsLeftOut(vms, j, j.id, 999).filter(Boolean))), "link"));
   };
-  return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")),
+  return [top("Jobs", jobs.length ? null : "A job says which VMs to back up, when, and how long to keep them.", can("admin") && btn("New job", () => editJob(), "main")), clockNote(),
     table(["Job", "Backs up", "Schedule", "Last run", "Next run", ""], jobs.map((j) => h("tr", null, td(btn(h("b.whole", null, j.name), () => jobDetail(j.id), "plain"), !j.enabled && h("div.small.quiet", null, "Schedule is off")),
       td(j.select === "all" ? "Every VM" : j.select === "tag" ? `Tag ${j.tag}` : plural(j.vms.length, "VM"), h("div.small.quiet", null, j.type === "files" ? "Files and folders" : "Whole VMs"), except(j)), td(scheduleText(j.schedule)),
       td(j.last ? [btn(state(doing(run(j) || j.last)), async () => watchRun(j.last.id), "plain"), j.last.status === "running" && run(j) ? mini(run(j).stats) : h("div.small.quiet", null, ago(j.last.started))] : "Not yet"), td(j.next_run ? when(j.next_run) : "None"),
@@ -997,7 +1022,7 @@ const offsiteState = (o) => !o.enabled ? mark("warn", "None") : o.link && o.link
 const EVERY_FAR = [["all", "Every backup"], ["day", "One a day, the first of each day"], ["week", "One a week, the first of each week"], ["month", "One a month, the first of each month"]];
 const whatGoes = (o, names) => { const vms = (o.vm_keys || []).map((k) => names.get(k) || "a VM that is gone"), every = { day: "One backup a day", week: "One backup a week", month: "One backup a month" }[o.every] || "Every backup";
   return `${every}${o.vms === "only" ? `, only of ${some(vms, 6)}` : ` of every VM${o.vms === "except" ? ` except ${some(vms, 6)}` : ""}`}`; };
-const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}` : "As soon as each backup job finishes"}${o.from && o.outside !== "slow" ? `, only from ${o.from} to ${o.until}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}${o.from && o.outside === "slow" ? `, and at most ${o.slow_mbit} Mbit/s outside ${o.from} to ${o.until}` : ""}`;
+const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}${byServer()}` : "As soon as each backup job finishes"}${o.from && o.outside !== "slow" ? `, only from ${o.from} to ${o.until}${byServer()}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}${o.from && o.outside === "slow" ? `, and at most ${o.slow_mbit} Mbit/s outside ${o.from} to ${o.until}${byServer()}` : ""}`;
 const whereIs = (r) => r.share ? `${r.share.host}${r.share.kind === "nfs" ? ":" : "/"}${r.share.share}/${r.share.folder}` : r.path;
 const fullness = (free, total) => { const bar = h("i"), used = 100 * (1 - free / total); bar.style.width = `${used}%`; return h("div.meter", { role: "img", "aria-label": `${Math.round(used)}% full` }, bar); };
 // How private the copy is while it travels: what the connection does, and what was done to the files before.
@@ -1052,7 +1077,7 @@ VIEWS.repos = async () => {
   const [vms, runs] = await Promise.all([repos.some((r) => r.copies.some((o) => o.vm_keys?.length)) ? get("/api/vms").catch(() => []) : [], get("/api/runs?limit=60")]);
   if (runs.some((r) => ["running", "queued"].includes(r.status))) again(4000);
   for (const v of vms) names.set(v.key, v.name);
-  return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")),
+  return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")), repos.some((r) => r.copies.length) && clockNote(),
     repos.map((r) => { return [h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, whereIs(r))), h("div.row", null, !r.error && btn("Browse backups", () => browse({ ...r, offsite: r.copies[0] || {} }), "main"), can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), !r.error && can("admin") && !r.copies.length && btn("Set up offsite copy", () => offsite(r)), can("admin") && !r.error && btn("Compression", () => whoShrinks(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
       runs.filter((x) => x.status === "running" && x.kind !== "offsite" && x.stats.on === r.id).map((x) => h("div.going", null, h("p", null, btn(x.title, async () => watchRun(x.id), "link"), " ", state(doing(x))), mini(x.stats), h("div.row.tight", null, runButtons(x, () => go("repos"))))),
       r.error ? h("p.bad", null, r.error) : [r.nas && h("p.warn", null, "The NAS compresses these backups, so new ones are sent and stored without encryption."), !r.protected && h("p.quiet", null, "No passphrase. Anyone who can read this folder, or listens on the way to it, can read these backups. So this server's settings and passwords are not copied here."), r.protected && !r.nas && h("p.quiet", null, "Backups are encrypted before they leave this server."), r.system_disk && h("p.warn", null, "This folder is on the backup server's own system disk, not on a share or a separate disk. If this VM or its datastore is lost, so are the backups, and a full disk stops the server. Is the share mounted?"), fullness(r.free, r.total), h("dl.facts.in", null, fact("Free", fmt(r.free), [`of ${fmt(r.total)}`, r.days_left != null && h(r.days_left <= 30 ? "span.warn" : "span", null, `. Full in about ${plural(r.days_left, "day")} at this pace`)]), fact("Backups use", fmt(r.used), plural(r.packs, "file")), fact("Restore points", String(r.points)), fact("Offsite copy", r.copies.length > 1 ? plural(r.copies.length, "copy").replace("copys", "copies") : offsiteState(r.copies[0] || {}), r.copies.length ? `On ${r.copies.map((o) => o.machine).join(" and ")}` : can("admin") ? "Set one up" : "These backups are only here", r.copies.length ? () => browse({ ...r, offsite: r.copies[0] }, true) : can("admin") ? () => offsite(r) : null)), r.bad_packs.length > 0 && h("p.bad", null, `${plural(r.bad_packs.length, "file")} in this repository cannot be read. Verify your backups now.`)].filter(Boolean)), r.copies.map((o) => copyCard({ ...r, offsite: o }, names, runs))]; }), !repos.length && h("div.sheet.pad", null, h("p", null, "A repository is the place where backups are stored, usually a share on a NAS. Choose Add repository, and this server connects to the share for you."))];
@@ -1383,7 +1408,12 @@ const SET = {
       table(["What", "Now", ""], [h("tr", null, td(h("b", null, "Summary"), h("div.small.quiet", null, "What is protected, what failed, and how much space is left")), td(s.report === "off" ? "Off" : `${s.report === "daily" ? "Every day" : "Every Monday"} at ${String(s.report_hour).padStart(2, "0")}:00${on.length ? "" : ", once there is somewhere to send it"}`), h("td.act", null, btn(s.report === "off" ? "Turn on" : "Change", () => editSummary(s)))),
         h("tr", null, td(h("b", null, "Uptime monitor"), h("div.small.quiet", null, "Uptime Kuma or another monitor also notices when this server itself is down")), td(s.monitor ? "Address created" : "Off"), h("td.act", null, btn(s.monitor ? "Show address" : "Connect", () => monitorAddress(s))))], "")];
   },
-  async general() { const [s, vms] = await Promise.all([get("/api/settings"), get("/api/vms")]); return [h("p", null, btn("Change settings", () => editGeneral(s, vms), "main")),
+  async general() { const [s, vms, c] = await Promise.all([get("/api/settings"), get("/api/vms"), get("/api/clock")]), off = Math.round(c.now - Date.now() / 1000); me.clock = c;
+    const auto = !c.kept ? "" : c.kept.ok ? "The machine keeps its clock right by itself." : c.kept.on ? "The machine is still looking for a time server. It needs the internet, or a time server on your network." : "The machine does not set its clock by itself.";
+    return [h("h2", null, "Server time"), h("p.oclock", null, serverNow(c)), h("p", null, `${placeName(c.zone)}${c.chosen ? "" : ", as the machine has it"}${otherClock() ? `, ${apart(c)}` : ""}. ${auto}`),
+      Math.abs(off) > 60 && h("div.note.bad", null, `The server's clock is ${plural(Math.round(Math.abs(off) / 60), "minute")} ${off > 0 ? "ahead of" : "behind"} this computer's. One of them is wrong. Schedules, locks on backups and sign-in codes depend on it.`),
+      h("p.row", null, btn("Set the server time", () => editClock(), otherClock() ? "main" : ""), c.kept && !c.kept.on && btn("Set the clock automatically", async () => { await post("/api/clock/keep"); toast("The machine now keeps its clock right"); go(page); })),
+      h("h2.next", null, "Everything else"), h("p", null, btn("Change settings", () => editGeneral(s, vms), "main")),
     table(["Setting", "Value"], [["Name of this site", s.site || "None"], ["Two-factor sign-in", s.require_mfa ? "Required" : "Optional"], ["Deletions", s.four_eyes ? "Need a second administrator" : "One administrator is enough"], ["Daily clean-up", `${String(s.maintenance_hour).padStart(2, "0")}:00`], ["Never backed up", s.exclusions.length ? some(s.exclusions.map((k) => vms.find((v) => v.key === k)?.name || "a VM that is gone"), 20) : "None"], ["If the NAS is off", s.nas_wait ? `Jobs wait up to ${plural(s.nas_wait, "minute")}` : "Jobs fail at once"], ["Speed limit", s.speed_mb ? `${s.speed_mb} MB/s${s.speed_from === s.speed_to ? "" : `, ${String(s.speed_from).padStart(2, "0")}:00 to ${String(s.speed_to).padStart(2, "0")}:00`}` : "None"], ["Syslog", s.syslog_host || "Off"], ...(s.old_port == null ? [] : [["Old port 8443", s.old_port ? "Still answers, beside 443" : "Off"]]), ["Server version", me.version], ["Certificate SHA-256", h("code", null, me.fingerprint)]].map(([a, b]) => h("tr", null, td(a), td(b))), "")]; },
   async updates() {
     const u = await get("/api/update"), a = u.available;
@@ -1527,6 +1557,7 @@ async function searchItems() {
     ...(admin ? [["New job", "jobs", "create add backup schedule", () => editJob()], ["Add repository", "repos", "create new nas nfs smb share storage", () => addRepo()], ["Add vCenter", "settings", "connect esxi", () => { setting("vcenter")(); return editVC(); }], ["Check for updates", "settings", "upgrade version", setting("updates")], ["Connect an uptime monitor", "settings", "uptime kuma health check prometheus", async () => { setting("alerts")(); monitorAddress(settings); }], ["Change RPO and RTO", "goals", "recovery point time objective default defaults backup settings retention schedule", async () => { const g = await get("/api/goals"); go("goals"); return editGoals(g); }], ["How many days backups are kept here", "goals", "retention keep local global general default expire delete old", () => goalField("r_days")], ["How many days backups are kept on the remote copy", "goals", "retention keep offsite nas global general default expire delete old", () => goalField("remote_days")], ["Sign in with Active Directory or LDAP", "user", "directory domain ldaps openldap freeipa samba groups sso", async () => { setting("users")(); return editDirectory(await get("/api/ldap")); }], ["Send a test alert", "settings", "email webhook notification message", () => testAlerts()], ["Add an alert", "bell", "notification notify", () => { setting("alerts")(); addAlert(); }]] : []).map(([label, ic, words, run]) => ({ type: "Action", icon: ic, label, words, run })),
     ...(admin ? TABS.map(([id, label]) => ({ type: "Settings", icon: "settings", label, words: TAB_WORDS[id] || "", run: setting(id) })) : []),
     ...(admin && !Array.isArray(settings) ? (() => { let group = ""; return [...generalFields(vms).map((f) => ({ ...f, in: "general" })), { group: "Summary" }, ...summaryFields().map((f) => ({ ...f, in: "alerts" }))].flatMap((f) => { if (f.group) { group = f.group; return []; } return [{ type: "Setting", icon: "settings", label: f.label, sub: f.in === "alerts" ? "Alerts" : group || "General", words: `${FIELD_WORDS[f.k] || ""} ${f.hint || ""}`, run: async () => { setting(f.in)(); await (f.in === "alerts" ? editSummary(settings, f.k) : editGeneral(settings, vms, f.k)); } }]; }); })() : []),
+    ...(admin ? [{ type: "Setting", icon: "settings", label: "Server time", sub: "General", words: "clock time zone timezone ntp hour utc date", run: () => { setting("general")(); return editClock(); } }] : []),
     ...(admin ? [["Restore points to keep", "retention days weekly monthly gfs"], ["Lock restore points against deletion", "immutable immutability ransomware worm"], ["When backups run", "schedule time daily interval"]].map(([label, words]) => ({ type: "Setting", icon: "jobs", label, sub: "Set in each job", words, run: () => go("jobs") })) : []),
     ...(admin ? SERVICES.filter((x) => x.id !== "webhook").map((x) => ({ type: "Setting", icon: x.icon, label: `Alerts to ${x.label}`, sub: x.text, words: "notification notify push webhook smtp message", run: () => { setting("alerts")(); return editAlert(x); } })) : []),
     ...alerts.map((c) => ({ type: "Alert", icon: SERVICES.find((x) => x.id === c.kind).icon, label: c.name, sub: c.enabled ? LEVEL[c.level] : "Off", words: `notification ${c.kind}`, run: () => { setting("alerts")(); return editAlert(SERVICES.find((x) => x.id === c.kind), c); } })),

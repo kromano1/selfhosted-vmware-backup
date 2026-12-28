@@ -93,6 +93,13 @@ def main(call, proof):
     assert "no share called" in refused({**smb, "share": "Nothing"})
     assert not list((NAS / "mapped").iterdir()), "a test leaves nothing on the NAS"
 
+    # The console can choose the time zone and turn on the machine's own clock service.
+    call("PUT", "/api/clock", {"zone": "Asia/Tokyo", "proof": proof()})
+    call("POST", "/api/clock/keep")
+    now = call("GET", "/api/clock")
+    assert now["zone"] == "Asia/Tokyo" and now["offset"] == 540 and now["kept"]["on"], now
+    call("PUT", "/api/clock", {"zone": "", "proof": proof()})
+
     ids = {}
     for name, share in (("Mapped", nfs), ("Trusting", {**nfs, "share": f"{NAS}/trusting"}), ("Windows", smb)):
         assert call("POST", "/api/shares/test", share)["found"] == "empty"
