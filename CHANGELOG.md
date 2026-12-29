@@ -2,6 +2,14 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.18.0
+
+- New tab Internet line under Settings: which line is in use, which one is the main line, and what every offsite copy does when your router fails over.
+- More ways to recognize the main line, for an address that changes: its provider, its dynamic DNS name, or everything except your second line. A fixed address still works too.
+- Choose how often this server looks, how long the main line has to be back before copies carry on, and what happens while it cannot tell which line is in use.
+- Get an alert when the line changes and when the main one is back.
+- If you have an ipinfo.io account you can enter its token. You do not need one.
+
 ## 1.17.0
 
 - Email alerts can bring the details as a CSV file, with HTML or with plain text: a row for each VM with its result, reason, size and duration, or its newest backup in the summary.

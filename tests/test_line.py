@@ -20,8 +20,12 @@ class Net:
         monkeypatch.setattr(mod, "_get", self.get)
         monkeypatch.setattr(mod.time, "monotonic", lambda: self.clock[0])
 
-    def get(self, url):
+    def get(self, url, token=""):
         self.asked.append(url)
+        if token:
+            if token != "good":
+                raise OSError("403")
+            return json.dumps({"asn": "AS555", "as_name": "By token"})
         if self.ip is None or any(d in url for d in self.down):
             raise OSError("no route")
         if "1.1.1.1" in url:
@@ -65,18 +69,87 @@ def test_the_second_line_is_noticed_and_the_main_one_has_to_stay(net, line):
     assert len([u for u in net.asked if "ipinfo" in u]) == asked, "asked only when the address changes"
 
 
+def given(**kw):
+    return {"by": "provider", "busy": 20, "idle": 60, "steady": 120, "lost": "stop", "alert": False, "token": "", "forget": False,
+            "host": "", "second": "", **kw}  # fmt: skip
+
+
 def test_by_address(net, line):
     net.mute = True
     with pytest.raises(mod.LineError, match="ipinfo.io did not say"):
-        line.learn("provider")
-    line.learn("address")
+        line.configure(given(), False)
+    assert not line.db.setting(mod.MAIN), "nothing is kept that does not work"
+    line.configure(given(by="address"), False)
     assert not line.second() and go(net, line, CABLE2) and line.about()["main"] == CABLE
     with pytest.raises(mod.LineError, match="ipinfo.io did not say"):
-        line.recognize("provider")
+        line.configure(given(), False)
     net.mute = False
-    line.recognize("provider")
-    assert line.db.setting(mod.MAIN)["name"] == "Comcast Cable"
-    assert not go(net, line, CABLE2, 200)
+    line.configure(given(steady=0), False)
+    assert line.db.setting(mod.MAIN)["name"] == "Comcast Cable", "looked up for the address that was known, not the one in use"
+    assert not go(net, line, CABLE2) and go(net, line, MOBILE) and not go(net, line, CABLE)
+    go(net, line, MOBILE)
+    line.configure(given(), True)
+    assert not line.second() and line.about()["main"] == "T-Mobile USA", "moved to another provider"
+
+
+def test_by_dynamic_dns_name(net, line, monkeypatch):
+    names = {"home.example.com": {CABLE}}
+    monkeypatch.setattr(mod, "_resolve", lambda h: names.get(h, set()))
+    for bad in ("", "home", "http://x.y", "a b.com", "gone.example.com"):
+        with pytest.raises(mod.LineError):
+            line.configure(given(by="name", host=bad), False)
+    line.configure(given(by="name", host=" Home.Example.com. ", steady=0), False)
+    assert not line.second() and line.about()["main"] == "home.example.com"
+    assert go(net, line, CABLE2), "the same provider, but another line"
+    names["home.example.com"] = {CABLE2}
+    assert not go(net, line, CABLE2), "the main line got a new address"
+    names.clear()
+    assert not go(net, line, CABLE2), "the name server is silent, and nothing has changed"
+    assert go(net, line, CABLE) and line.about()["lost"]
+
+
+def test_everything_but_the_second_line(net, line):
+    with pytest.raises(mod.LineError, match="AS number"):
+        line.configure(given(by="second", second="T-Mobile"), False)
+    line.configure(given(by="second", second=MOBILE, steady=0), False)
+    assert line.main()["second"] == "AS21928" and line.main()["second_name"] == "T-Mobile USA"
+    assert not line.second() and go(net, line, MOBILE) and not go(net, line, CABLE2)
+    line.configure(given(by="second", second="as 7922".replace(" ", ""), steady=0), False)
+    assert line.second() and not go(net, line, MOBILE)
+
+
+def test_a_token(net, line):
+    with pytest.raises(mod.LineError, match="did not accept"):
+        line.configure(given(token="bad"), False)
+    line.configure(given(token="good"), False)
+    assert line._provider(MOBILE)[1] == "By token" and "good" not in json.dumps(line.db.setting(mod.MAIN))
+    line.configure(given(), False)
+    assert line.token() == "good", "kept when the field is left empty"
+    line.db.set_setting(mod.MAIN, {**line.db.setting(mod.MAIN), "token": "00" * 40})
+    assert line._provider(MOBILE)[1] == "T-Mobile USA", "unreadable, so without it"
+    line.configure(given(forget=True), False)
+    assert "token" not in line.db.setting(mod.MAIN)
+
+
+def test_the_choices_count(net, line, monkeypatch):
+    sent = []
+    monkeypatch.setattr(mod.alerts, "send", lambda db, m, before="": sent.append((m["status"], m["lines"][0])) or [])
+    line.configure(given(steady=600, lost="go", alert=True, busy=30, idle=300), False)
+    assert (line.every(True), line.every(False)) == (30, 300)
+    line.tell()
+    assert not sent
+    go(net, line, MOBILE)
+    line.tell()
+    line.tell()
+    assert go(net, line, CABLE) and go(net, line, CABLE, 500)
+    line.tell()
+    assert not go(net, line, CABLE, 200)
+    line.tell()
+    assert [s for s, _ in sent] == ["warning", "recovered"] and "T-Mobile USA now, instead of Comcast" in sent[0][1]
+    net.mute = True
+    assert not go(net, line, MOBILE) and not go(net, line, None, 5000), "goes on when it cannot tell, as chosen"
+    line.tell()
+    assert len(sent) == 2
 
 
 def test_not_knowing_counts_as_the_second_line(net, line):
@@ -114,7 +187,7 @@ def test_nothing_is_asked_unless_a_copy_wants_it(net, line):
 
 @pytest.mark.parametrize("answer", ["", "ip=10.0.0.1", "<html>", "ip=x"])
 def test_an_answer_that_is_no_public_address(net, line, monkeypatch, answer):
-    monkeypatch.setattr(mod, "_get", lambda url: answer)
+    monkeypatch.setattr(mod, "_get", lambda url, token="": answer)
     with pytest.raises(mod.LineError, match="cannot find out its public address"):
         line.learn("address")
     assert time.time() and not line.db.setting(mod.MAIN)

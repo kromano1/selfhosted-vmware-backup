@@ -1246,6 +1246,42 @@ function offsiteMenu(r) {
 }
 // The address of a copy: a repository can have more than one.
 const farUrl = (r, what = "") => `/api/repos/${r.id}/offsite${what}?n=${r.offsite.n ?? 1}`;
+// Which internet line is in use. Asked only once somebody wants it, because this server has to ask others for its address.
+function lineBox(more = "") {
+  const el = h("div.sum", { role: "status" }), load = async () => {
+    if (el.childNodes.length) return; el.append(h("p", null, "Looking which line is in use..."));
+    try { const x = await get("/api/line?look=true"), now = x.ip && [h("b", null, x.now || x.ip), x.now !== x.ip && `, ${x.ip}`];
+      el.replaceChildren(...[!x.now ? h("p.bad", null, "This server cannot find out its public address. Does the firewall let it reach 1.1.1.1 or api.ipify.org?") : !x.chosen ? h("p", null, "In use now: ", now, ". When you save, this becomes your main line. If that is not the main one, wait until it is back.") : x.second ? h("p", null, "In use now: ", now, `. Your main line is ${x.main}.`) : h("p", null, "In use now: ", now, ". That is your main line."),
+        h("p.small.quiet", null, `This server asks Cloudflare for its public address now and then, and ipinfo.io which provider a new one belongs to. It sees only the line at its own site.${more}`)]);
+    } catch (e) { el.replaceChildren(h("p.bad", null, e.message)); }
+  };
+  return { el, load };
+}
+const LINE_WAYS = { provider: ["Its provider", "Works with an address that changes. Both lines need different providers."], name: ["Its dynamic DNS name", "Works with an address that changes, also if both lines have the same provider. The name must follow the main line only: in pfSense, choose the interface of the main line, not a gateway group."], second: ["Everything except my second line", "For a main line that changes its provider, or that you have more than one of."], address: ["Its public address", "Only for an address that never changes."] };
+const FAILOVER = [["any", "Copy as usual"], ["stop", "Stop until the main line is back"], ["slow", "Go on, but slower"]];
+async function editLine() {
+  const x = await get("/api/line"), { el, load } = lineBox(), key = (c) => `c${c.repo}x${c.n}`; load();
+  const r = await ask({ title: "Internet line", label: "Save", proof: true, intro: "What offsite copies do when your router switches to a second line.", fields: [
+    { k: "nnow", note: el },
+    { k: "g1", group: "Your main line" },
+    { k: "by", label: "Recognize it by", type: "select", value: x.set_by, options: Object.entries(LINE_WAYS).map(([k, v]) => [k, v[0]]) },
+    { k: "nby", live: (v) => h("p", null, LINE_WAYS[v.by][1]) },
+    { k: "host", label: "Dynamic DNS name of the main line", ph: "home.example.com", value: x.set_host, show: (v) => v.by === "name" },
+    { k: "second", label: "The second line", ph: "AS21928", value: x.set_second, show: (v) => v.by === "second", hint: `The AS number of its provider, or any public address it had: this server looks up whose that is.${x.set_second_name ? ` Now: ${x.set_second_name}.` : ""}` },
+    ...(x.chosen ? [{ k: "now_main", label: "The line in use now is my main line", type: "check", show: (v) => v.by === "provider" || v.by === "address", hint: `Now it is ${x.main_name || x.main_ip || "not known"}. Tick this after you changed your provider.` }] : []),
+    { k: "g2", group: "Offsite copies when it fails over" },
+    ...(x.copies.length ? x.copies.flatMap((c) => [{ k: key(c), label: c.name, type: "select", value: c.line, options: FAILOVER }, { k: `${key(c)}m`, label: "At most", unit: "Mbit/s", type: "number", min: 1, value: c.line_mbit, show: (v) => v[key(c)] === "slow" }]) : [{ k: "nc", note: h("p.quiet", null, "There is no offsite copy yet. Set one up under Repositories.") }]),
+    { k: "alert", label: "Send an alert when the line changes, and when the main one is back", type: "check", value: x.alert },
+    { k: "g3", group: "Checking the line", fold: true },
+    { k: "busy", label: "Check every", unit: "seconds while a copy runs", type: "number", min: 10, max: 600, value: x.busy },
+    { k: "idle", label: "Otherwise every", unit: "seconds", type: "number", min: 30, max: 3600, value: x.idle },
+    { k: "steady", label: "Carry on when the main line has been back for", unit: "minutes", type: "number", min: 0, max: 120, value: Math.round(x.steady_for / 60) },
+    { k: "lost", label: "If it cannot tell which line is in use", type: "select", value: x.set_lost || "stop", options: [["stop", "Treat it as the second line, to be safe"], ["go", "Go on as if it were the main line"]] },
+    { k: "token", label: "ipinfo.io token", type: "password", auto: "off", hint: x.token ? "Stored. Leave empty to keep it." : "Not needed. ipinfo.io answers 1,000 questions a day without one, and this server asks only when your address changes. A free account gives you a token without that limit." },
+    ...(x.token ? [{ k: "forget", label: "Remove the stored token", type: "check" }] : [])],
+  submit: (v) => api("PUT", "/api/line", { by: v.by, host: v.host || "", second: v.second || "", now_main: !!v.now_main, busy: v.busy, idle: v.idle, steady: v.steady * 60, lost: v.lost, alert: v.alert, token: v.token || "", forget: !!v.forget, proof: v.proof, copies: x.copies.map((c) => ({ repo: c.repo, n: c.n, line: v[key(c)], line_mbit: v[`${key(c)}m`] || 10 })) }) });
+  if (r) { toast(r.second ? `Saved. The second line is in use now, ${r.now}` : "Saved. The main line is in use now"); go("settings"); }
+}
 async function offsiteForm(r, way) {
   const [vms, points] = await Promise.all([get("/api/vms").catch(() => []), get("/api/points").catch(() => [])]), known = new Map([...points.filter((p) => p.repo === r.id).map((p) => [p.vm_key, p.vm_name]), ...vms.filter((v) => !v.excluded).map((v) => [v.key, v.name])]);
   const o = r.offsite, same = o.kind === way.kind && (o.kind !== "link" || o.side === way.id), was = same ? o : {}, aim = await get("/api/goals"), site = (await get("/api/settings")).site, key = way.id === "ssh" ? (await get("/api/offsite/key")).public_key : "";
@@ -1253,15 +1289,7 @@ async function offsiteForm(r, way) {
   const seen = h("p.small", { role: "status" }, was.host_key ? "The NAS's key is confirmed. Read it again only if you replaced the NAS." : ""), found = h("div.found", { role: "status" });
   const find = btn("Find my address", async () => { box("host").value = (await post("/api/offsite/my-address")).address; });
   const find2 = btn("Find shares", async () => { const nfs = box("s_kind").value === "nfs"; found.replaceChildren(h("p.quiet", null, "Looking...")); try { const { shares } = await post("/api/shares/find", { kind: nfs ? "nfs" : "smb", host: box("s_host").value.trim(), user: box("s_user").value.trim(), password: box("s_pw").value }); found.replaceChildren(h("p", null, shares.length ? "Choose one:" : "That NAS shares nothing with this server yet."), h("div.row", null, shares.map((x) => btn(x, () => { box(nfs ? "s_nfs" : "s_smb").value = x; })))); } catch (e) { found.replaceChildren(h("p.bad", null, e.message)); } });
-  // Which internet line is in use. Asked only once somebody wants it, because this server has to ask others for its address.
-  const lineNow = h("div.sum", { role: "status" });
-  const tellLine = async () => {
-    if (lineNow.childNodes.length) return; lineNow.append(h("p", null, "Looking which line is in use..."));
-    try { const x = await get("/api/line"), now = x.now && [h("b", null, x.now), x.now !== x.ip && x.ip && `, ${x.ip}`]; if (x.main) lineNow.dataset.main = "1";
-      lineNow.replaceChildren(...[!x.now ? h("p.bad", null, "This server cannot find out its public address. Does the firewall let it reach 1.1.1.1 or api.ipify.org?") : !x.main ? h("p", null, "In use now: ", now, ". When you save, this becomes your main line. If that is not the main one, wait until it is back.") : x.second ? h("p", null, "In use now: ", now, `. Your main line is ${x.main}.`) : h("p", null, "In use now: ", now, ". That is your main line."), h("p.small.quiet", null, "To notice a change, this server asks Cloudflare for its public address about once a minute, and ipinfo.io which provider a new address belongs to. It sees only the line at its own site, not one at the site of the other NAS.")]);
-      if (x.main && box("line_by")) box("line_by").value = x.by; box("line")?.dispatchEvent(new Event("input"));
-    } catch (e) { lineNow.replaceChildren(h("p.bad", null, e.message)); }
-  };
+  const { el: lineNow, load: tellLine } = lineBox(" More choices are under Settings, Internet line.");
   if (o.line && o.line !== "any") tellLine();
   const farFolder = { k: "path", label: "Folder on the other NAS", ph: `/mnt/tank/${folderFor("offsite", site)}`, value: was.path, hint: "Its full path there. It must exist: on TrueNAS, make a dataset for it." };
   const FIELDS = {
@@ -1298,8 +1326,6 @@ async function offsiteForm(r, way) {
     { k: "line", label: "If the internet fails over to a second line", type: "select", value: o.line || "any", change: (v) => v.line !== "any" && tellLine(), options: [["any", "Copy as usual"], ["stop", "Stop, and carry on when the main line is back"], ["slow", "Go on, but slower"]] },
     { k: "line_mbit", label: "Speed on the second line", unit: "Mbit/s", type: "number", min: 1, value: o.line_mbit || 10, show: (v) => v.line === "slow" },
     { k: "nline", note: lineNow, show: (v) => v.line !== "any" },
-    { k: "line_by", label: "Recognize the main line by", type: "select", value: "provider", options: [["provider", "Its provider"], ["address", "Its address, for a fixed public IP"]], show: (v) => v.line !== "any", hint: "By the address if both lines have the same provider." },
-    { k: "line_main", label: "The line in use now is my main line", type: "check", show: (v) => v.line !== "any" && lineNow.dataset.main },
     { k: "more", label: "Change the speed limit, or how long backups are kept there", type: "check", value: !!(o.mbit || o.keep_days || o.keep_deleted_days) && !!o.kind },
     ...(way.id === "here" || way.id === "there" ? [{ k: "port", label: "UDP port", type: "number", min: 1024, max: 65535, value: was.port || 51820, show: more, hint: "Change it only if this one is taken." }] : []),
     { k: "mbit", label: "Highest speed", unit: "Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going. A change also counts for a copy that is running." },
@@ -1312,7 +1338,7 @@ async function offsiteForm(r, way) {
     const [from, until] = v.hours === "any" ? ["", ""] : v.hours === "slow" ? [v.slow_until, v.slow_from] : [v.from, v.until];
     if (v.hours !== "any" && (!from || !until || from === until)) throw new Error("Choose two different times, from and until");
     if (v.when === "daily" && !v.days.length) throw new Error("Choose at least one day");
-    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from, until, line: v.line, line_mbit: v.line_mbit || 10, line_by: v.line_by, line_main: !!v.line_main, outside: v.hours === "slow" ? "slow" : "wait", slow_mbit: v.slow_mbit || 50, mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
+    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from, until, line: v.line, line_mbit: v.line_mbit || 10, outside: v.hours === "slow" ? "slow" : "wait", slow_mbit: v.slow_mbit || 50, mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
     if (net) Object.assign(body, { side: way.id, host: v.host || "", port: v.port || 51820, path: v.path, tail_key: v.tail_key || "" });
     if (way.id === "ssh") Object.assign(body, { host: v.host, port: v.port, user: v.user, path: v.path, host_key: v.host_key });
     if (way.id === "folder") body.path = v.path;
@@ -1366,7 +1392,7 @@ async function bringBack(r) {
 
 // ---------------------------------------------------------------- settings
 let tab = "checkup";
-const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
+const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["line", "Internet line"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 // ---------------------------------------------------------------- the server itself
 let period = "live", cross = null;
 const PERIODS = [["live", "10 minutes"], ["hour", "Hour"], ["day", "Day"], ["week", "Week"], ["month", "Month"]];
@@ -1535,6 +1561,16 @@ async function editGeneral(s, vms, focus) {
   if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, focus, fields: [...generalFields(vms), ...(s.old_port == null ? [] : [{ k: "o", group: "Address" }, { k: "old_port", label: "Also answer on the old port 8443", type: "check", hint: "Guest agents, Windows apps, uptime monitors and bookmarks made before version 1.8 use it. Turn it off once they all have the address without a port." }])], submit: saveSettings(s) })) { toast("Settings saved"); go("settings"); }
 }
 const SET = {
+  async line() {
+    const x = await get("/api/line"), on = x.chosen, acts = x.copies.filter((c) => c.line !== "any").length;
+    return [h("p", null, "If your router switches to a second internet line, such as mobile internet, offsite copies can stop or slow down until the main line is back. This server notices it by its public address."),
+      h("div.row", null, btn(on ? "Change" : "Set up", editLine, "main"), on && btn("Check now", async () => { await get("/api/line?look=true"); go("settings"); })), h("p"),
+      !on ? h("p.quiet", null, "Off. This server asks nobody for its address, and copies use whatever line there is.") : [
+        h("dl.facts", null, fact("In use now", !x.used && !x.ip ? "Not checked yet" : x.lost ? mark("warn", "Cannot tell") : x.now, x.ip), fact("That is", !x.used && !x.ip ? "Not known" : x.steady ? mark("quiet", "The main line, just back") : x.lost ? "Not known" : x.second ? mark("warn", "The second line") : mark("good", "The main line")), fact("Main line", x.main, x.set_by === "provider" ? x.main_asn : x.main_ip), fact("Recognized by", LINE_WAYS[x.set_by][0])),
+        !x.used && h("div.note", null, "Nothing uses this yet, so this server does not check. Press Change and choose what a copy does when the line changes."),
+        h("h2.next", null, "Offsite copies"), table(["Copy", "When it fails over"], x.copies.map((c) => h("tr", null, td(h("b", null, c.name)), td(`${FAILOVER.find((f) => f[0] === c.line)[1]}${c.line === "slow" ? `, at most ${c.line_mbit} Mbit/s` : ""}`))), "There is no offsite copy yet."),
+        h("h2.next", null, "Checking the line"), table(["What", "Value"], [["Checks", `Every ${x.busy} seconds while a copy runs, otherwise every ${x.idle} seconds`], ["Copies carry on", x.steady_for ? `When the main line has been back for ${took(x.steady_for)}` : "As soon as the main line is back"], ["If it cannot tell", x.set_lost === "go" ? "Goes on as if it were the main line" : "Treats it as the second line"], ["Alert when the line changes", x.alert ? "On" : "Off"], ["ipinfo.io", x.token ? "With your token" : "Without an account"]].map(([a, b]) => h("tr", null, td(h("b", null, a)), td(b))), "")]];
+  },
   async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do", ""], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice), h("td.act", null, !x.ok && x.open && btn(`Open ${TABS.find((t) => t[0] === x.open)?.[1] || PAGES.find((p) => p[0] === x.open)?.[1] || "Account"}`, async () => { if (TABS.some((t) => t[0] === x.open)) { tab = x.open; go("settings"); } else go(x.open); })))), "")]; },
   async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("How to make the account", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
@@ -1681,7 +1717,7 @@ async function editDirectory(l) {
   submit: ({ proof, ...v }) => api("PUT", "/api/ldap", { ...body(v), proof }) });
   if (x) { toast("Directory sign-in is on"); tab = "users"; go("settings"); }
 }
-const TAB_WORDS = { checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", alerts: "notifications notify push message", users: "people roles admin operator viewer ldap active directory ad domain sso", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
+const TAB_WORDS = { line: "failover wan second secondary backup lte 5g mobile starlink isp provider ipinfo public ip address dynamic dns ddns pfsense", checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", alerts: "notifications notify push message", users: "people roles admin operator viewer ldap active directory ad domain sso", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
 async function searchItems() {
   const some = (path, admin) => !admin || can("admin") ? get(path).catch(() => []) : [];
   const [vms, points, jobs, repos, agents, runs, vcs, users, creds, settings, alerts] = await Promise.all([some("/api/vms"), some("/api/points"), some("/api/jobs"), some("/api/repos"), some("/api/agents"), some("/api/runs?limit=60"), some("/api/vcenters", true), some("/api/users", true), some("/api/creds", true), some("/api/settings", true), some("/api/alerts", true)]);

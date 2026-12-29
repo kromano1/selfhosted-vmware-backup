@@ -137,9 +137,18 @@ A copy that you start yourself runs at once, whatever the hours are. The speed l
 - **Stop, and carry on when the main line is back.** The copy stops within about half a minute, keeps what it has sent, and goes on once the main line has been back for two minutes. A copy that you start yourself waits too.
 - **Go on, but slower**, with a speed of its own for the second line.
 
-The line in use when you save is taken as your main line. If you do that while on the second one, tick **The line in use now is my main line** later. This server recognizes the main line by its provider, or by its address if you have a fixed one or both lines have the same provider. While it cannot tell, it counts as the second line, so a copy never uses that by mistake. **Override the limit** can allow it for one copy or some hours.
+The line in use when you turn this on is taken as your main line. **Settings > Internet line** shows which line is in use, and has everything about it in one place:
 
-To notice a change, this server asks Cloudflare (1.1.1.1, or api.ipify.org) for its public address every minute, every 20 seconds while a copy runs, and ipinfo.io for the provider of a new address. It asks nobody until you choose one of these two. It sees only the line at its own site. If the site of the other NAS fails over, it does not notice. With a VPN between two routers, the VPN has to use the same line as the internet, which is what happens when both follow the router's default gateway.
+| Recognize the main line by | When |
+|---|---|
+| Its provider | The usual choice. Your address may change. Both lines need different providers |
+| Its dynamic DNS name | Your address may change, and both lines may have the same provider. The name must follow the main line only: in pfSense, choose the interface of the main line under Dynamic DNS, not a gateway group |
+| Everything except my second line | You have several main lines, or change their provider. Enter the AS number of the second line's provider, or any public address it had |
+| Its public address | Only if that never changes |
+
+There you also choose what each copy does, how often this server looks, how long the main line has to be back, what happens while it cannot tell, and whether you get an alert when the line changes. Unless you choose otherwise, not knowing counts as the second line, so a copy never uses that by mistake. **Override the limit** can allow it for one copy or some hours.
+
+To notice a change, this server asks Cloudflare (1.1.1.1, or api.ipify.org) for its public address every minute, every 20 seconds while a copy runs, and ipinfo.io for the provider of a new address. That needs no account. If you have one, you can enter its token. It asks nobody until you choose one of these two. It sees only the line at its own site. If the site of the other NAS fails over, it does not notice. With a VPN between two routers, the VPN has to use the same line as the internet, which is what happens when both follow the router's default gateway.
 
 Tick **Change the speed limit, or how long backups are kept there** for these:
 

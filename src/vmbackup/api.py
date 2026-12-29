@@ -31,6 +31,7 @@ from . import (
     goals,
     guestfs,
     instant,
+    line,
     link,
     naspower,
     offsite,
@@ -468,8 +469,29 @@ class OffsiteIn(M):
     keep_days: Annotated[int, Field(ge=1, le=3650)] | None = None  # None: the general default
     line: Literal["any", "stop", "slow"] = "any"  # while the internet runs over another line than the main one
     line_mbit: Annotated[int, Field(ge=1, le=100000)] = 10
-    line_by: Literal["provider", "address"] = "provider"  # how to recognize the main line, for all copies
-    line_main: bool = False  # the line in use now is the main one
+    proof: Proof
+
+
+class LineOf(M):
+    repo: int
+    n: Annotated[int, Field(ge=1, le=99)] = 1
+    line: Literal["any", "stop", "slow"]
+    line_mbit: Annotated[int, Field(ge=1, le=100000)] = 10
+
+
+class LineIn(M):
+    by: Literal["provider", "name", "second", "address"] = "provider"
+    host: Annotated[str, Field(max_length=253)] = ""
+    second: Annotated[str, Field(max_length=60)] = ""
+    now_main: bool = False  # the line in use now is the main one
+    busy: Annotated[int, Field(ge=10, le=600)] = line.BUSY  # seconds between two looks while a copy runs
+    idle: Annotated[int, Field(ge=30, le=3600)] = line.IDLE
+    steady: Annotated[int, Field(ge=0, le=7200)] = line.STEADY  # seconds that the main line has to be back
+    lost: Literal["stop", "go"] = "stop"  # while it cannot be told
+    alert: bool = False
+    token: Annotated[str, Field(max_length=200, pattern=r"^[\w.-]*$")] = ""
+    forget: bool = False
+    copies: Annotated[list[LineOf], Field(max_length=200)] = []
     proof: Proof
 
 
@@ -1151,7 +1173,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         old = db.setting(f"offsite:{rid}") or {}
         if not b.enabled:
             return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid, "n": n}) if old.get("enabled") else {"ok": True}
-        apart = {"proof", "share", "tail_key", "site", "line_by", "line_main"}
+        apart = {"proof", "share", "tail_key", "site"}
         cfg = {**b.model_dump(exclude=apart, by_alias=True), "repo": rid, "slot": at}
         if bool(b.from_) != bool(b.until):
             raise HTTPException(400, "Enter both times, from and until")
@@ -1160,11 +1182,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         elif not b.vm_keys:
             raise HTTPException(400, "Choose at least one VM")
         if b.line != "any":
-            if b.line_main or not db.setting(MAIN):
-                engine.line.learn(b.line_by)
-                log(req, u, "main internet line", f"{engine.line.name or 'unknown provider'}, {engine.line.ip}")
-            else:
-                engine.line.recognize(b.line_by)
+            _first_line(req, u)
         if b.kind == "link":
             r = _link(at, cfg, old, req, u, tail_key=b.tail_key)
             _forget(at, {**old, "kind": "" if old.get("kind") == "link" else old.get("kind")})
@@ -1251,12 +1269,43 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         log(req, u, "offsite keys shown", str(rid))
         return {"ok": True, "setup": {"text": _paste(at, cfg), "lan": storage.own_address()}}
 
+    def _first_line(req: Request, u: dict) -> None:
+        """Whoever turns this on without having chosen the main line means the one that is in use."""
+        if not db.setting(MAIN):
+            engine.line.learn("provider")
+            log(req, u, "main internet line", f"{engine.line.name}, {engine.line.ip}")
+
     @app.get("/api/line")
-    def internet_line(u=Admin):
-        """Asked when somebody opens the choice, not before: it makes this server ask others for its address."""
-        engine.line.fresh()
-        main = db.setting(MAIN) or {}
-        return {**engine.line.about(), "ip": engine.line.ip, "by": main.get("by", "provider"), "main_ip": main.get("ip", "")}
+    def internet_line(u=Admin, look: bool = False):
+        """Looks only when somebody is choosing: it makes this server ask others for its address."""
+        if look:
+            engine.line.fresh()
+        x = engine.line
+        main, copies = x.main(), []
+        for r in db.q("SELECT id,name FROM repos ORDER BY name"):
+            for at in offsite.slots(db, r["id"]):
+                c = db.setting(f"offsite:{at}") or {}
+                if c.get("enabled"):
+                    copies.append({"repo": r["id"], "n": offsite.number(at), "name": f"{r['name']}, copy on {offsite.machine(c)}",
+                                   "line": c.get("line", "any"), "line_mbit": c.get("line_mbit", 10)})  # fmt: skip
+        shown = {k: main.get(k, "") for k in ("by", "host", "second", "second_name", "lost")}
+        return {**x.about(), **{f"set_{k}": v for k, v in shown.items()}, "chosen": bool(db.setting(MAIN)), "ip": x.ip, "asn": x.asn,
+                "main_ip": main["ip"], "main_name": main["name"], "main_asn": main["asn"], "busy": x.every(True), "idle": x.every(False),
+                "steady_for": main.get("steady", line.STEADY), "alert": bool(main.get("alert")), "token": bool(main.get("token")),
+                "used": offsite.line_used(engine) is not None, "copies": copies}  # fmt: skip
+
+    @app.put("/api/line")
+    def set_line(b: LineIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "internet line")
+        engine.line.configure(b.model_dump(), b.now_main)
+        for c in b.copies:
+            at = offsite.slot(c.repo, c.n)
+            cfg = db.setting(f"offsite:{at}") or {}
+            if cfg.get("enabled"):
+                db.set_setting(f"offsite:{at}", {**cfg, "line": c.line, "line_mbit": c.line_mbit})
+                offsite.forget(at)
+        log(req, u, "internet line", f"recognized by {b.by}, main line {engine.line.about()['main']}")
+        return engine.line.about()
 
     @app.get("/api/repos/{rid}/offsite")
     def offsite_status(rid: int, u=View, n: int = Nth):

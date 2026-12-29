@@ -874,7 +874,7 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
 def other_line(engine) -> str:
     x = engine.line.about()
     if x["steady"]:
-        return f"The main internet line, {x['main']}, is back. Copies wait two minutes to see that it stays."
+        return f"The main internet line, {x['main']}, is back. Copies wait a little to see that it stays."
     if x["lost"]:
         return "This server cannot find out which internet line is in use, so copies wait for the main one."
     return f"The internet runs over another line now, {x['now']}. Copies wait until the main one, {x['main']}, is back."
@@ -904,12 +904,12 @@ def line_off(engine, cfg: dict) -> bool:
 
 
 def line_used(engine) -> int | None:
-    """How often to look which line is in use, if any copy wants to know."""
-    from .line import BUSY, IDLE
-
+    """How often to look which line is in use, if any copy or an alert wants to know."""
     want = [at for r in engine.db.q("SELECT id FROM repos") for at in slots(engine.db, r["id"])
             if (c := engine.db.setting(f"offsite:{at}") or {}).get("enabled") and c.get("line", "any") != "any"]  # fmt: skip
-    return (BUSY if any(running(engine, at) for at in want) else IDLE) if want else None
+    if not want and not engine.line.main().get("alert"):
+        return None
+    return engine.line.every(any(running(engine, at) for at in want))
 
 
 def rules(cfg: dict, now: float) -> dict:

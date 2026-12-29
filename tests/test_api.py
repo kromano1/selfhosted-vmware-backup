@@ -1240,7 +1240,7 @@ def test_a_copy_stays_off_the_second_internet_line(world, monkeypatch):
     monkeypatch.setattr(line, "STEADY", 0)
     ip = ["73.1.2.3"]
     who = {"73.1.2.3": "AS7922 Comcast", "172.56.1.1": "AS21928 T-Mobile"}
-    monkeypatch.setattr(line, "_get", lambda u: json.dumps({"org": who[u.split("/")[3]]}) if "ipinfo" in u else f"ip={ip[0]}")
+    monkeypatch.setattr(line, "_get", lambda u, t="": json.dumps({"org": who[u.split("/")[3]]}) if "ipinfo" in u else f"ip={ip[0]}")
 
     def over(x):
         ip[0] = x
@@ -1293,8 +1293,20 @@ def test_a_copy_stays_off_the_second_internet_line(world, monkeypatch):
     assert a("GET", path)["limit"] == 5, "full speed was meant for the main line"
     a("POST", limit, {"ignore": "hours", "mbit": 0, "line": True})
     assert a("GET", path)["limit"] == 0
-    a("PUT", path, {**base, "line": "stop", "line_main": True, "proof": a.proof(db)})
+    x = a("GET", "/api/line")
+    assert x["copies"] == [{"repo": rid, "n": 1, "name": x["copies"][0]["name"], "line": "slow", "line_mbit": 5}] and x["used"]
+    change = {"by": "provider", "copies": [{"repo": rid, "n": 1, "line": "stop"}]}
+    a("PUT", "/api/line", {**change, "now_main": True, "steady": 0, "proof": a.proof(db)})
     assert db.setting("line")["name"] == "T-Mobile" and not a("GET", path)["second"], "the main line is another one now"
+    assert db.setting(f"offsite:{rid}")["line"] == "stop" and db.setting(f"offsite:{rid}")["mbit"] == 16, "the rest stays"
+    a("PUT", "/api/line", {**change, "by": "second", "second": "nonsense", "proof": a.proof(db)}, 409)
+    a("PUT", "/api/line", {**change, "by": "second", "second": "21928", "proof": a.proof(db)})
+    assert a("GET", path)["second"]
+    def silent(u, t=""):
+        raise OSError
+
+    monkeypatch.setattr(line, "_get", silent)
+    a("PUT", "/api/line", {**change, "proof": a.proof(db)}, 409)
 
 
 def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch):
