@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import __version__
+from . import __version__, offsite
 
 
 def pin_of(cert: Path) -> str:
@@ -125,6 +125,7 @@ def serve(a) -> int:
     app = create_app(db, engine, token, fp)
     engine.warm()
     engine.machine.start()
+    threading.Thread(target=engine.line.run, args=(engine.stop, lambda: offsite.line_used(engine)), daemon=True, name="line").start()
     threading.Thread(target=begin, daemon=True, name="scheduler").start()
     cfg = uvicorn.Config(
         app, host=a.listen, port=port, ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="warning",

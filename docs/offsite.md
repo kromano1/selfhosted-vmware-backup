@@ -132,6 +132,15 @@ Every backup that is copied is complete on the other side and can be restored by
 
 A copy that you start yourself runs at once, whatever the hours are. The speed limit counts for it too, and changing the limit counts for a copy that is running. **Override the limit** is on the copy and in its progress window. Choose a speed with the slider, or full speed, and how long it holds: until this copy is finished, for some hours, or until you turn the limit on again. You can set it before the limit begins. For one copy it holds until that copy is complete, also if it stops for the night or the connection drops.
 
+**If the internet fails over to a second line**, for a router that switches to mobile internet or another slow or expensive line:
+
+- **Stop, and carry on when the main line is back.** The copy stops within about half a minute, keeps what it has sent, and goes on once the main line has been back for two minutes. A copy that you start yourself waits too.
+- **Go on, but slower**, with a speed of its own for the second line.
+
+The line in use when you save is taken as your main line. If you do that while on the second one, tick **The line in use now is my main line** later. This server recognizes the main line by its provider, or by its address if you have a fixed one or both lines have the same provider. While it cannot tell, it counts as the second line, so a copy never uses that by mistake. **Override the limit** can allow it for one copy or some hours.
+
+To notice a change, this server asks Cloudflare (1.1.1.1, or api.ipify.org) for its public address every minute, every 20 seconds while a copy runs, and ipinfo.io for the provider of a new address. It asks nobody until you choose one of these two. It sees only the line at its own site. If the site of the other NAS fails over, it does not notice. With a VPN between two routers, the VPN has to use the same line as the internet, which is what happens when both follow the router's default gateway.
+
 Tick **Change the speed limit, or how long backups are kept there** for these:
 
 - **Speed limit.** A little under your upload speed keeps other traffic going.

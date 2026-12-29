@@ -1228,6 +1228,75 @@ def test_an_override_lasts_until_the_copy_is_complete(world, monkeypatch):
     assert not free()
 
 
+def test_a_copy_stays_off_the_second_internet_line(world, monkeypatch):
+    from vmbackup import line, offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    for i in range(60):
+        (repo.path / "packs" / f"{i:02x}stand-in").write_bytes(os.urandom(500_000))
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    monkeypatch.setattr(line, "STEADY", 0)
+    ip = ["73.1.2.3"]
+    who = {"73.1.2.3": "AS7922 Comcast", "172.56.1.1": "AS21928 T-Mobile"}
+    monkeypatch.setattr(line, "_get", lambda u: json.dumps({"org": who[u.split("/")[3]]}) if "ipinfo" in u else f"ip={ip[0]}")
+
+    def over(x):
+        ip[0] = x
+        engine.line.look()
+
+    path, limit = f"/api/repos/{rid}/offsite", f"/api/repos/{rid}/offsite/limit"
+    base = {"kind": "folder", "path": str(tmp / "far"), "mbit": 16}
+    a("PUT", path, {**base, "line": "stop", "proof": a.proof(db)})
+    assert db.setting("line")["name"] == "Comcast" and offsite.line_used(engine) == line.IDLE
+    assert (a("GET", path)["rules"], a("GET", path)["second"]) == (True, False) and a("GET", "/api/line")["now"] == "Comcast"
+
+    # It fails over in the middle of a copy that somebody started by hand.
+    n = a("POST", path + "/copy")["run"]
+    while not engine.active[n].stats["done"]:
+        time.sleep(0.05)
+    assert offsite.line_used(engine) == line.BUSY
+    over("172.56.1.1")
+    finish(db, engine, n)
+    assert "over another line now, T-Mobile" in str(a("GET", f"/api/runs/{n}")["log"])
+    o = a("GET", path)
+    assert o["second"] and o["waiting"] > 0 and o["other_line"] and "T-Mobile" in o["line_why"]
+    offsite.tick(engine, time.time())
+    offsite.after_job(engine, rid)
+    assert not offsite.running(engine, rid)
+    assert "Override the limit" in str(a("POST", path + "/copy", {}, 409))
+
+    # Somebody lets it go over that line all the same, but only a little faster than nothing, and then it fails back.
+    a("POST", limit, {"ignore": "run", "mbit": 8})
+    offsite.tick(engine, time.time())
+    assert not offsite.running(engine, rid), "another speed is not another line"
+    a("POST", limit, {"ignore": "run", "mbit": 8, "line": True})
+    offsite.tick(engine, time.time())
+    n = db.setting(f"offsite_state:{rid}")["run"]
+    assert n in engine.active
+    a("POST", limit, {"ignore": "no"})
+    finish(db, engine, n)
+    assert a("GET", path)["waiting"] > 0, "taken back, so it stops again"
+    over("73.1.2.3")
+    db.set_setting(f"offsite:{rid}", {**db.setting(f"offsite:{rid}"), "mbit": 0})
+    offsite.tick(engine, time.time())
+    finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
+    assert a("GET", path)["waiting"] == 0 and read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+
+    # Or slower instead of not at all.
+    a("PUT", path, {**base, "line": "slow", "line_mbit": 5, "proof": a.proof(db)})
+    assert a("GET", path)["limit"] == 16
+    over("172.56.1.1")
+    assert a("GET", path)["limit"] == 5
+    a("POST", limit, {"ignore": "hours", "mbit": 0})
+    assert a("GET", path)["limit"] == 5, "full speed was meant for the main line"
+    a("POST", limit, {"ignore": "hours", "mbit": 0, "line": True})
+    assert a("GET", path)["limit"] == 0
+    a("PUT", path, {**base, "line": "stop", "line_main": True, "proof": a.proof(db)})
+    assert db.setting("line")["name"] == "T-Mobile" and not a("GET", path)["second"], "the main line is another one now"
+
+
 def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch):
     db, engine, a, tmp, rid, repo, add = seeded(world)
     data = {p: add(p) for p in ("p1", "p2")}

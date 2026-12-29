@@ -458,7 +458,7 @@ def _settings(engine, cfg: dict) -> dict:
     key = f"offsite:{cfg.get('slot', cfg['repo'])}"
     until, now = _fresh.get(key, (0.0, cfg))
     if time.monotonic() >= until:
-        now = engine.db.setting(key) or cfg
+        now = {**(engine.db.setting(key) or cfg), "second": engine.line.second()}
         _fresh[key] = (time.monotonic() + 1, now)
     return now
 
@@ -743,7 +743,7 @@ def compare(engine, run, repo, cfg: dict, hours=None) -> None:
 
     def check() -> None:
         run.check()
-        if naspower.copy_off(engine.db, cfg.get("slot", cfg["repo"]), cfg):
+        if naspower.copy_off(engine.db, cfg.get("slot", cfg["repo"]), cfg) or line_off(engine, _settings(engine, cfg)):
             raise Paused
         if hours and not hours():
             raise OffsiteError("The hours for copying ended before everything was compared. Allow more hours, or choose Compare both "
@@ -788,6 +788,13 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     if running(engine, at):
         raise OffsiteError("The offsite copy is already running")
     rid = _repo_of(at)
+    if what in ("copy", "check") and cfg.get("line", "any") != "any":
+        engine.line.fresh()
+        if line_off(engine, cfg):
+            if what == "copy":
+                engine.db.set_setting(f"offsite_next:{at}", time.time())
+            raise OffsiteError(f"{other_line(engine)} {'The copy starts by itself then.' if what == 'copy' else ''} "
+                               "To do it now anyway, press Override the limit.".replace("  ", " "))  # fmt: skip
     repo = engine.repo(rid)
     name = engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
     # Somebody who starts it by hand wants it now, whatever the hours are.
@@ -797,7 +804,10 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
 
     def hours() -> bool:
         """Whether it may go on now. A person can start it at any hour, but not keep a NAS from switching off."""
-        return not naspower.copy_off(engine.db, str(at), cfg) and (not timed or allowed(_settings(engine, cfg), time.time()))
+        now = _settings(engine, cfg)
+        if naspower.copy_off(engine.db, str(at), cfg) or line_off(engine, now):
+            return False
+        return not timed or allowed(now, time.time())
 
     def note(**kw) -> None:
         engine.db.set_setting(key, {**(engine.db.setting(key) or {}), **kw})
@@ -820,7 +830,8 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
                 _persist(run, lambda: compare(engine, run, repo, cfg, hours), hours)
             except Paused:
                 note(checked=before)
-                run.log("The NAS is being switched off, so this comparison stopped. It starts anew the next time.", "warning")
+                why = other_line(engine) if line_off(engine, _settings(engine, cfg)) else "The NAS is being switched off."
+                run.log(f"{why} So this comparison stopped. It starts anew the next time.", "warning")
             return
         run.stats.update(rules(_settings(engine, cfg), time.time()))  # known before the first file goes out
         asof = time.time()  # what is backed up from now on waits for the next copy
@@ -828,8 +839,14 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
             result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours), hours)
         except Paused:
             left = max(0, run.stats.get("total", 0) - run.stats["done"])
-            nas = naspower.copy_off(engine.db, str(at), cfg) or allowed(cfg, time.time())  # allowed: it is back already
-            note(waiting=left, nas=nas)
+            off = naspower.copy_off(engine.db, str(at), cfg)
+            line = not off and line_off(engine, _settings(engine, cfg))
+            nas = off or (not line and allowed(cfg, time.time()))  # allowed: it is back already
+            note(waiting=left, nas=nas, other_line=line)
+            if line:
+                engine.db.set_setting(f"offsite_next:{at}", time.time())  # as soon as the main line is back
+                run.log(f"{other_line(engine)} The copy stopped with {left / 1e9:.1f} GB to go. The rest follows then.", "warning")
+                return
             if nas:
                 engine.db.set_setting(f"offsite_next:{at}", time.time())  # as soon as the NAS is back
                 run.log(f"The NAS is being switched off, with {left / 1e9:.1f} GB to go. The rest follows when it is back.")
@@ -854,6 +871,15 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     return r
 
 
+def other_line(engine) -> str:
+    x = engine.line.about()
+    if x["steady"]:
+        return f"The main internet line, {x['main']}, is back. Copies wait two minutes to see that it stays."
+    if x["lost"]:
+        return "This server cannot find out which internet line is in use, so copies wait for the main one."
+    return f"The internet runs over another line now, {x['now']}. Copies wait until the main one, {x['main']}, is back."
+
+
 def _minutes(clock: str) -> int:
     return int(clock[:2]) * 60 + int(clock[3:])
 
@@ -867,9 +893,29 @@ def overridden(cfg: dict, now: float) -> bool:
     return free < 0 or free > now
 
 
+def _elsewhere(cfg: dict, now: float) -> bool:
+    """Whether the internet runs over another line than the main one, and nobody said that this does not matter."""
+    return bool(cfg.get("second") and not (cfg.get("free_line") and overridden(cfg, now)))
+
+
+def line_off(engine, cfg: dict) -> bool:
+    """Whether this copy has to wait until the main internet line is back."""
+    return cfg.get("line") == "stop" and _elsewhere({**cfg, "second": engine.line.second()}, time.time())
+
+
+def line_used(engine) -> int | None:
+    """How often to look which line is in use, if any copy wants to know."""
+    from .line import BUSY, IDLE
+
+    want = [at for r in engine.db.q("SELECT id FROM repos") for at in slots(engine.db, r["id"])
+            if (c := engine.db.setting(f"offsite:{at}") or {}).get("enabled") and c.get("line", "any") != "any"]  # fmt: skip
+    return (BUSY if any(running(engine, at) for at in want) else IDLE) if want else None
+
+
 def rules(cfg: dict, now: float) -> dict:
     """What a running copy shows about its limits: whether there are any, what holds now, and what would hold without the override."""
-    return {"rules": bool(cfg.get("mbit") or cfg.get("from")), "over": overridden(cfg, now), "limit": limit(cfg, now),
+    some = cfg.get("mbit") or cfg.get("from") or cfg.get("line", "any") != "any"
+    return {"rules": bool(some), "over": overridden(cfg, now), "limit": limit(cfg, now),
             "held": limit({**cfg, "free": 0}, now)}  # fmt: skip
 
 
@@ -889,6 +935,8 @@ def allowed(cfg: dict, now: float) -> bool:
 
 def limit(cfg: dict, now: float) -> int:
     """The highest speed at this moment, in Mbit/s. 0 is none."""
+    if cfg.get("line") == "slow" and _elsewhere(cfg, now):
+        return min(limit({**cfg, "second": False}, now) or 1 << 30, int(cfg.get("line_mbit") or 10))
     most = int(cfg.get("mbit") or 0)
     if overridden(cfg, now):
         return int(cfg.get("free_mbit") or 0)
@@ -1018,6 +1066,9 @@ def after_job(engine, rid: int) -> None:
         if not allowed(cfg, time.time()):
             engine.db.set_setting(f"offsite_next:{at}", opens(cfg, time.time()))
             continue
+        if line_off(engine, cfg):
+            engine.db.set_setting(f"offsite_next:{at}", time.time())
+            continue
         try:
             start(engine, at, "scheduler")
         except OffsiteError:  # such as one that is still running, which does not have the new backups
@@ -1034,6 +1085,8 @@ def tick(engine, now: float) -> None:
             continue
         if naspower.copy_off(engine.db, at, cfg):
             continue  # what is due starts when the NAS is back
+        if line_off(engine, cfg):
+            continue  # or when the main internet line is back
         key = f"offsite_next:{at}"
         due = engine.db.setting(key)
         st = engine.db.setting(f"offsite_state:{at}") or {}
@@ -1084,8 +1137,12 @@ def status(engine, at: int | str) -> dict:
     st = engine.db.setting(f"offsite_state:{at}") or {}
     last = engine.db.one("SELECT id,status,error,started,ended FROM runs WHERE id=?", st["run"]) if st.get("run") else None
     linked = {"link": link.state(at, cfg, st.get("why", ""))} if cfg.get("enabled") and cfg["kind"] == "link" else {}
-    known = {k: st.get(k) for k in ("done", "space", "checked", "holds", "waiting", "nas", "speed")}
+    known = {k: st.get(k) for k in ("done", "space", "checked", "holds", "waiting", "nas", "other_line", "speed")}
     to = {"to": place(cfg), "machine": machine(cfg)} if cfg.get("enabled") else {}
+    if cfg.get("enabled") and cfg.get("line", "any") != "any":
+        cfg = {**cfg, "second": engine.line.second()}
+        if cfg["second"]:
+            cfg["line_why"] = other_line(engine)
     now = rules(cfg, time.time()) if cfg.get("enabled") else {}
     return {**cfg, **now, "n": number(str(at)), **to, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
             "next": engine.db.setting(f"offsite_next:{at}")}  # fmt: skip

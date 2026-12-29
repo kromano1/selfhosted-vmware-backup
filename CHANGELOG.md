@@ -2,6 +2,12 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.16.0
+
+- An offsite copy can stay off a second internet line. If your router fails over, the copy stops within about half a minute and carries on when the main line is back, or goes on slower. Choose it in the settings of the copy, under When.
+- Your main line is recognized by its provider, or by its address if that is fixed. The provider comes from ipinfo.io, which is asked only when your address changes. Nothing is asked until you turn this on.
+- Override the limit can let a copy use the second line all the same, for that copy or for some hours.
+
 ## 1.15.1
 
 - Override the limit is now always there for an offsite copy with a speed limit or hours, on the copy and in its progress window. Before, it was hidden while the limit did not hold the copy back.

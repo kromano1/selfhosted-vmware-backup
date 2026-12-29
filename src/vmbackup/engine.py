@@ -25,6 +25,7 @@ from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
 from .guestfs import GuestFS, GuestFSError, clean_path
+from .line import Line
 from .machine import Machine
 from .policy import keep_points, named, next_run, takes
 from .repository import (
@@ -373,6 +374,7 @@ class Engine:
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
         self.machine = Machine(self, state)
+        self.line = Line(db)
         self.pin = ""  # of the console's certificate, for programs that talk to it
         self.ports: tuple[int, ...] = (443,)  # what the console answers on, the main one first
         self.agents = AgentHub(self)

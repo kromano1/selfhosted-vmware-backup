@@ -47,6 +47,7 @@ from .auth import ROLES, Auth, AuthError
 from .db import Database
 from .engine import Engine, EngineError, RepositoryAway
 from .guestfs import GuestFSError
+from .line import MAIN, LineError
 from .policy import next_run
 from .repository import Repository, RepositoryError, check_passphrase
 from .vsphere import VSphereError, fetch_fingerprint, msg
@@ -465,6 +466,10 @@ class OffsiteIn(M):
     slow_mbit: Annotated[int, Field(ge=1, le=100000)] = 50
     check_days: Annotated[int, Field(ge=0, le=365)] = 30
     keep_days: Annotated[int, Field(ge=1, le=3650)] | None = None  # None: the general default
+    line: Literal["any", "stop", "slow"] = "any"  # while the internet runs over another line than the main one
+    line_mbit: Annotated[int, Field(ge=1, le=100000)] = 10
+    line_by: Literal["provider", "address"] = "provider"  # how to recognize the main line, for all copies
+    line_main: bool = False  # the line in use now is the main one
     proof: Proof
 
 
@@ -478,6 +483,7 @@ class Override(M):
     hours: Annotated[int, Field(ge=1, le=168)] = 4
     mbit: Annotated[int, Field(ge=0, le=100_000)] = 0  # the speed until then. 0 is as fast as it goes
     past: bool = False  # also outside the hours for copying
+    line: bool = False  # also over another internet line than the main one
 
 
 class Bring(M):
@@ -535,6 +541,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
                         (instant.InstantError, 409), (offsite.OffsiteError, 409), (directory.DirectoryError, 409), (link.LinkError, 409),
+                        (LineError, 409),
                         (update.UpdateError, 409), (alerts.AlertError, 409),
                         (storage.StorageError, 409), (apps.AppError, 400), (AgentError, 400)):  # fmt: skip
 
@@ -1144,13 +1151,20 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         old = db.setting(f"offsite:{rid}") or {}
         if not b.enabled:
             return guarded(req, u, "turn off offsite copy", str(rid), {"id": rid, "n": n}) if old.get("enabled") else {"ok": True}
-        cfg = {**b.model_dump(exclude={"proof", "share", "tail_key", "site"}, by_alias=True), "repo": rid, "slot": at}
+        apart = {"proof", "share", "tail_key", "site", "line_by", "line_main"}
+        cfg = {**b.model_dump(exclude=apart, by_alias=True), "repo": rid, "slot": at}
         if bool(b.from_) != bool(b.until):
             raise HTTPException(400, "Enter both times, from and until")
         if b.vms == "all":
             cfg["vm_keys"] = []
         elif not b.vm_keys:
             raise HTTPException(400, "Choose at least one VM")
+        if b.line != "any":
+            if b.line_main or not db.setting(MAIN):
+                engine.line.learn(b.line_by)
+                log(req, u, "main internet line", f"{engine.line.name or 'unknown provider'}, {engine.line.ip}")
+            else:
+                engine.line.recognize(b.line_by)
         if b.kind == "link":
             r = _link(at, cfg, old, req, u, tail_key=b.tail_key)
             _forget(at, {**old, "kind": "" if old.get("kind") == "link" else old.get("kind")})
@@ -1237,6 +1251,13 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         log(req, u, "offsite keys shown", str(rid))
         return {"ok": True, "setup": {"text": _paste(at, cfg), "lan": storage.own_address()}}
 
+    @app.get("/api/line")
+    def internet_line(u=Admin):
+        """Asked when somebody opens the choice, not before: it makes this server ask others for its address."""
+        engine.line.fresh()
+        main = db.setting(MAIN) or {}
+        return {**engine.line.about(), "ip": engine.line.ip, "by": main.get("by", "provider"), "main_ip": main.get("ip", "")}
+
     @app.get("/api/repos/{rid}/offsite")
     def offsite_status(rid: int, u=View, n: int = Nth):
         return offsite.status(engine, offsite.slot(rid, n))
@@ -1273,7 +1294,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if b.ignore == "always" and "admin" not in ROLES[u["role"]]:
             raise HTTPException(403, "Only an administrator can override the limit for good. You can do it for some hours.")
         until = {"run": offsite.ONCE, "hours": time.time() + b.hours * 3600, "always": offsite.ALWAYS}.get(b.ignore, 0)
-        cfg.update(free=until, free_mbit=b.mbit, free_past=b.past)
+        cfg.update(free=until, free_mbit=b.mbit, free_past=b.past, free_line=b.line)
         db.set_setting(f"offsite:{at}", cfg)
         offsite.forget(at)
         speed = f"at most {b.mbit} Mbit/s" if b.mbit else "full speed"
@@ -1282,9 +1303,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                  "always": f"Speed limit overridden from now on: {speed}"}[b.ignore]  # fmt: skip
         if run:
             with run._m:
-                run.stats.update(offsite.rules(cfg, time.time()))
+                run.stats.update(offsite.rules({**cfg, "second": engine.line.second()}, time.time()))
             run.log(f"{words}, chosen by {u['name']}")
-        elif b.past and until and st.get("waiting"):
+        elif (b.past or b.line) and until and st.get("waiting"):
             db.set_setting(f"offsite_next:{at}", time.time())  # what the hours cut off goes on now
         log(req, u, "offsite speed limit", f"repository {rid}: {words}")
         return {"ok": True}
