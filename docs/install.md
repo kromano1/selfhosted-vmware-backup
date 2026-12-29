@@ -32,7 +32,7 @@ Two other ways, both with the VM off:
 - **Disk** holds Ubuntu, two versions of this program and an index of about 160 MB for each TB of stored backups. Leave room for the files you download, which are packed here first, and for what a VM writes while it runs straight from a backup. The backups themselves go to your NAS.
 - **Network:** 10 Gbit/s between this VM and the NAS is worth having. At 1 Gbit/s the network allows about 110 MB per second of new data.
 
-**Is it enough?** The **Server** page in the console shows processor, memory, network and disk use, live and over the last month, together with the backups that ran. It says so when the processor was the limit, memory was short or the disk is nearly full.
+**Is it enough?** The **Server resources** page in the console shows processor, memory, network and disk use, live and over the last month, together with the backups that ran. It says so when the processor was the limit, memory was short or the disk is nearly full.
 
 **Hardware virtualization.** To look inside a backup safely, this server starts a tiny isolated VM of its own. Without hardware virtualization that takes one to three minutes, with it a few seconds. Shut this VM down, choose **Edit Settings > CPU** in vCenter, and tick **Expose hardware assisted virtualization to the guest OS**. `ls /dev/kvm` on the server shows whether it is on.
 

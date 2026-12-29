@@ -264,7 +264,7 @@ function codes(list) {
 }
 
 // ---------------------------------------------------------------- frame
-const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["server", "Server"], ["settings", "Settings", "admin"]];
+const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["server", "Server resources"], ["settings", "Settings", "admin"]];
 function showUpdate() {
   const b = $('[data-page="settings"]'); $(".new", b || document)?.remove();
   if (b && me.update) b.append(h("span.new", { title: `Version ${me.update} is available` }, "Update"));
@@ -940,15 +940,18 @@ function meter(p, label = "Progress") {
   return h("div.meter", { role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(p), "aria-label": label }, i);
 }
 // For a table: a small bar with the essentials under it.
+// Terabytes with two decimals, or a long copy seems to stand still.
+const amount = (n) => n >= 1e12 && n < 1e14 ? `${(n / 1e12).toFixed(2)} TB` : fmt(n);
 function mini(d) {
   const p = percent(d); if (p == null && !d.done) return d.now ? h("div.small.quiet", null, d.now) : null;
-  return h("div.mini", null, meter(p), h("div.small.quiet", null, [p == null ? `${fmt(d.done)} so far` : `${Math.round(p)}%`, d.vms > 1 && `VM ${Math.min(d.vms, Math.max(1, d.items.length))} of ${d.vms}`, d.paused && !d.stopping && `continues by itself around ${at(d.paused.until)}`, d.speed != null && `${fmt(d.speed)}/s`, d.left != null && !(d.more && d.vms > 1) && `${d.left < 60 ? "" : "about "}${span(d.left)} left`].filter(Boolean).join(", ")));
+  const known = p != null && d.done > 0 && d.total > 100; // a small total counts things, not bytes
+  return h("div.mini", null, meter(p), known && h("div.small", null, d.more ? `${amount(d.done)} done so far` : `${amount(d.done)} done, ${amount(Math.max(0, d.total - d.done))} to go`), h("div.small.quiet", null, [p == null ? `${fmt(d.done)} so far` : `${Math.round(p)}%`, d.vms > 1 && `VM ${Math.min(d.vms, Math.max(1, d.items.length))} of ${d.vms}`, d.paused && !d.stopping && `continues by itself around ${at(d.paused.until)}`, d.speed != null && `${fmt(d.speed)}/s`, d.left != null && !(d.more && d.vms > 1) && `${d.left < 60 ? "" : "about "}${span(d.left)} left`].filter(Boolean).join(", ")));
 }
 // For a window about one run: everything that is known.
 function gauge(r) {
   const s = r.stats, p = percent(s), items = s.items || [], over = items.filter((i) => i.status !== "running").length, bytes = s.total > 100 || !s.total;
   const facts = [
-    p != null && ["Done", `${p < 10 ? p.toFixed(1) : Math.round(p)}%`, bytes && (s.more ? `${fmt(s.done)} so far` : `${fmt(s.done)} of ${fmt(s.total)}`)], p == null && s.done > 0 && ["Done", fmt(s.done), "so far"],
+    p != null && ["Done", `${p < 10 ? p.toFixed(1) : Math.round(p)}%`, bytes && (s.more ? `${amount(s.done)} so far` : [`${amount(s.done)} of ${amount(s.total)}`, h("br"), `${amount(Math.max(0, s.total - s.done))} to go`])], p == null && s.done > 0 && ["Done", fmt(s.done), "so far"],
     s.speed != null && ["Speed", `${fmt(s.speed)}/s`, s.limit > 0 ? `${s.over ? "Override, held" : "Held"} to ${s.limit} Mbit/s` : s.over && s.held > 0 ? `Override, instead of ${s.held} Mbit/s` : s.elapsed > 30 && (s.work || 0) + s.done > 0 && `${fmt(((s.work || 0) + s.done) / s.elapsed)}/s on average`],
     s.left != null ? ["Time left", span(s.left), `Ready around ${clock(s.left)}${s.more ? ", for what has started so far" : ""}`] : p != null && !s.paused && !s.stopping && ["Time left", "Working it out", "Known after a few seconds"],
     s.elapsed != null && ["Running for", took(s.elapsed), s.step ? `Step ${s.step} of ${s.of}` : null],
@@ -1405,7 +1408,7 @@ VIEWS.server = async () => {
   again(period === "live" ? 5000 : 60000);
   const at = PERIODS.find((s) => s[0] === period)[1].toLowerCase(), few = x.points.length < 2;
   return [
-    top("Server", `${x.name}, the machine that this console and your backups run on`),
+    top("Server resources", `${x.name}, the machine that this console and your backups run on`),
     h("dl.facts", null,
       fact("Processor", l ? part(l.cpu) : "Measuring", `${plural(x.cores, "vCPU")}${l ? `, ${part(l.own_cpu)} by the backup software` : ""}`),
       fact("Memory", l ? `${part(100 * l.mem / l.total)}` : "Measuring", l && `${ram(l.mem)} of ${ram(l.total)}, ${ram(l.own_mem)} by the backup software`),
