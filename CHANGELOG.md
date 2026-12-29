@@ -2,6 +2,10 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.17.0
+
+- Email alerts can bring the details as a CSV file, with HTML or with plain text: a row for each VM with its result, reason, size and duration, or its newest backup in the summary.
+
 ## 1.16.0
 
 - An offsite copy can stay off a second internet line. If your router fails over, the copy stops within about half a minute and carries on when the main line is back, or goes on slower. Choose it in the settings of the copy, under When.

@@ -28,7 +28,9 @@ Set these up in the console under **Settings > Alerts > Add an alert**. Each ser
 
 Restores are not reported, because somebody is watching them. Moving a started VM to storage is, because it goes on in the background.
 
-**An email can look the way you want.** Its subject can hold `{title}` (what happened), `{status}`, `{server}`, `{date}` and `{time}`, for example `{status}: {title}`. The email itself is formatted with colors and a table, plain text, or one short line for a phone or an address that turns email into text messages.
+**An email can look the way you want.** Its subject can hold `{title}` (what happened), `{status}`, `{server}`, `{date}` and `{time}`, for example `{status}: {title}`. The email itself is HTML with colors and a table, plain text, or one short line for a phone or an address that turns email into text messages.
+
+HTML and plain text can come with **the details as a CSV file**, for a spreadsheet or a ticket system. After a backup it has a row for each VM: result, reason, full or incremental, consistency, size, newly stored data and duration. With the summary it has the newest backup of each VM. *Leave out names and details* leaves them out of the file too.
 
 If a service does not answer, the server tries twice more within about half a minute. The page shows when each alert last worked, and the reason if it did not. An alert that fails never holds up a backup or the other alerts.
 

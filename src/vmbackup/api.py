@@ -1777,25 +1777,23 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def alert_list(u=Admin):
         return alerts.public(db)
 
-    def try_alert(c: dict, fields: dict) -> None:
-        title, text = report.summary(engine, 1)
+    def test_message() -> dict:
+        rows: list = []
+        title, text = report.summary(engine, 1, rows)
         lines = ["This is a test from your backup server. This is how things are now:", "", *text.split("\n")]
-        alerts.deliver(c, fields, alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title)), 1)
+        return alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title), rows=rows)
 
     @app.post("/api/alerts/try")
     def alert_try(b: AlertDraft, req: Request, u=Admin):
         """Test what is in the form, before it is saved."""
         c = alerts.draft(db, b.model_dump(), b.id)
         log(req, u, "alert test", f"{c['name']} ({c['kind']})")
-        try_alert(c, c["all"])
+        alerts.deliver(c, c["all"], test_message(), 1)
         return {"ok": True}
 
     @app.post("/api/alerts/test")
     def alert_test(req: Request, u=Admin, id: str = ""):
-        title, text = report.summary(engine, 1)
-        lines = ["This is a test from your backup server. This is how things are now:", "", *text.split("\n")]
-        m = alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title))
-        done = alerts.send(db, m, only=id or None)
+        done = alerts.send(db, test_message(), only=id or None)
         if not done:
             raise EngineError("Add an alert first")
         log(req, u, "alert test", ", ".join(r["name"] for r in done))

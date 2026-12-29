@@ -648,7 +648,13 @@ class Engine:
             ("Took", report.span(time.time() - started)), ("Read", size(stats["read"]) if stats["read"] else ""),
             ("Newly stored", size(stats["stored"]) if stats["stored"] else ""), ("Repository", stats.get("repo", "")),
         ]  # fmt: skip
-        m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}")
+        rows = [["Machine", "Result", "Details", "Backup", "Consistency", "Size in GB", "Newly stored in GB", "Seconds", "Task", "Started"]]
+        big = lambda n: "" if n is None else round(n / 1e9, 2)  # noqa: E731
+        rows += [[i["name"], alerts.STATUS.get(i["status"], i["status"]), i.get("error", ""),
+                  {True: "Incremental", False: "Full"}.get(i.get("incremental"), ""), i.get("consistency", ""), big(i.get("size")),
+                  big(i.get("stored")), "" if i.get("seconds") is None else round(i["seconds"]), title,
+                  time.strftime("%Y-%m-%d %H:%M", time.localtime(started))] for i in items]  # fmt: skip
+        m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}", rows=rows if items else ())
         try:
             for r in alerts.send(self.db, m, before):
                 if r["error"]:

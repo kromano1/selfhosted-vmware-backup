@@ -155,10 +155,16 @@ def problems(f: dict, now: float) -> list[str]:
     return out
 
 
-def summary(engine, days: int) -> tuple[str, str]:
+def summary(engine, days: int, rows: list | None = None) -> tuple[str, str]:
+    """Title and text. With a list for rows, that gets one line for each VM."""
     now = time.time()
     f = facts(engine, now - days * DAY)
     bad, vms = problems(f, now), f["vms"]
+    if rows is not None and vms:
+        rows.append(["Machine", "Result", "Newest backup", "In a job"])
+        rows += [[v["name"], "Not in any job" if not v["covered"] else "Backup is late" if is_late(v, now) else "OK",
+                  time.strftime("%Y-%m-%d %H:%M", time.localtime(v["last"])) if v["last"] else "Never",
+                  "Yes" if v["covered"] else "No"] for v in vms]  # fmt: skip
     good = sum(1 for v in vms if v["covered"] and not is_late(v, now))
     failed = [r for r in f["runs"] if r["status"] == "failed"]
     span = "24 hours" if days == 1 else f"{days} days"
@@ -206,8 +212,9 @@ def tick(engine, now: float) -> None:
         return
     engine.db.set_setting("reported", str(today.date()))
     try:
-        title, text = summary(engine, 1 if how == "daily" else 7)
-        for r in alerts.send(engine.db, alerts.message(title, "summary", text.split("\n"), tone=tone(title))):
+        rows: list = []
+        title, text = summary(engine, 1 if how == "daily" else 7, rows)
+        for r in alerts.send(engine.db, alerts.message(title, "summary", text.split("\n"), tone=tone(title), rows=rows)):
             if r["error"]:
                 print(f"The summary to {r['name']} was not sent. {r['error']}", flush=True)
     except Exception as e:  # noqa: BLE001 - a broken mail server must not stop the scheduler

@@ -6,7 +6,9 @@ because whoever has a webhook address can post to it. One channel that fails nev
 
 from __future__ import annotations
 
+import csv
 import html
+import io
 import json
 import re
 import smtplib
@@ -104,7 +106,7 @@ def clean(kind: str, given: dict, old: dict | None = None) -> dict:
             raise AlertError("The subject is one line of at most 200 characters")
         if bad := [x for x in re.findall(r"\{([^{}]*)\}", out["subject"]) if x not in WORDS]:
             raise AlertError(f"The subject has {{{bad[0]}}}, which means nothing here. Use {', '.join(f'{{{x}}}' for x in WORDS)}.")
-        if out["body"] not in ("", "html", "text", "short"):
+        if out["body"] not in ("", "html", "html_csv", "csv", "text", "short"):
             raise AlertError("Choose what the email looks like")
     if kind == "pagerduty" and out["region"] not in ("", "us", "eu"):
         raise AlertError("Choose the US or the EU")
@@ -486,6 +488,20 @@ def page(m: dict) -> str:
     )
 
 
+def sheet(m: dict) -> str:
+    """The message as a CSV file: a line for each machine, or one line if it is not about machines."""
+    rows = m.get("rows") or [["What", "Result", "Details", *(k for k, _ in m["facts"])],
+                             [m["title"], STATUS.get(m["status"], m["status"]), " ".join(x for x in m["lines"] if x.strip()),
+                              *(v for _, v in m["facts"])]]  # fmt: skip
+
+    def safe(x):  # a spreadsheet would run a name that starts like a formula
+        return f"'{x}" if isinstance(x, str) and x.startswith(("=", "+", "-", "@", "\t", "\r")) else "" if x is None else x
+
+    out = io.StringIO()
+    csv.writer(out).writerows([safe(x) for x in r] for r in rows)
+    return out.getvalue()
+
+
 def _email(f, m, c):
     e = EmailMessage()
     e["Subject"] = subject(f.get("subject", ""), m)
@@ -493,8 +509,11 @@ def _email(f, m, c):
     look = f.get("body") or "text"  # as it was before there was a choice
     first = [x for x in m["lines"] if x.strip()][:1]
     e.set_content(cut(". ".join([m["title"], *first]), 160) if look == "short" else plain(m) or m["title"])
-    if look == "html":
+    if look in ("html", "html_csv"):
         e.add_alternative(page(m), subtype="html")  # beside the plain text, for programs that show only that
+    if look in ("csv", "html_csv"):
+        name = f"backup-{time.strftime('%Y-%m-%d-%H%M')}.csv"
+        e.add_attachment(sheet(m).encode("utf-8-sig"), maintype="text", subtype="csv", filename=name)
     tls = ssl.create_default_context()
     try:
         # Port 465 speaks TLS from the first byte; the others switch to it.
@@ -540,9 +559,12 @@ def telegram_chats(token: str) -> list[dict]:
     return [{"id": k, "name": v} for k, v in found.items()]
 
 
-def message(title: str, status: str, lines: list[str], facts: list[tuple[str, str]] = (), key: str = "", tone: str = "") -> dict:
+def message(title: str, status: str, lines: list[str], facts: list[tuple[str, str]] = (), key: str = "", tone: str = "",
+            rows: list[list] = ()) -> dict:  # fmt: skip
+    """rows is the same as a table, with the names of the columns first, for whoever wants a file of it."""
     return {"id": uuid.uuid4().hex, "title": title, "status": status, "lines": [x for x in lines], "key": key or title,
-            "facts": [(k, str(v)) for k, v in facts if v not in (None, "")], "tone": tone or TONE.get(status, "info")}  # fmt: skip
+            "facts": [(k, str(v)) for k, v in facts if v not in (None, "")], "tone": tone or TONE.get(status, "info"),
+            "rows": [list(r) for r in rows]}  # fmt: skip
 
 
 def wants(c: dict, status: str, before: str = "") -> bool:
@@ -558,9 +580,9 @@ def wants(c: dict, status: str, before: str = "") -> bool:
 def deliver(c: dict, fields: dict, m: dict, tries: int = 3) -> None:
     """Send one message to one channel, or say in plain words why that did not work."""
     if c["brief"] and m["status"] in BRIEF:
-        m = {**m, "title": BRIEF[m["status"]], "lines": ["Open the console for the details."], "facts": []}
+        m = {**m, "title": BRIEF[m["status"]], "lines": ["Open the console for the details."], "facts": [], "rows": []}
     elif c["brief"]:
-        m = {**m, "lines": ["Open the console for the details."], "facts": []}
+        m = {**m, "lines": ["Open the console for the details."], "facts": [], "rows": []}
     for n in range(tries):
         try:
             SEND[c["kind"]](fields, m, c)

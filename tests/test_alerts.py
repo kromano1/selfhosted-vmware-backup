@@ -1,5 +1,7 @@
 """Alert services are stood in for by a small local web server that records what it is sent."""
 
+import csv
+import io
 import json
 import threading
 import urllib.parse
@@ -295,7 +297,7 @@ def test_email(db, monkeypatch, port):
     assert m["Subject"] == "[VMware Backup] Nightly failed" and m["From"] == "a@example.net" and "web_01" in m.get_content()
 
 
-@pytest.mark.parametrize("look", ["html", "text", "short", ""])
+@pytest.mark.parametrize("look", ["html", "text", "short", "", "csv", "html_csv"])
 def test_subject_and_look_of_an_email(db, monkeypatch, look):
     sent = []
 
@@ -320,13 +322,31 @@ def test_subject_and_look_of_an_email(db, monkeypatch, look):
     else:
         assert "db_02" in text and "5 min" in text
     page = e.get_body(("html",))
-    assert (page is not None) == (look == "html")
+    assert (page is not None) == look.startswith("html")
+    files = list(e.iter_attachments())
+    assert len(files) == look.endswith("csv")
+    if files:
+        assert files[0].get_content_type() == "text/csv" and files[0].get_filename().endswith(".csv")
+        rows = list(csv.reader(io.StringIO(files[0].get_payload(decode=True).decode("utf-8-sig"))))
+        assert rows[0] == ["What", "Result", "Details", "Took"]
+        assert rows[1:] == [["Nightly <b> failed", "Failed", "web_01: no space & more db_02: x", "5 min"]]
     if page:
         page = page.get_content()
         assert "Nightly &lt;b&gt; failed" in page and "no space &amp; more" in page and "5 min" in page and "#c0362c" in page
     for bad, why in (("{job}", "means nothing here"), ("a\nBcc: x@y", "one line"), ("x" * 201, "one line")):
         with pytest.raises(alerts.AlertError, match=why):
             alerts.save(db, given("email", {**f, "subject": bad}))
+
+
+def test_the_csv_file(db, monkeypatch):
+    m = alerts.message("Nightly failed", "failed", ["x"], rows=[["Machine", "Size in GB"], ["=cmd()", 1.5], ['a "b", c', -2], ["-x", None]])
+    rows = list(csv.reader(io.StringIO(alerts.sheet(m))))
+    assert rows == [["Machine", "Size in GB"], ["'=cmd()", "1.5"], ['a "b", c', "-2"], ["'-x", ""]]
+    got = []
+    monkeypatch.setitem(alerts.SEND, "email", lambda f, m, c: got.append(alerts.sheet(m)))
+    c = {"kind": "email", "brief": True}
+    alerts.deliver(c, {}, m, 1)
+    assert "cmd" not in got[0] and "Open the console" in got[0], "no names in the file either"
 
 
 def test_settings_of_version_1_1_carry_over(db):
