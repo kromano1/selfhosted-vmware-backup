@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import goals, link, storage
+from . import goals, link, naspower, storage
 from .policy import next_run
 from .repository import RepositoryError
 
@@ -60,6 +60,7 @@ class Paused(Exception):
 
 STREAMS = 4
 MOST = 8  # files at a time, where a trial showed that it is faster
+_fresh: dict[str, tuple[float, dict]] = {}
 PACE = 60  # seconds of work in one batch, so that a pause or a new speed limit need not wait long
 # Minutes to wait before each new try. It starts over whenever some data got through.
 WAITS = (1, 2, 5, 10, 15, 30)
@@ -167,24 +168,29 @@ class Target:
         if cfg["kind"] in ("link", "ssh") and any(r.id == repo_id and r.plain for r in list(engine._repos.values())):
             self.base.append("--compress")  # the files are stored as they are, and the line is the slow part
         self.hold = None  # the run, if somebody can pause it
+        self.pace = None  # tells the speed limit of this moment, in Mbit/s
         self.root = root
         self.dest = f"{root}/{repo_id}"
 
-    def run(self, args: list[str], src: str, dst: str | None, tick=None, check=None, given: str = "") -> str:
-        cmd = [*self.base, *args, src] + ([dst] if dst else [])
+    def run(self, args: list[str], src: str, dst: str | None, tick=None, check=None, given: str = "", share=None) -> str:
+        """With "share", this is one of so many connections that together keep to the speed limit, also when either changes."""
         with tempfile.TemporaryFile("w+") as err, tempfile.TemporaryFile("w+") as names:
             names.write(given)
             names.seek(0)
             while True:
+                most = self._mine(share)
+                slow = [f"--bwlimit={most}K"] if most else []
+                cmd = [*self.base, *args, *slow, src] + ([dst] if dst else [])
                 p = subprocess.Popen(cmd, stdin=names, stdout=subprocess.PIPE, stderr=err, env=self.env, start_new_session=True)
                 try:
-                    out = self._follow(p, tick, check)
+                    out = self._follow(p, tick, check, (lambda most=most: self._mine(share) != most) if share else None)
                 except BaseException:
                     _end(p)
                     raise
                 if out is not None:
                     break
-                # Paused. A connection that is only held would be dropped, so it starts anew and goes on from what is there.
+                # Paused, or another speed limit. A connection that is only held would be dropped, so it starts anew and
+                # goes on from what is there.
                 _end(p)
                 check()  # comes back when the pause is over
                 for f in (names, err):
@@ -197,14 +203,21 @@ class Target:
             raise (LinkDown if dropped else OffsiteError)(self.explain(p.returncode, text))
         return "\n".join(out)
 
-    def _follow(self, p, tick, check) -> list[str] | None:
-        """Read what rsync says until it ends. It can be silent for hours, so look every second if it has to stop. None: paused."""
+    def _mine(self, share) -> int:
+        """The part of the speed limit for one connection, in KB a second. 0 is none."""
+        most = self.pace() if share and self.pace else 0
+        return max(1, most * 1000 // 8 // share()) if most else 0
+
+    def _follow(self, p, tick, check, stale=None) -> list[str] | None:
+        """Read what rsync says until it ends. It can be silent for hours, so look every second if it has to stop.
+
+        None: it is paused, or has to go on at another speed."""
         out: list[str] = []
         rest, fd, ear = b"", p.stdout.fileno(), select.poll()
         ear.register(fd, select.POLLIN)
         with p.stdout:
             while True:
-                if check and self.hold and self.hold.until:
+                if check and ((self.hold and self.hold.until) or (stale and stale())):
                     return None
                 if check:
                     check()
@@ -375,16 +388,22 @@ def _here(folder: Path) -> dict[str, os.stat_result]:
             if f.is_file() and not (f.name[0] == "." and f.name.endswith(".tmp"))}  # fmt: skip
 
 
-def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None, at_once: int = STREAMS) -> None:
+def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None, at_once: int = STREAMS,
+             busy: list[int] | None = None) -> None:  # fmt: skip
     """Send files over several connections at once, in batches that take about a minute."""
     left, lock, stop = deque(sizes.items()), threading.Lock(), threading.Event()
+    busy = [0] if busy is None else busy  # how many connections still have work
+    busy[0], rest = min(at_once, len(sizes)), [sum(sizes.values())]
 
     def batch(rate: float) -> list[str]:
-        room, out = max(rate * PACE, 4 * 64e6), []
+        out: list[str] = []
         with lock:
+            # Never more than a fair part of what is left, so that all of them finish at about the same time.
+            room = min(max(rate * PACE, 4 * 64e6), max(rest[0] / at_once, 16e6))
             while left and (not out or (room >= left[0][1] and len(out) < 512)):
                 name, size = left.popleft()
                 room -= size
+                rest[0] -= size
                 out.append(name)
         return out
 
@@ -407,6 +426,9 @@ def _streams(run, sizes: dict[str, int], sent: Count, send, hours=None, at_once:
         except BaseException:
             stop.set()  # the others stop as well, and what failed first is what gets reported
             raise
+        finally:
+            with lock:
+                busy[0] -= 1
 
     with ThreadPoolExecutor(at_once, thread_name_prefix="stream") as pool:
         jobs = [pool.submit(work) for _ in range(min(at_once, len(sizes)))]
@@ -431,6 +453,16 @@ def _space(t: Target, cfg: dict) -> list[int] | None:
     return None
 
 
+def _settings(engine, cfg: dict) -> dict:
+    """The settings of this copy as they are now. Hours and speed can be changed while it runs."""
+    key = f"offsite:{cfg.get('slot', cfg['repo'])}"
+    until, now = _fresh.get(key, (0.0, cfg))
+    if time.monotonic() >= until:
+        now = engine.db.setting(key) or cfg
+        _fresh[key] = (time.monotonic() + 1, now)
+    return now
+
+
 def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
     """Bring the other side up to date. Returns the free and total space there, if it is known, and what it then holds."""
     t = Target(engine, repo.id, cfg)
@@ -445,13 +477,19 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
     if not (repo.path / "vmbackup-repo.json").exists():
         raise OffsiteError("The repository itself is not available")
 
-    at_once = cfg.get("at_once", STREAMS)
+    at_once, busy = cfg.get("at_once", STREAMS), [0]
 
-    def speed() -> list[str]:
-        """Asked for each batch anew, because it can differ by the time of day."""
-        n = limit(cfg, time.time())
-        return [f"--bwlimit={max(1, n * 1000 // 8 // at_once)}K"] if n else []
+    def pace() -> int:
+        """Asked every second, because it can differ by the time of day, and somebody can change it while this runs."""
+        now, at = _settings(engine, cfg), time.time()
+        held = limit({**now, "free": 0}, at)
+        n = 0 if run.stats.get("full") else limit(now, at)
+        if (run.stats.get("limit"), run.stats.get("held")) != (n, held):
+            with run._m:
+                run.stats.update(limit=n, held=held)
+        return n
 
+    t.pace = pace
     copy = ["-t", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--chmod=D700,F600"]
     deep = f"offsite_repair:{_mark(repo.id, cfg)}"
     space = _space(t, cfg)
@@ -495,14 +533,14 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
         t.run(["-r", "--exclude=.partial", "--include=*/", "--exclude=*", "--chmod=D700"], f"{repo.path}/", f"{t.dest}/", None, run.check)
         if engine.db.setting(deep):  # a check found damage, which size alone does not reveal
             run.now("Comparing every file, because the last check found damage")
-            t.run([*copy, *speed(), "--checksum", "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/",
-                  sent.stream(), run.check, "\n".join(packs))  # fmt: skip
+            t.run([*copy, "--checksum", "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/",
+                  sent.stream(), run.check, "\n".join(packs), lambda: 1)  # fmt: skip
         else:
             run.now(f"Copying the data of {_many(len(fresh), 'new backup')} to {machine(cfg)}" if fresh else "Copying backup data")
             sizes = {n: packs[n].st_size for n in sorted(new, key=lambda n: packs[n].st_mtime)}
             _streams(run, sizes, sent, lambda names, tick, check: t.run(
-                [*copy, *speed(), "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names),
-                hours, at_once)  # fmt: skip
+                [*copy, "--files-from=-"], f"{repo.path}/packs/", f"{t.dest}/packs/", tick, check, names,
+                lambda: max(1, busy[0])), hours, at_once, busy)  # fmt: skip
         for part, words in (("settings", "the server's settings"), ("points", "the list of restore points")):
             if lists[part]:
                 run.now(f"Copying {words}")
@@ -702,6 +740,8 @@ def compare(engine, run, repo, cfg: dict, hours=None) -> None:
 
     def check() -> None:
         run.check()
+        if naspower.copy_off(engine.db, cfg.get("slot", cfg["repo"]), cfg):
+            raise Paused
         if hours and not hours():
             raise OffsiteError("The hours for copying ended before everything was compared. Allow more hours, or choose Compare both "
                                "sides when the NAS stays on for longer.")  # fmt: skip
@@ -749,13 +789,18 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     name = engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
     # Somebody who starts it by hand wants it now, whatever the hours are.
     cfg["at_once"] = ((engine.db.setting(key) or {}).get("speed") or {}).get("at_once", STREAMS)
-    cfg["by_hand"] = user != "scheduler"
-    hours = (lambda: allowed(cfg, time.time())) if user == "scheduler" and cfg.get("from") else None
+    _fresh.pop(f"offsite:{at}", None)
+    timed = user == "scheduler" and cfg.get("from")
+
+    def hours() -> bool:
+        """Whether it may go on now. A person can start it at any hour, but not keep a NAS from switching off."""
+        return not naspower.copy_off(engine.db, str(at), cfg) and (not timed or allowed(_settings(engine, cfg), time.time()))
 
     def note(**kw) -> None:
         engine.db.set_setting(key, {**(engine.db.setting(key) or {}), **kw})
 
     def work(run) -> None:
+        run.stats.update(on=rid, copy=number(str(at)), yields=what in ("copy", "check"))
         if what == "bring":
             _persist(run, lambda: bring(engine, run, rid, repo, cfg, points or []))
             return
@@ -766,17 +811,27 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
             note(speed=try_speed(run, repo, cfg, engine))
             return
         if what == "check":
+            before = (engine.db.setting(key) or {}).get("checked")
             note(checked=time.time())
-            _persist(run, lambda: compare(engine, run, repo, cfg, hours))
+            try:
+                _persist(run, lambda: compare(engine, run, repo, cfg, hours), hours)
+            except Paused:
+                note(checked=before)
+                run.log("The NAS is being switched off, so this comparison stopped. It starts anew the next time.", "warning")
             return
         asof = time.time()  # what is backed up from now on waits for the next copy
         try:
-            result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours))
+            result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours), hours)
         except Paused:
+            left = max(0, run.stats.get("total", 0) - run.stats["done"])
+            nas = naspower.copy_off(engine.db, str(at), cfg) or allowed(cfg, time.time())  # allowed: it is back already
+            note(waiting=left, nas=nas)
+            if nas:
+                engine.db.set_setting(f"offsite_next:{at}", time.time())  # as soon as the NAS is back
+                run.log(f"The NAS is being switched off, with {left / 1e9:.1f} GB to go. The rest follows when it is back.")
+                return
             then = opens(cfg, time.time())
             engine.db.set_setting(f"offsite_next:{at}", then)
-            left = max(0, run.stats.get("total", 0) - run.stats["done"])
-            note(waiting=left)
             run.log(f"The hours for copying are over, with {left / 1e9:.1f} GB to go. "
                     f"The rest follows {datetime.fromtimestamp(then):%A at %H:%M}.")  # fmt: skip
             return
@@ -800,9 +855,11 @@ def allowed(cfg: dict, now: float) -> bool:
 
 
 def limit(cfg: dict, now: float) -> int:
-    """The highest speed at this time of day, in Mbit/s. 0 is none. Who starts a copy by hand is not held back by the hours."""
-    most = int(cfg.get("mbit") or 0)
-    if cfg.get("outside") != "slow" or cfg.get("by_hand") or _inside(cfg, now):
+    """The highest speed at this moment, in Mbit/s. 0 is none."""
+    most, free = int(cfg.get("mbit") or 0), cfg.get("free") or 0
+    if free < 0 or free > now:  # somebody chose to ignore it, for good or until then
+        return 0
+    if cfg.get("outside") != "slow" or _inside(cfg, now):
         return most
     return min(most or 1 << 30, int(cfg.get("slow_mbit") or 50))
 
@@ -891,7 +948,7 @@ def bring(engine, run, rid: int, repo, cfg: dict, points: list[dict]) -> None:
     run.log(f"Fetched {got.total / 1e6:.1f} MB")
 
 
-def _persist(run, copy) -> None:
+def _persist(run, copy, hours=None) -> None:
     """Try again after a dropped connection. What was sent already is kept on the other side, so each try goes on from there."""
     tries = 0
     while True:
@@ -907,8 +964,12 @@ def _persist(run, copy) -> None:
             tries += 1
             run.log(f"{e} Trying again in {wait} min.", "warning")
             run.phase(f"The connection dropped. Trying again at {time.strftime('%H:%M', time.localtime(time.time() + wait * 60))}")
-            if run.cancel.wait(wait * 60):
-                run.check()
+            until = time.monotonic() + wait * 60
+            while (left := until - time.monotonic()) > 0:
+                if run.cancel.wait(min(5, left)):
+                    run.check()
+                if hours and not hours():
+                    raise Paused from None
 
 
 def running(engine, at: int | str) -> bool:
@@ -938,6 +999,8 @@ def tick(engine, now: float) -> None:
         if cfg["kind"] == "link" and not cfg.get("linked"):
             meet(engine, at, cfg)
             continue
+        if naspower.copy_off(engine.db, at, cfg):
+            continue  # what is due starts when the NAS is back
         key = f"offsite_next:{at}"
         due = engine.db.setting(key)
         st = engine.db.setting(f"offsite_state:{at}") or {}
@@ -988,8 +1051,9 @@ def status(engine, at: int | str) -> dict:
     st = engine.db.setting(f"offsite_state:{at}") or {}
     last = engine.db.one("SELECT id,status,error,started,ended FROM runs WHERE id=?", st["run"]) if st.get("run") else None
     linked = {"link": link.state(at, cfg, st.get("why", ""))} if cfg.get("enabled") and cfg["kind"] == "link" else {}
-    known = {k: st.get(k) for k in ("done", "space", "checked", "holds", "waiting", "speed")}
+    known = {k: st.get(k) for k in ("done", "space", "checked", "holds", "waiting", "nas", "speed")}
     to = {"to": place(cfg), "machine": machine(cfg)} if cfg.get("enabled") else {}
-    return {**cfg, "n": number(str(at)), **to, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
+    now = {"limit": limit(cfg, time.time())} if cfg.get("enabled") else {}
+    return {**cfg, **now, "n": number(str(at)), **to, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
             "next": engine.db.setting(f"offsite_next:{at}")}  # fmt: skip
 

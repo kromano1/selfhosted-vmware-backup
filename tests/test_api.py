@@ -1085,7 +1085,7 @@ def test_a_copy_can_be_paused_and_cancelled(world, monkeypatch):
     assert stats["done"] == stats["total"] and "paused" not in stats and "can_pause" not in stats
     assert read_copy(far, tmp, "p1") == one and all((far / "packs" / k).read_bytes() == v for k, v in big.items())
 
-    (repo.path / "packs" / "aastand-in").write_bytes(os.urandom(6_000_000))
+    (repo.path / "packs" / "aastand-in").write_bytes(os.urandom(40_000_000))
     n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
     until(lambda: engine.active[n].stats["done"] > 500_000)
     a("POST", f"/api/runs/{n}/cancel")
@@ -1103,6 +1103,64 @@ def test_a_copy_can_be_paused_and_cancelled(world, monkeypatch):
     t0 = time.time()
     finish(db, engine, n, "cancelled")
     assert time.time() - t0 < 5
+
+
+def test_the_speed_limit_holds_and_can_change_while_copying(world, monkeypatch):
+    from vmbackup import offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    big = {}
+    for i in range(8):
+        f = repo.path / "packs" / f"{i:02x}stand-in"
+        f.write_bytes(os.urandom(5_000_000))
+        big[f.name] = f.read_bytes()
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    hour = (time.localtime().tm_hour + 5) % 24
+    # Slower for all of the day but one hour, which is not now. A person starts it, and is held to that too.
+    hours = {"outside": "slow", "slow_mbit": 16, "from": f"{hour:02d}:00", "until": f"{hour:02d}:59"}
+    slow = {"kind": "folder", "path": str(tmp / "far"), **hours}
+    a("PUT", f"/api/repos/{rid}/offsite", {**slow, "proof": a.proof(db)})
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    run = engine.active[n]
+
+    def rate(seconds):
+        time.sleep(0.5)
+        t, was = time.monotonic(), run.stats["done"]
+        time.sleep(seconds)
+        return (run.stats["done"] - was) / (time.monotonic() - t) / 1e6
+
+    while not run.stats.get("limit") or not run.stats["done"]:
+        time.sleep(0.1)
+    assert run.stats["limit"] == run.stats["held"] == 16
+    assert 0.8 < rate(4) < 3.2, "16 Mbit/s are 2 MB/s"
+    a("PUT", f"/api/repos/{rid}/offsite", {**slow, "slow_mbit": 48, "proof": a.proof(db)})
+    time.sleep(2)
+    assert run.stats["limit"] == 48 and 3 < rate(2) < 9, "another limit counts for the copy that is running"
+    ignore = f"/api/repos/{rid}/offsite/limit"
+    a("POST", ignore, {"ignore": "run"})
+    finish(db, engine, n)
+    assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+    assert all((tmp / "far" / repo.id / "packs" / k).read_bytes() == v for k, v in big.items())
+    s = a("GET", f"/api/runs/{n}")
+    assert "ignored for this copy, chosen by" in str(s["log"]) and "limit" not in s["stats"]
+
+    # Without a running copy: for some hours or for good, until somebody wants it back or saves the settings again.
+    def now():
+        o = a("GET", f"/api/repos/{rid}/offsite")
+        return o["limit"], o.get("free") or 0
+
+    a("POST", ignore, {"ignore": "run"}, 409)
+    assert now() == (48, 0), "that was for one copy only"
+    a("POST", ignore, {"ignore": "hours", "hours": 2})
+    assert now()[0] == 0 and 7100 < now()[1] - time.time() < 7201
+    a("POST", ignore, {"ignore": "no"})
+    assert now() == (48, 0)
+    a("POST", ignore, {"ignore": "always"})
+    assert now() == (0, -1)
+    a("PUT", f"/api/repos/{rid}/offsite", {**slow, "proof": a.proof(db)})
+    assert now() == (16, 0), "somebody who sets a limit wants it"
 
 
 def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch):
@@ -1129,6 +1187,80 @@ def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch)
     n = engine.start("restore", "Discard x", "alex", lambda r: time.sleep(1), stop="no")
     assert "cannot be stopped" in a("POST", f"/api/runs/{n}/cancel", status=409)["error"]
     finish(db, engine, n)
+
+
+def test_a_nas_that_is_switched_off_at_night(world, monkeypatch):
+    from vmbackup import instant, naspower, offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    one = add("p1")
+    for i in range(3):
+        (repo.path / "packs" / f"{i:02x}stand-in").write_bytes(os.urandom(6_000_000))
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    a("PUT", f"/api/repos/{rid}/offsite", {"kind": "folder", "path": str(tmp / "far"), "mbit": 16, "proof": a.proof(db)})
+    db.set_setting(f"share:{rid}", {"host": "NAS.lan", "share": "/x", "folder": "y", "name": "n", "kind": "nfs"})
+    x = a("GET", "/api/nas-power")
+    assert [p["id"] for p in x["places"]] == ["host:nas.lan", f"copy:{rid}"] and not x["helpers"]
+    a("POST", "/api/nas-power", {"name": "n", "places": ["host:other"], "proof": a.proof(db)}, 400)
+    key = a("POST", "/api/nas-power", {"name": "nas-power", "places": ["host:nas.lan"], "proof": a.proof(db)})["key"]
+    other = a("POST", "/api/nas-power", {"name": "far", "places": [f"copy:{rid}"], "proof": a.proof(db)})["key"]
+    assert key not in str(db.q("SELECT * FROM settings")) and key not in str(a("GET", "/api/nas-power"))
+
+    def nas(says=None, k=key, status=200):
+        h = {"Authorization": f"Bearer {k}"}
+        r = a.c.post("/nas-power", json={"nas": says}, headers=h) if says else a.c.get("/nas-power", headers=h)
+        assert r.status_code == status, r.text
+        return r.json()
+
+    nas(k="wrong", status=401)
+    signed_in, a.c.cookies = a.c.cookies, {}
+    assert a.c.get("/api/repos", headers={"Authorization": f"Bearer {key}"}).status_code == 401, "the key opens nothing else"
+    a.c.cookies = signed_in
+    assert nas() == {"busy": [], "off": False}
+
+    # A restore keeps the NAS on. A copy lets go of it and carries on when it is back, also one that a person started.
+    done = threading.Event()
+    r1 = engine.start("restore", "Restore dc-01", "alex", lambda run: done.wait(20))
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    while engine.active[n].stats["done"] < 1_000_000:
+        time.sleep(0.05)
+    busy = {b["what"]: b["yields"] for b in nas()["busy"]}
+    assert len(busy) == 2 and busy["Restore dc-01"] is False and [v for k, v in busy.items() if k.startswith("Copy r to")] == [True]
+    done.set()
+    finish(db, engine, r1)
+    assert nas("off")["off"]
+    r = finish(db, engine, n)
+    assert "The rest follows when it is back" in str(a("GET", f"/api/runs/{r['id']}"))
+    assert db.setting(f"offsite_state:{rid}")["waiting"] > 0 and nas()["busy"] == []
+
+    # Nothing starts while it is off, and nothing is forgotten.
+    started = []
+    monkeypatch.setattr(engine, "run_job", lambda j, u: started.append(j))
+    job = db.x("INSERT INTO jobs(name,enabled,spec,next_run) VALUES('j',1,?,5)", json.dumps({"repo": rid, "schedule": {"type": "daily"}}))
+    engine._tick(time.time())
+    assert not started and not offsite.running(engine, rid) and a("GET", "/api/repos")[0]["off"]
+    assert not nas(k=other)["off"], "the other NAS is not concerned"
+    nas("on", k=other)
+    assert nas()["off"], "and does not speak for this one"
+    assert nas("on") == {"busy": [], "off": False}
+    engine._tick(time.time())
+    assert started == [job] and offsite.running(engine, rid)
+    db.set_setting(f"offsite:{rid}", {**db.setting(f"offsite:{rid}"), "mbit": 0})
+    finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
+    assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
+
+    # A VM that runs from a backup needs the NAS too, and a hold ends by itself if nobody says that it is back.
+    monkeypatch.setitem(instant.live, "x", {"name": "x", "repo": rid})
+    assert nas()["busy"] == [{"what": "x is running from a backup", "percent": None, "yields": False}]
+    nas("off")
+    now = time.time()
+    monkeypatch.setattr(naspower.time, "time", lambda: now + 15 * 3600)
+    assert not naspower.repo_off(db, rid)
+    monkeypatch.undo()
+    hid = a("GET", "/api/nas-power")["helpers"][0]["id"]
+    a("POST", f"/api/nas-power/{hid}/delete", {"proof": a.proof(db)})
+    nas(status=401)
 
 
 def test_the_offsite_copy_is_never_emptied_because_this_side_is(world, monkeypatch):
@@ -1211,7 +1343,8 @@ def test_copying_only_at_night(world, monkeypatch):
     slower = {**night, "outside": "slow", "slow_mbit": 20}
     assert offsite.allowed(slower, at(12)) and [offsite.limit(slower, at(h)) for h in (12, 23)] == [20, 0]
     assert offsite.limit({**slower, "mbit": 10}, at(12)) == 10 and offsite.limit({**slower, "mbit": 500}, at(23)) == 500
-    assert offsite.limit({**slower, "by_hand": True}, at(12)) == 0 and offsite.limit({**night, "mbit": 7}, at(23)) == 7
+    assert offsite.limit({**slower, "free": -1}, at(12)) == offsite.limit({**slower, "free": at(13)}, at(12)) == 0
+    assert offsite.limit({**slower, "free": at(11)}, at(12)) == 20 and offsite.limit({**night, "mbit": 7}, at(23)) == 7
 
     db, engine, a, tmp, rid, repo, add = seeded(world)
     one = add("p1")

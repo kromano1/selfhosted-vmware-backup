@@ -32,6 +32,7 @@ from . import (
     guestfs,
     instant,
     link,
+    naspower,
     offsite,
     ports,
     report,
@@ -403,6 +404,16 @@ class ZoneIn(M):
     proof: Proof
 
 
+class HelperIn(M):
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+    places: Annotated[list[Annotated[str, Field(max_length=300)]], Field(min_length=1, max_length=100)]
+    proof: Proof
+
+
+class NasSays(M):
+    nas: Literal["off", "on"]
+
+
 class AlertDraft(M):
     id: Annotated[str, Field(pattern=r"^[0-9a-f]{12}$")] | None = None
     kind: Literal["discord", "slack", "teams", "googlechat", "mattermost", "telegram", "ntfy", "pushover", "gotify", "matrix",
@@ -460,6 +471,11 @@ class OffsiteIn(M):
 class FarPoint(M):
     vm_key: Annotated[str, Field(max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
     point: Annotated[str, Field(max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
+
+
+class Ignore(M):
+    ignore: Literal["no", "run", "hours", "always"]
+    hours: Annotated[int, Field(ge=1, le=168)] = 4
 
 
 class Bring(M):
@@ -958,6 +974,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         up = storage.connected() if any(shares.values()) else {}
         for r in rows:
             r["offsite"] = offsite.status(engine, r["id"])
+            r["off"] = naspower.repo_off(db, r["id"])
             r["copies"] = [c for at in offsite.slots(db, r["id"]) if (c := offsite.status(engine, at)).get("enabled")]
             if s := shares[r["id"]]:
                 r["share"] = {**s, "connected": up.get(s["name"], False)}
@@ -1228,6 +1245,31 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     @app.post("/api/offsite/my-address")
     def my_address(u=Admin):
         return {"address": link.my_address()}
+
+    @app.post("/api/repos/{rid}/offsite/limit")
+    def ignore_limit(rid: int, b: Ignore, req: Request, u=Run, n: int = Nth):
+        """Let copies run at full speed for this once, for some hours, or until the limit is wanted again."""
+        at = offsite.slot(rid, n)
+        cfg = db.setting(f"offsite:{at}") or {}
+        if not cfg.get("enabled"):
+            raise EngineError("The offsite copy is turned off")
+        run = engine.active.get((db.setting(f"offsite_state:{at}") or {}).get("run"))
+        if b.ignore == "run" and not run:
+            raise EngineError("No copy is running now")
+        if b.ignore == "always" and "admin" not in ROLES[u["role"]]:
+            raise HTTPException(403, "Only an administrator can turn the limit off for good. You can ignore it for some hours.")
+        if run:
+            with run._m:
+                run.stats["full"] = b.ignore == "run"
+        cfg["free"] = {"hours": time.time() + b.hours * 3600, "always": -1}.get(b.ignore, 0)
+        db.set_setting(f"offsite:{at}", cfg)
+        words = {"no": "The speed limit counts again", "run": "The speed limit is ignored for this copy",
+                 "hours": f"The speed limit is ignored for {b.hours} hours",
+                 "always": "The speed limit is ignored from now on"}[b.ignore]  # fmt: skip
+        if run:
+            run.log(f"{words}, chosen by {u['name']}")
+        log(req, u, "offsite speed limit", f"repository {rid}: {words}")
+        return {"ok": True}
 
     @app.post("/api/repos/{rid}/offsite/{what}")
     def run_offsite(rid: int, what: Literal["copy", "check", "speed"], req: Request, u=Run, n: int = Nth):
@@ -1756,6 +1798,60 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def new_monitor(req: Request, u=Admin):
         log(req, u, "monitor address", "created")
         return {"token": report.monitor_token(engine, new=True)}
+
+    # ------------------------------------------------------------------ programs that switch a NAS off at night
+
+    @app.get("/api/nas-power")
+    def helpers(u=Admin):
+        holds = db.setting(naspower.HOLDS, {})
+        return {"places": naspower.places(db), "pin": engine.pin, "helpers": [
+            {**{k: h.get(k) for k in ("id", "name", "places", "made", "seen")}, "off": holds.get(str(h["id"]), 0) > time.time()}
+            for h in db.setting(naspower.HELPERS, [])]}  # fmt: skip
+
+    @app.post("/api/nas-power")
+    def add_helper(b: HelperIn, req: Request, u=Admin):
+        prove(req, u, b.proof, "NAS shutdown")
+        if not set(b.places) <= {p["id"] for p in naspower.places(db)}:
+            raise HTTPException(400, "Choose the NAS from the list")
+        hid, key = naspower.add(db, b.name, b.places)
+        log(req, u, "NAS shutdown connected", f"{b.name}: {', '.join(b.places)}")
+        return {"id": hid, "key": key, "pin": engine.pin}
+
+    @app.post("/api/nas-power/{hid}/on")
+    def helper_on(hid: int, req: Request, u=Run):
+        """For a person, if the program did not say that the NAS is back."""
+        if naspower.back(db, hid):
+            log(req, u, "NAS is back", str(hid))
+        return {"ok": True}
+
+    @app.post("/api/nas-power/{hid}/delete")
+    def del_helper(hid: int, b: Only, req: Request, u=Admin):
+        prove(req, u, b.proof, "NAS shutdown")
+        naspower.remove(db, hid)
+        log(req, u, "NAS shutdown disconnected", str(hid))
+        return {"ok": True}
+
+    def helper(req: Request) -> dict:
+        auth._check_throttle(f"nas:{ip(req)}")
+        h = naspower.identify(db, req.headers.get("authorization", "")[7:])
+        if not h:
+            auth._fail(f"nas:{ip(req)}")
+            raise AuthError("This key is not known here")
+        naspower.seen(db, h["id"])
+        return h
+
+    @app.get("/nas-power")
+    def nas_in_use(h: dict = Depends(helper)):
+        return {"busy": naspower.uses(engine, h), "off": naspower.is_off(db, *h["places"])}
+
+    @app.post("/nas-power")
+    def nas_says(b: NasSays, req: Request, h: dict = Depends(helper)):
+        if b.nas == "off":
+            naspower.off(db, h["id"])
+            db.audit(h["name"], ip(req), "NAS switches off", "")
+        elif naspower.back(db, h["id"]):
+            db.audit(h["name"], ip(req), "NAS is back", "")
+        return {"busy": naspower.uses(engine, h), "off": naspower.is_off(db, *h["places"])}
 
     @app.get("/health/{token}")
     def health(token: str, req: Request):

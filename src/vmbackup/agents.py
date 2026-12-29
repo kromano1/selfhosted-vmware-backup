@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 
+from . import naspower
 from .policy import next_run
 from .repository import BLOCK_SIZE, HOLE, BlockMap, DiskReader, Session
 
@@ -54,10 +55,11 @@ class AgentHub:
     def poll(self, agent: dict, info: dict) -> dict:
         now = time.time()
         due = agent["pending"] or (agent["next_run"] and agent["next_run"] <= now)
+        due = due and not naspower.repo_off(self.engine.db, agent["repo"])  # then it starts when the NAS is back
         spec = json.loads(agent["spec"])
         nxt = next_run(spec.get("schedule", {}), now) if due else agent["next_run"]
-        self.engine.db.x("UPDATE agents SET seen=?, info=?, next_run=?, pending=0 WHERE id=?",
-                         now, json.dumps(info)[:20000], nxt, agent["id"])  # fmt: skip
+        self.engine.db.x("UPDATE agents SET seen=?, info=?, next_run=?, pending=CASE WHEN ? THEN 0 ELSE pending END WHERE id=?",
+                         now, json.dumps(info)[:20000], nxt, bool(due), agent["id"])  # fmt: skip
         return {"backup": bool(due), "volumes": spec.get("volumes", [])}
 
     # ------------------------------------------------------------------ backup

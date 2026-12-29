@@ -31,6 +31,19 @@ If a service does not answer, the server tries twice more within about half a mi
 
 If this server itself is down it cannot tell you. For that, use **Uptime monitor** on the same page.
 
+## A NAS that is switched off at night
+
+A program that switches your NAS off to save power, such as nas-power 1.11.0 or newer, can ask this server first. Connect it under **NAS shutdown** on the same page: tick the storage it switches off, and paste the code into the program. In nas-power that is **Settings, Backup server**.
+
+- **A backup, a restore or a VM that runs from a backup** keeps the NAS on until it is finished.
+- **An offsite copy or comparison** does not. It stops when the program says that the NAS goes off. A copy keeps what is already there and carries on when the NAS is back. The program can also wait for copies, if you prefer.
+- **While the NAS is off** nothing starts that needs it. Jobs and copies that are due start when it is back.
+- If nobody says that the NAS is back, this server stops holding back after 14 hours. **It is back** on the same page does so right away.
+
+The code holds a key that can ask what runs on that storage and say when it goes off and comes back, and nothing else. This server keeps only a hash of it. The code also holds the fingerprint of this server's certificate, so a new certificate needs a new code.
+
+For your own script: `GET /nas-power` with `Authorization: Bearer KEY` returns `busy`, a list with `what`, `percent` and `yields` (true: it stops when told). `POST` the JSON `{"nas": "off"}` before the shutdown, wait until `busy` is empty, and `{"nas": "on"}` afterwards.
+
 ## Security
 
 - Webhook addresses and tokens are encrypted on this server and never shown again. Whoever has a webhook address can post to it.

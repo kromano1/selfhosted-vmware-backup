@@ -2,6 +2,14 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.14.0
+
+- The speed limit of an offsite copy now always holds, also for a copy that you start with Copy now outside its hours. Changing the limit or the hours works at once, while a copy runs.
+- New button Ignore the speed limit, on the copy and in its progress window: for this copy, for some hours, or until you turn the limit on again.
+- A limited copy uses the whole limit. Before, it could stay far below it.
+- Works together with a program that switches the NAS off at night, such as nas-power 1.11.0. Connect it under Settings, Alerts, NAS shutdown. It waits for backups and restores. A copy stops in time and carries on in the morning, and jobs that were due start when the NAS is back.
+- Click beside a window to close it. A form in which you typed something stays open.
+
 ## 1.13.0
 
 - Set the server time under Settings, General. Jobs, hours for copying, the daily clean-up and summaries all follow the time zone you choose there. Until you do, they follow the machine, which on Ubuntu is often UTC.

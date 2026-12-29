@@ -18,6 +18,19 @@ from pathlib import Path
 from . import __version__
 
 
+def pin_of(cert: Path) -> str:
+    """The certificate's key in the form that curl takes, so that another program can be sure that it talks to this server."""
+    import base64
+    import hashlib
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    key = x509.load_pem_x509_certificate(cert.read_bytes()).public_key()
+    raw = hashlib.sha256(key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).digest()
+    return base64.urlsafe_b64encode(raw).decode()
+
+
 def make_certificate(cert: Path, key: Path) -> None:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -101,6 +114,7 @@ def serve(a) -> int:
     print(f"Certificate SHA-256: {fp}", flush=True)
     engine = Engine(db, state)
     engine.ports = open_on
+    engine.pin = pin_of(cert)
 
     def begin() -> None:
         instant.resume(engine)

@@ -20,7 +20,7 @@ from typing import Any
 
 from pyVmomi import vim, vmodl
 
-from . import __version__, alerts, directory, goals, guestfs, instant, offsite, report, storage, update, watch
+from . import __version__, alerts, directory, goals, guestfs, instant, naspower, offsite, report, storage, update, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -371,6 +371,7 @@ class Engine:
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
+        self.pin = ""  # of the console's certificate, for programs that talk to it
         self.ports: tuple[int, ...] = (443,)  # what the console answers on, the main one first
         self.agents = AgentHub(self)
         self.pacer = Pacer(db)
@@ -608,7 +609,7 @@ class Engine:
                 status, error = "failed", msg(e)
                 run.log(error, "error")
                 traceback.print_exc()
-            for k in ("paused", "stopping", "can_pause", "no_cancel", "risky"):
+            for k in ("paused", "stopping", "can_pause", "no_cancel", "risky", "limit", "held", "full", "yields"):
                 run.stats.pop(k, None)
             run.save()
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)
@@ -1738,6 +1739,8 @@ class Engine:
             if now - f.stat().st_mtime > 6 * 3600:
                 f.unlink(missing_ok=True)
         for j in self.db.q("SELECT * FROM jobs WHERE enabled=1 AND next_run IS NOT NULL AND next_run<=?", now):
+            if naspower.repo_off(self.db, json.loads(j["spec"]).get("repo", 0)):
+                continue  # its NAS is switched off for the night. It starts when that is back
             # Move the schedule on first. A run missed while the server was off starts once, now.
             nxt = next_run(json.loads(j["spec"]).get("schedule", {}), now)
             self.db.x("UPDATE jobs SET next_run=? WHERE id=?", nxt, j["id"])
@@ -1751,6 +1754,9 @@ class Engine:
             self.db.x("DELETE FROM runlog WHERE ts<? OR (level='detail' AND ts<?)", now - 180 * 86400, now - 60 * 86400)
             self.db.x("DELETE FROM runs WHERE started<? AND id NOT IN (SELECT run FROM runlog)", now - 180 * 86400)
             for r in self.db.q("SELECT id FROM repos"):
+                if naspower.repo_off(self.db, r["id"]):
+                    print("Clean-up skipped: the NAS is switched off", flush=True)
+                    continue
                 try:
                     watch.save_settings(self, r["id"])
                     self.maintain(r["id"], "scheduler")

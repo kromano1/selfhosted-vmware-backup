@@ -83,7 +83,7 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
 code.cmd,.hint .cmd{display:block;background:var(--soft);border-radius:4px;width:fit-content;max-width:100%;margin-top:.35rem;padding:.3rem .5rem;overflow-wrap:anywhere;user-select:all}
 .tabs{display:flex;gap:.25rem;border-bottom:1px solid var(--line);margin-bottom:1.25rem;flex-wrap:wrap}
 .tabs button{border:0;background:none;border-bottom:3px solid transparent;border-radius:0}.tabs button[aria-selected=true]{border-color:var(--act);font-weight:650}
-.toast{position:fixed;bottom:1.25rem;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:.7rem 1.1rem;border-radius:4px;z-index:9;max-width:90vw}
+dialog .toast{bottom:auto!important;top:1.25rem}.toast{position:fixed;bottom:1.25rem;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--ground);padding:.7rem 1.1rem;border-radius:4px;z-index:9;max-width:90vw}
 .crumbs button{padding:.1rem .25rem}
 @media(max-width:860px){.shell{grid-template-columns:1fr}.rail{position:static;height:auto;flex-direction:row;flex-wrap:wrap;padding:.6rem}.rail .brand{width:100%;padding:.2rem .6rem}.rail .who{margin:0;border:0;padding:.3rem .6rem}main{padding:1.1rem 1rem 3rem}.two,.five{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:no-preference){.meter i{transition:width .4s}}
