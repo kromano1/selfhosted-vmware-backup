@@ -295,6 +295,40 @@ def test_email(db, monkeypatch, port):
     assert m["Subject"] == "[VMware Backup] Nightly failed" and m["From"] == "a@example.net" and "web_01" in m.get_content()
 
 
+@pytest.mark.parametrize("look", ["html", "text", "short", ""])
+def test_subject_and_look_of_an_email(db, monkeypatch, look):
+    sent = []
+
+    class Mail:
+        def __init__(self, *a, **kw): ...
+        __enter__ = lambda self: self  # noqa: E731
+        __exit__ = lambda self, *a: None  # noqa: E731
+        starttls = login = lambda self, *a, **kw: None  # noqa: E731
+        send_message = lambda self, m: sent.append(m)  # noqa: E731
+
+    monkeypatch.setattr(alerts.smtplib, "SMTP", Mail)
+    monkeypatch.setattr(alerts.socket, "gethostname", lambda: "backup-1")
+    f = {**FIELDS["email"], "subject": "{status} on {server}: {title}", "body": look}
+    alerts.save(db, given("email", f))
+    m = alerts.message("Nightly <b> failed", "failed", ["web_01: no space & more", "db_02: x"], [("Took", "5 min")])
+    assert not alerts.send(db, m)[0]["error"]
+    e = sent[0]
+    assert e["Subject"] == "Failed on backup-1: Nightly <b> failed"
+    text = e.get_body(("plain",)).get_content()
+    if look == "short":
+        assert text.strip() == "Nightly <b> failed. web_01: no space & more"
+    else:
+        assert "db_02" in text and "5 min" in text
+    page = e.get_body(("html",))
+    assert (page is not None) == (look == "html")
+    if page:
+        page = page.get_content()
+        assert "Nightly &lt;b&gt; failed" in page and "no space &amp; more" in page and "5 min" in page and "#c0362c" in page
+    for bad, why in (("{job}", "means nothing here"), ("a\nBcc: x@y", "one line"), ("x" * 201, "one line")):
+        with pytest.raises(alerts.AlertError, match=why):
+            alerts.save(db, given("email", {**f, "subject": bad}))
+
+
 def test_settings_of_version_1_1_carry_over(db):
     db.set_setting("notify", {"webhook": HOOK["discord"], "mail_to": "a@example.net", "smtp_host": "mail.lan", "smtp_port": 25,
                               "smtp_tls": False, "smtp_password": db.seal("pw", "smtp").hex(), "on_success": True})  # fmt: skip

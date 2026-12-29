@@ -93,7 +93,7 @@ def facts(engine, since: float) -> dict:
     db, now = engine.db, time.time()
     runs = db.q("SELECT title,kind,status,error,started FROM runs WHERE started>? "
                 "AND kind IN ('backup','verify','maintenance','offsite','boot test')", since)  # fmt: skip
-    out = {"runs": runs, "remote": remote(engine, now), "repos": [], "vcenter": "", "vms": [],
+    out = {"runs": runs, "remote": remote(engine, now), "repos": [], "vcenter": "", "vms": [], "machine": engine.machine.advice(now),
            "late": "No backup within the RPO" if db.setting("goals") else ""}
     try:
         out["vms"] = [v for v in watch.coverage(engine) if not v["excluded"]]
@@ -148,6 +148,7 @@ def problems(f: dict, now: float) -> list[str]:
             out.append(f"The offsite copy of {r['name']} {age}")
         if r["space"] and r["space"][0] < 0.05 * r["space"][1]:
             out.append(f"The other NAS with the copy of {r['name']} has only {gb(r['space'][0])} free")
+    out += [f"Backup server: {a['what']} {a['why']}" for a in f.get("machine", []) if a.get("bad")]
     late = [v["name"] for v in f["vms"] if v["covered"] and is_late(v, now)]
     if late:
         out.append(f"{f.get('late') or 'No backup in the last two days'}: {', '.join(late[:20])}{' and more' if len(late) > 20 else ''}")

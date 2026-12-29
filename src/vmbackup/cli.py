@@ -123,6 +123,8 @@ def serve(a) -> int:
         engine.scheduler()
 
     app = create_app(db, engine, token, fp)
+    engine.warm()
+    engine.machine.start()
     threading.Thread(target=begin, daemon=True, name="scheduler").start()
     cfg = uvicorn.Config(
         app, host=a.listen, port=port, ssl_certfile=str(cert), ssl_keyfile=str(key), log_level="warning",

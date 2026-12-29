@@ -51,6 +51,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - Automatic retries, a speed limit for working hours, and restore points you can keep for good
 - [Alerts](docs/alerts.md) to Discord, Slack, Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or a webhook
 - A daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
+- A page for the server itself: processor, memory, network and disks, live and over a month, with what was running
 - Works with a program that [switches your NAS off at night](docs/alerts.md#a-nas-that-is-switched-off-at-night): it waits for backups, and copies carry on in the morning
 - [Updates from the console](docs/updates.md), published only after every check passes, undone automatically if the new version does not start
 - Sign-in with [Active Directory or LDAP](docs/directory.md), with roles by group

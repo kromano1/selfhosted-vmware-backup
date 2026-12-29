@@ -22,6 +22,7 @@ const PATHS = {
   folder: "M3 6h6l2 2.5h10V19H3z",
   vms: "M4 5h16v10H4zM9 19h6M12 15v4", jobs: "M12 7v5l3.5 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z", activity: "M3 12h4l3-8 4 16 3-8h4", live: "M4 12a8 8 0 1 1 2.5 5.8M4 20v-4.5h4.5M10 9l5 3-5 3z",
   agents: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4", repos: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  server: "M4 4h16v6.500H4zM4 13.500h16V20H4zM7.500 7.250h.01M7.500 16.750h.01M11 7.250h5.500M11 16.750h5.500",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", files: "M4 5h6l2 3h8v11H4z", play: "M7 4l12 8-12 8z", copy: "M8 8h12v12H8zM16 8V4H4v12h4", back: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3", disk: "M4 14h16v6H4zM6 14l2-9h8l2 9M16.5 17h.01",
   search: "M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13zM15.3 15.3L20 20", user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c.8-3.700 3.800-5.500 7.500-5.500s6.700 1.800 7.500 5.500",
   goals: "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 16.500a4.500 4.500 0 1 1 0-9 4.500 4.500 0 0 1 0 9zM12 12h.01",
@@ -253,7 +254,7 @@ function codes(list) {
 }
 
 // ---------------------------------------------------------------- frame
-const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["settings", "Settings", "admin"]];
+const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["server", "Server"], ["settings", "Settings", "admin"]];
 function showUpdate() {
   const b = $('[data-page="settings"]'); $(".new", b || document)?.remove();
   if (b && me.update) b.append(h("span.new", { title: `Version ${me.update} is available` }, "Update"));
@@ -266,9 +267,17 @@ function frame() {
   for (const b of document.querySelectorAll(".who .link")) b.style.color = "inherit";
   showUpdate();
   go(location.hash.slice(1) || "vms");
+  if (me.news) whatsNew();
+}
+const changeList = (x) => x.map((n) => [x.length > 1 && h("h3", null, `Version ${n.version}`), h("ul", null, n.changes.map((c) => h("li", null, c)))]);
+// After an update everybody sees once what is different, in all versions since the one they saw last.
+async function whatsNew(every) {
+  const n = await get(`/api/news${every ? "?every=true" : ""}`); me.news = false;
+  if (n.parts.length) show(every ? "What changed in each version" : `This server now runs version ${n.version}`, !every && h("p.quiet", null, "Here is what changed."), h("div.notes", null, changeList(n.parts)));
+  if (!every) await post("/api/news/seen");
 }
 // How often each page looks for news, in seconds, while nothing on it is moving. A page with a running job asks for more.
-const EVERY = { vms: 30, point: 30, jobs: 10, activity: 10, live: 30, agents: 15, repos: 30, goals: 30, settings: 30, account: 60 };
+const EVERY = { vms: 30, point: 30, jobs: 10, activity: 10, live: 30, agents: 15, repos: 30, goals: 30, server: 60, settings: 30, account: 60 };
 async function go(id, ...args) {
   if (id === "updates") { tab = id; id = "settings"; }
   if (!VIEWS[id]) id = "vms";
@@ -276,6 +285,7 @@ async function go(id, ...args) {
   if (id !== "point") location.hash = id;
   for (const b of document.querySelectorAll("[data-page]")) b.dataset.page === id || (id === "point" && b.dataset.page === "vms") ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   const m = $("#main");
+  if (!m.childNodes.length) setTimeout(() => { if (mine === turn && !m.childNodes.length) m.append(h("p.quiet", { role: "status" }, "Reading your backups")); }, 400);
   try { const kids = await VIEWS[id](...args); if (mine === turn) m.replaceChildren(...[kids].flat(9).filter(Boolean)); }
   catch (e) { if (mine === turn && me) m.replaceChildren(h("div.note.bad", { role: "alert" }, e.message), btn("Try again", () => go(id, ...args))); }
   if (mine === turn && me && !timer) again(EVERY[id] * 1000);
@@ -1040,7 +1050,7 @@ const offsiteState = (o) => !o.enabled ? mark("warn", "None") : o.link && o.link
 const EVERY_FAR = [["all", "Every backup"], ["day", "One a day, the first of each day"], ["week", "One a week, the first of each week"], ["month", "One a month, the first of each month"]];
 const whatGoes = (o, names) => { const vms = (o.vm_keys || []).map((k) => names.get(k) || "a VM that is gone"), every = { day: "One backup a day", week: "One backup a week", month: "One backup a month" }[o.every] || "Every backup";
   return `${every}${o.vms === "only" ? `, only of ${some(vms, 6)}` : ` of every VM${o.vms === "except" ? ` except ${some(vms, 6)}` : ""}`}`; };
-const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}${byServer()}` : "As soon as each backup job finishes"}${o.from && o.outside !== "slow" ? `, only from ${o.from} to ${o.until}${byServer()}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}${o.from && o.outside === "slow" ? `, and at most ${o.slow_mbit} Mbit/s outside ${o.from} to ${o.until}${byServer()}` : ""}`;
+const whenGoes = (o) => o.when === "manual" ? "Only when somebody starts it" : `${o.when === "daily" ? `${o.days?.length && o.days.length < 7 ? o.days.map((d) => DAYS[d]).join(", ") : "Every day"} at ${o.time}${byServer()}` : "As soon as each backup job finishes"}${o.from && o.outside !== "slow" ? `, only from ${o.from} to ${o.until}${byServer()}` : ""}${o.mbit ? `, at most ${o.mbit} Mbit/s` : ""}${o.from && o.outside === "slow" ? `, and at most ${o.slow_mbit} Mbit/s from ${o.until} to ${o.from}${byServer()}` : ""}`;
 const whereIs = (r) => r.share ? `${r.share.host}${r.share.kind === "nfs" ? ":" : "/"}${r.share.share}/${r.share.folder}` : r.path;
 const fullness = (free, total) => { const bar = h("i"), used = 100 * (1 - free / total); bar.style.width = `${used}%`; return h("div.meter", { role: "img", "aria-label": `${Math.round(used)}% full` }, bar); };
 // How private the copy is while it travels: what the connection does, and what was done to the files before.
@@ -1251,11 +1261,15 @@ async function offsiteForm(r, way) {
     { k: "g1", group: "When" },
     { k: "when", label: "Copy", type: "select", options: [["after", "As soon as each backup job finishes"], ["daily", "At a set time"], ["manual", "Only when I start it"]], value: o.when }, { k: "time", label: "Start time", type: "time", value: o.time || "03:00", show: (v) => v.when === "daily" },
     { k: "days", label: "On these days", type: "many", options: DAYS.map((d, i) => [i, d]), value: o.days?.length ? o.days : [0, 1, 2, 3, 4, 5, 6], show: (v) => v.when === "daily" },
-    { k: "hours", label: "Hours", type: "select", value: !o.from ? "any" : o.outside === "slow" ? "slow" : "only", options: [["any", "Copy at any hour"], ["only", "Copy only between two times"], ["slow", "Full speed between two times, slower for the rest of the day"]] },
-    { k: "from", label: "From", type: "time", value: o.from || "01:00", show: (v) => v.hours !== "any", hint: "For when the internet is used the least." },
-    { k: "until", label: "Until", type: "time", value: o.until || "06:00", show: (v) => v.hours !== "any" },
+    { k: "hours", label: "Hours", type: "select", value: !o.from ? "any" : o.outside === "slow" ? "slow" : "only", options: [["any", "Copy at any hour"], ["only", "Copy only between two times"], ["slow", "Limit the speed between two times"]] },
+    { k: "from", label: "From", type: "time", value: o.outside !== "slow" && o.from || "01:00", show: (v) => v.hours === "only", hint: "For when the internet is used the least." },
+    { k: "until", label: "Until", type: "time", value: o.outside !== "slow" && o.until || "06:00", show: (v) => v.hours === "only" },
+    // Kept as the hours with full speed, which are the rest of the day.
+    { k: "slow_from", label: "Limit from", type: "time", value: o.outside === "slow" && o.until || "07:00", show: (v) => v.hours === "slow" },
+    { k: "slow_until", label: "Limit until", type: "time", value: o.outside === "slow" && o.from || "23:00", show: (v) => v.hours === "slow" },
     { k: "nh", note: h("p.hint", null, "If a NAS switches off at night, choose a time a few minutes before that. The copy stops by itself then, keeps what it has sent, and goes on the next time. A copy that you start yourself runs at once."), show: (v) => v.hours === "only" },
-    { k: "slow_mbit", label: "Speed for the rest of the day", unit: "Mbit/s", type: "number", min: 1, value: o.slow_mbit || 50, show: (v) => v.hours === "slow" },
+    { k: "slow_mbit", label: "Speed limit", unit: "Mbit/s", type: "number", min: 1, value: o.slow_mbit || 50, show: (v) => v.hours === "slow" },
+    { k: "nl", live: (v) => h("p", null, `At most ${v.slow_mbit || 50} Mbit/s from ${v.slow_from} to ${v.slow_until}. ${v.mbit ? `At most ${v.mbit} Mbit/s` : "Full speed"} from ${v.slow_until} to ${v.slow_from}. This holds for every copy, until you change it here or press Ignore the speed limit.`), show: (v) => v.hours === "slow" },
     { k: "more", label: "Change the speed limit, or how long backups are kept there", type: "check", value: !!(o.mbit || o.keep_days || o.keep_deleted_days) && !!o.kind },
     ...(way.id === "here" || way.id === "there" ? [{ k: "port", label: "UDP port", type: "number", min: 1024, max: 65535, value: was.port || 51820, show: more, hint: "Change it only if this one is taken." }] : []),
     { k: "mbit", label: "Highest speed", unit: "Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going. A change also counts for a copy that is running." },
@@ -1267,7 +1281,7 @@ async function offsiteForm(r, way) {
     if (v.vms !== "all" && !v.vm_keys.length) throw new Error("Choose at least one VM");
     if (v.hours !== "any" && (!v.from || !v.until || v.from === v.until)) throw new Error("Choose two different times, from and until");
     if (v.when === "daily" && !v.days.length) throw new Error("Choose at least one day");
-    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from: v.hours === "any" ? "" : v.from, until: v.hours === "any" ? "" : v.until, outside: v.hours === "slow" ? "slow" : "wait", slow_mbit: v.slow_mbit || 50, mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
+    const body = { enabled: true, kind: way.kind, proof: v.proof, when: v.when, time: v.time || "03:00", days: v.when === "daily" && v.days.length < 7 ? v.days : [], vms: v.vms, vm_keys: v.vms === "all" ? [] : v.vm_keys, every: v.every, from: v.hours === "any" ? "" : v.hours === "slow" ? v.slow_until : v.from, until: v.hours === "any" ? "" : v.hours === "slow" ? v.slow_from : v.until, outside: v.hours === "slow" ? "slow" : "wait", slow_mbit: v.slow_mbit || 50, mbit: v.mbit, check_days: v.check_days, keep_days: v.keep_by === "own" ? v.keep_days : null };
     if (net) Object.assign(body, { side: way.id, host: v.host || "", port: v.port || 51820, path: v.path, tail_key: v.tail_key || "" });
     if (way.id === "ssh") Object.assign(body, { host: v.host, port: v.port, user: v.user, path: v.path, host_key: v.host_key });
     if (way.id === "folder") body.path = v.path;
@@ -1322,6 +1336,67 @@ async function bringBack(r) {
 // ---------------------------------------------------------------- settings
 let tab = "checkup";
 const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
+// ---------------------------------------------------------------- the server itself
+let period = "live", cross = null;
+const PERIODS = [["live", "10 minutes"], ["hour", "Hour"], ["day", "Day"], ["week", "Week"], ["month", "Month"]];
+const ram = (n) => `${(n / 2 ** 30).toFixed(1).replace(".0", "")} GB`; // as vCenter counts it
+const pace = (n) => `${fmt(n)}/s`, part = (n) => `${Math.round(n)}%`;
+const clockAt = (t, x) => new Date(t * 1000).toLocaleString([], x.now - x.since > 2 * 86400 ? { month: "short", day: "numeric", ...(x.now - x.since > 8 * 86400 ? {} : { hour: "numeric" }) } : { hour: "numeric", minute: "2-digit" });
+const ranAt = (x, t) => x.ran.filter(([, a, b]) => a <= t + x.step && (b ?? x.now) >= t).map((r) => r[0]);
+// One chart. "lines" holds [name, key of the value]. All charts share the time that the pointer is on.
+function chart(x, title, sub, lines, show, top) {
+  const W = 1000, H = 200, long = x.now - x.since, at = (t) => Math.min(W, Math.max(0, (t - x.since) / long * W)), pts = x.points;
+  const most = Math.max(1e6, ...pts.flatMap((p) => lines.map(([, k]) => p[k]))), unit = 10 ** Math.floor(Math.log10(most)), max = top || unit * [1, 2, 5, 10].find((n) => n * unit >= most), y = (v) => H - Math.min(1, v / max) * H;
+  const runs = []; for (const p of pts) { const l = runs.at(-1); if (l && p.ts - l.at(-1).ts <= x.step * 2.5) l.push(p); else runs.push([p]); } // a gap is time in which this server was off
+  const path = (l, k) => l.map((p, i) => `${i ? "L" : "M"}${at(p.ts).toFixed(1)} ${y(p[k]).toFixed(1)}`).join("");
+  const hair = svg("line", { y1: 0, y2: H, class: "hair", "vector-effect": "non-scaling-stroke" }), tip = h("div.tip", { hidden: true }), last = pts.at(-1);
+  const area = h("div.plot", { tabindex: "0", role: "img", "aria-label": `${title}. ${last ? lines.map(([n, k]) => `${n} ${show(last[k])}`).join(", ") : "Nothing measured yet"}. The numbers are in the table below.` },
+    svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true" },
+      x.ran.map(([, a, b]) => svg("rect", { x: at(a), y: 0, width: Math.max(1.5, at(b ?? x.now) - at(a)), height: H, class: "ran" })),
+      [0, 0.5, 1].map((f) => svg("line", { x1: 0, x2: W, y1: H * f, y2: H * f, class: "grid", "vector-effect": "non-scaling-stroke" })),
+      lines.map(([, k], i) => runs.map((l) => [lines.length < 2 && l.length > 1 && svg("path", { d: `${path(l, k)}L${at(l.at(-1).ts)} ${H}L${at(l[0].ts)} ${H}Z`, class: "wash" }), svg("path", { d: l.length > 1 ? path(l, k) : `${path(l, k)}h3`, class: `line s${i + 1}`, "vector-effect": "non-scaling-stroke" })])), hair), tip);
+  const point = () => {
+    const p = cross != null && pts.length ? pts.reduce((a, b) => Math.abs(b.ts - cross.t) < Math.abs(a.ts - cross.t) ? b : a) : null;
+    hair.style.display = p ? "" : "none"; tip.hidden = !p || cross.on !== title; if (!p) return;
+    const pos = at(p.ts); hair.setAttribute("x1", pos); hair.setAttribute("x2", pos); if (tip.hidden) return;
+    const ran = [...new Set(ranAt(x, p.ts))];
+    tip.replaceChildren(h("div.small.quiet", null, when(p.ts)), ...lines.map(([n, k], i) => h("div", null, h(`i.key.s${i + 1}`), h("b", null, show(p[k])), " ", h("span.quiet", null, n), k === "cpu" && period !== "live" && p.peak > p.cpu + 5 && h("span.quiet", null, `, up to ${part(p.peak)}`))), ...ran.slice(0, 3).map((r) => h("div.small", null, r)), ran.length > 3 ? h("div.small.quiet", null, `and ${ran.length - 3} more`) : "");
+    tip.style.left = `${pos / 10}%`; tip.classList.toggle("left", pos > W / 2);
+  };
+  const all = () => document.querySelectorAll(".plot").forEach((e) => e.point?.());
+  area.point = point; point();
+  area.addEventListener("pointermove", (e) => { const b = area.getBoundingClientRect(); cross = { on: title, t: x.since + (e.clientX - b.left) / b.width * long }; all(); });
+  for (const n of ["pointerleave", "blur"]) area.addEventListener(n, () => { cross = null; all(); });
+  area.addEventListener("keydown", (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d || !pts.length) return; e.preventDefault(); const i = cross ? pts.reduce((a, p, j) => Math.abs(p.ts - cross.t) < Math.abs(pts[a].ts - cross.t) ? j : a, 0) : pts.length; cross = { on: title, t: pts[Math.min(pts.length - 1, Math.max(0, i + d))].ts }; all(); });
+  return h("section.sheet.pad.chart", null, h("h2", null, title), h("p.small.quiet", null, sub),
+    lines.length > 1 && h("div.keys", null, lines.map(([n], i) => h("span", null, h(`i.key.s${i + 1}`), n))),
+    h("div.frame", null, h("div.ys", { "aria-hidden": "true" }, [max, max / 2, 0].map((v) => h("span", null, show(v).replace(".0 ", " ")))), area, h("div.xs", { "aria-hidden": "true" }, [0, 1, 2, 3].map((i) => h("span", null, clockAt(x.since + long * i / 3, x))))));
+}
+VIEWS.server = async () => {
+  const x = await get(`/api/server?span=${period}`), l = x.last, disk = x.disks[0];
+  again(period === "live" ? 5000 : 60000);
+  const at = PERIODS.find((s) => s[0] === period)[1].toLowerCase(), few = x.points.length < 2;
+  return [
+    top("Server", `${x.name}, the machine that this console and your backups run on`),
+    h("dl.facts", null,
+      fact("Processor", l ? part(l.cpu) : "Measuring", `${plural(x.cores, "vCPU")}${l ? `, ${part(l.own_cpu)} by the backup software` : ""}`),
+      fact("Memory", l ? `${part(100 * l.mem / l.total)}` : "Measuring", l && `${ram(l.mem)} of ${ram(l.total)}, ${ram(l.own_mem)} by the backup software`),
+      fact("Network", l ? `${pace(l.rx + l.tx)}` : "Measuring", l && `${pace(l.rx)} in, ${pace(l.tx)} out`),
+      fact(disk ? disk.name : "Disk", disk ? `${fmt(disk.free)} free` : "Not known", disk && `of ${fmt(disk.total)}`)),
+    x.advice.map((a) => h(`div.note${a.bad ? ".bad" : a.good ? ".good" : ""}`, null, h("b", null, a.what), " ", a.why)),
+    h("div.row.spans", { role: "group", "aria-label": "Time to show" }, PERIODS.map(([id, n]) => h("button", { type: "button", "aria-pressed": String(id === period), onclick: () => { period = id; cross = null; go("server"); } }, n)), x.ran.length > 0 && h("span.small.quiet", null, h("i.key.ran"), "A backup, copy or other work was running")),
+    few && h("p.quiet", null, period === "live" ? "The first measurements appear in a few seconds." : "Not enough has been measured yet. This server keeps one value for each minute, for a month."),
+    h("div.charts", null,
+      chart(x, "Processor", "Compressing, encrypting and checking backups", [["In use", "cpu"]], part, 100),
+      chart(x, "Memory", "Without what Linux only borrows to speed up files", [["In use", "mem"]], ram, l?.total),
+      chart(x, "Network", "Reading VMs, writing to a NAS over the network, and offsite copies", [["In", "rx"], ["Out", "tx"]], pace),
+      chart(x, "Disks", "This VM's own disks, and VM disks that are attached during a backup", [["Read", "rd"], ["Written", "wr"]], pace)),
+    h("details.fold", null, h("summary", null, `The numbers of the last ${at}`), h("div.sheet", null, table(["When", "Processor", "Memory", "In", "Out", "Read", "Written", "Running"], [...x.points].reverse().map((p) => h("tr", null, td(when(p.ts)), td(part(p.cpu)), td(ram(p.mem)), td(pace(p.rx)), td(pace(p.tx)), td(pace(p.rd)), td(pace(p.wr)), td([...new Set(ranAt(x, p.ts))].join(", ")))), "Nothing measured yet."))),
+    h("h2.next", null, "This machine"),
+    table(["What", "Value"], [["System", x.os], ["Running for", x.up ? took(x.now - x.up) : ""], ["Work waiting for the processor", `${x.load.toFixed(1)} on average in the last minute. Above ${x.cores}, work has to wait`], ["Hardware virtualization", x.kvm ? "On, so files in backups open in seconds" : "Off, so files in backups take a minute or more to open. In vCenter: Edit Settings, CPU, Expose hardware assisted virtualization"], ...x.disks.map((d) => [d.name, `${fmt(d.free)} of ${fmt(d.total)} free`]), ["Version", x.version]].filter((r) => r[1]).map(([a, b]) => h("tr", null, td(h("b", null, a)), td(b))), ""),
+  ];
+};
+
 VIEWS.settings = async () => [top("Settings"), h("div.tabs", { role: "tablist" }, TABS.map(([id, l]) => h("button", { type: "button", role: "tab", "aria-selected": String(tab === id), onclick: () => { tab = id; go("settings"); } }, l))), await SET[tab]()];
 // Where alerts can go: what each service is for, how to get what it needs, and its fields. Secret ones are never shown again.
 const HOOK = (ph) => [{ k: "url", label: "Webhook address", ph, secret: true }];
@@ -1348,7 +1423,11 @@ const SERVICES = [
     steps: ["In Gotify, open Apps and choose Create Application.", "Copy its token."] },
   { id: "pagerduty", label: "PagerDuty", icon: "bell", text: "An incident that closes when the backup works again", fields: [{ k: "key", label: "Integration key", secret: true }, { k: "region", label: "Your account is in", type: "select", options: [["us", "The US"], ["eu", "The EU"]] }],
     steps: ["In PagerDuty, open the service and its Integrations tab.", "Add the integration Events API V2 and copy its integration key."] },
-  { id: "email", label: "Email", icon: "mail", text: "To one or more addresses", fields: [{ k: "to", label: "Send to", ph: "you@example.com", hint: "Put a comma between several addresses." }, { k: "from", label: "Send from", hint: "Leave empty to use the first address above." }, { k: "host", label: "Mail server", ph: "smtp.example.com" }, { k: "port", label: "Port", type: "number", min: 1, value: 587 }, { k: "tls", label: "Encrypt the connection", type: "check", value: true }, { k: "user", label: "User name" }, { k: "password", label: "Password", type: "password", secret: true, optional: true, hint: "Many providers, such as Gmail and Outlook, want an app password here." }],
+  { id: "email", label: "Email", icon: "mail", text: "To one or more addresses", fields: [{ k: "to", label: "Send to", ph: "you@example.com", hint: "Put a comma between several addresses." }, { k: "from", label: "Send from", hint: "Leave empty to use the first address above." }, { k: "host", label: "Mail server", ph: "smtp.example.com" }, { k: "port", label: "Port", type: "number", min: 1, value: 587 }, { k: "tls", label: "Encrypt the connection", type: "check", value: true }, { k: "user", label: "User name" }, { k: "password", label: "Password", type: "password", secret: true, optional: true, hint: "Many providers, such as Gmail and Outlook, want an app password here." },
+    { k: "look", group: "The email" },
+    { k: "subject", label: "Subject", ph: "[VMware Backup] {title}", hint: "Leave empty for the usual one. {title} is what happened. You can also use {status}, {server}, {date} and {time}." },
+    { k: "example", live: (v) => h("p.small", null, "For example: ", h("b", null, (v.x_subject.trim() || "[VMware Backup] {title}").replace(/\{(\w+)\}/g, (all, w) => ({ title: "Nightly failed", status: "Failed", server: me.server || "backup", date: new Date().toLocaleDateString("sv"), time: "02:14" })[w] ?? all))) },
+    { k: "body", label: "What the email looks like", type: "select", options: [["html", "Formatted, with colors and a table"], ["text", "Plain text"], ["short", "Short, one line of text"]], value: "html", before: "text", hint: "Short suits a phone, a pager or an address that turns email into text messages." }],
     steps: null },
   { id: "webhook", label: "Something else", icon: "link", text: "Home Assistant, n8n, Rocket.Chat or anything that takes a webhook", fields: [...HOOK("http://homeassistant.lan:8123/api/webhook/..."), { k: "auth", label: "Authorization header", ph: "Bearer ...", secret: true, optional: true, hint: "Only if the other side asks for one." }],
     steps: ["It gets a POST with JSON: title, status (failed, warning, recovered, success, summary or test), text, and content, which is the text cut to 2000 characters."] },
@@ -1360,8 +1439,8 @@ function addAlert() {
 }
 async function editAlert(kind, c) {
   const has = (k) => c?.has.includes(k), values = {};
-  for (const f of kind.fields) values[`x_${f.k}`] = c ? c.fields[f.k] : f.fresh?.();
-  const read = (f) => { const v = f.read(), fields = {}; for (const x of kind.fields) fields[x.k] = v[`x_${x.k}`]; return { id: c?.id ?? null, kind: kind.id, name: v.name || kind.label, enabled: v.enabled ?? true, level: v.level, summary: v.summary ?? false, brief: v.brief, mention: v.mention || "", fields }; };
+  for (const f of kind.fields) values[`x_${f.k}`] = c ? c.fields[f.k] ?? f.before : f.fresh?.();
+  const read = (f) => { const v = f.read(), fields = {}; for (const x of kind.fields) if (!x.group && !x.live) fields[x.k] = v[`x_${x.k}`]; return { id: c?.id ?? null, kind: kind.id, name: v.name || kind.label, enabled: v.enabled ?? true, level: v.level, summary: v.summary ?? false, brief: v.brief, mention: v.mention || "", fields }; };
   const out = h("div.tested", { role: "status" });
   const test = btn("Send a test", async () => {
     out.replaceChildren(h("p.quiet", null, "Sending..."));
@@ -1454,7 +1533,6 @@ const SET = {
   async updates() {
     const u = await get("/api/update"), a = u.available;
     if (u.state === "installing") { updating(u.version); return []; }
-    const lines = (x) => x.map((n) => [x.length > 1 && h("h3", null, `Version ${n.version}`), h("ul", null, n.changes.map((c) => h("li", null, c)))]);
     const install = async () => { if (await ask({ title: `Update to version ${a.version}?`, intro: "The console goes away for about a minute. Your settings are saved first, and the old version comes back by itself if the new one does not start.", label: "Update now", proof: true, submit: (v) => post("/api/update/install", { ...v, version: a.version }) })) updating(a.version); };
     const app = await get("/api/app/windows");
     return [
@@ -1463,9 +1541,9 @@ const SET = {
       !u.installed && h("div.note", null, "The updater is not installed on this server. Run deploy/install.sh once more to add it."),
       u.installed && u.checked && !u.ready && h("div.note", null, h("b", null, "One step left. "), "To let this server install what your GitHub repository publishes, sign in to it over SSH and run this once: ", h("code.cmd", null, "sudo vmbackup-update allow-unsigned"), "Anyone who gets into that GitHub account could then publish code for this server, so protect the account with a passkey. If you sign releases with your own key, docs/updates.md has the other command."),
       u.problem && h("div.note", null, u.problem), (u.refused || []).map((r) => h("div.note.bad", null, `Not offered: ${r}.`)),
-      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "Published by GitHub after every check passed."), lines(a.notes),
+      a ? h("div.sheet.pad.release", null, h("h2", null, `Version ${a.version} is available`), h("p.quiet", null, a.signed_by ? `Signed by ${a.signed_by}` : "Published by GitHub after every check passed."), changeList(a.notes),
         u.busy.length > 0 && h("p.warn", null, `Wait for this first: ${u.busy.join(", ")}`), btn(`Update to ${a.version}`, install, "main"))
-        : h("div.sheet.pad", null, h("h2", null, `Version ${u.current}`), h("p", null, u.checked && !u.problem && u.ready ? "This is the newest version." : "No newer version is known.")),
+        : h("div.sheet.pad", null, h("h2", null, `Version ${u.current}`), h("p", null, u.checked && !u.problem && u.ready ? "This is the newest version." : "No newer version is known."), btn("What changed", () => whatsNew(true))),
       h("p.row", null, btn("Check now", async () => { try { await post("/api/update/check"); } finally { me = await get("/api/me"); frame(); } }), h("span.quiet.small", null, u.checked ? `Last checked ${ago(u.checked)}. It also checks by itself every day.` : "It checks by itself every day.")),
       table(["Setting", "Value"], [["Installed version", u.current], ["Updates come from", u.repo || "Not set"], ["Accepts", u.signed ? "Only releases signed with your key" : "Every version your repository publishes"], ["Windows app", app.version ? h("a", { href: "/api/app/windows/file", download: "VMwareBackup.exe" }, `Download version ${app.version} (${fmt(app.size)})`) : "Not on this server yet. It arrives with the next check, if this version was published on GitHub."]].map(([k, v]) => h("tr", null, td(k), td(v))), ""),
     ];
@@ -1584,7 +1662,7 @@ async function searchItems() {
     ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "back", label: `Restore ${m.name}`, sub: `From ${when(m.good.created)}`, words: "recover roll back files", late: true, run: () => restoreMenu(m.good, pointRef(m.good), m.vm) })),
     ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "files", label: `Files in ${m.name}`, sub: `From ${when(m.good.created)}`, words: "browse view open folder download restore file", late: true, run: () => openFiles(m.good, pointRef(m.good)) })),
     ...(can("run") ? machines : []).filter((m) => m.vm && !m.vm.excluded).map((m) => ({ type: "Action", icon: "play", label: `Back up ${m.name} now`, words: "run start quick", late: true, run: () => backupNow(m.vm) })),
-    ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", goals: "recovery point time objective sla default defaults backup settings overdue", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
+    ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", server: "resource monitor cpu processor memory ram network disk load performance usage", goals: "recovery point time objective sla default defaults backup settings overdue", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
     { type: "Page", icon: "user", label: "Account", sub: "Your password and two-factor sign-in", words: "2fa mfa change password profile", run: () => go("account") },
     ...jobs.map((j) => ({ type: "Job", icon: "jobs", label: j.name, sub: `${scheduleText(j.schedule)}${j.enabled ? "" : ", paused"}`, words: `backup ${j.vms.map((k) => known.get(k)?.name || "").join(" ")}`, run: () => admin ? go("jobs").then(() => editJob(j)) : go("jobs") })),
     ...repos.filter((r) => !r.error && (admin || r.offsite.enabled)).map((r) => ({ type: "Action", icon: "globe", label: r.offsite.enabled ? `Offsite copy of ${r.name}` : `Copy ${r.name} to another NAS`, words: "offsite remote wan internet wireguard tailscale vpn second site replicate bring back", run: async () => { await go("repos"); return offsite(r); } })),

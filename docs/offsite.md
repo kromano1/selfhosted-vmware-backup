@@ -128,7 +128,7 @@ Every backup that is copied is complete on the other side and can be restored by
 **Hours:**
 
 - **Copy only between two times**, for when the internet is used the least. If a NAS switches off at night, let the hours end a few minutes before that. The copy then stops within seconds, keeps what it has sent, and goes on the next time. The card says how much did not make it.
-- **Full speed between two times, slower for the rest of the day.** The copy goes on all day without getting in the way.
+- **Limit the speed between two times**, for when others need the line. The copy goes on all day, at most this fast between the two times and at full speed for the rest of the day.
 
 A copy that you start yourself runs at once, whatever the hours are. The speed limit counts for it too, and changing the limit counts for a copy that is running. **Ignore the speed limit** lifts it for that copy, for some hours, or until you turn it on again.
 

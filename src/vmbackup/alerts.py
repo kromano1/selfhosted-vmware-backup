@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import smtplib
+import socket
 import ssl
 import threading
 import time
@@ -38,7 +40,7 @@ KINDS: dict[str, dict] = {
     "gotify": {"secret": ["token"], "need": ["server", "token"], "plain": ["server"], "where": ["server"]},
     "matrix": {"secret": ["token"], "need": ["server", "room", "token"], "plain": ["server", "room"], "where": ["server"]},
     "pagerduty": {"secret": ["key"], "need": ["key"], "plain": ["region"], "where": ["region"]},
-    "email": {"secret": ["password"], "need": ["to", "host"], "plain": ["to", "from", "host", "port", "tls", "user"],
+    "email": {"secret": ["password"], "need": ["to", "host"], "plain": ["to", "from", "host", "port", "tls", "user", "subject", "body"],
               "where": ["host", "port", "tls"]},
     "webhook": {"secret": ["url", "auth"], "need": ["url"]},
 }  # fmt: skip
@@ -50,6 +52,10 @@ HOSTS = {
 }
 LEVELS = ("failures", "problems", "all")
 TONE = {"failed": "bad", "warning": "warn", "cancelled": "warn", "success": "good", "recovered": "good"}
+STATUS = {"failed": "Failed", "warning": "Warning", "cancelled": "Cancelled", "success": "Success", "recovered": "Works again",
+          "summary": "Summary", "test": "Test"}  # fmt: skip
+SUBJECT = "[VMware Backup] {title}"
+WORDS = ("title", "status", "server", "date", "time")  # what a subject can have in braces
 COLOR = {"bad": 0xC0362C, "warn": 0xC98A1B, "good": 0x2E7D4F, "info": 0x2B6E73}
 BRIEF = {
     "failed": "A backup task failed", "warning": "A backup task finished with warnings", "cancelled": "A backup task was cancelled",
@@ -94,6 +100,12 @@ def clean(kind: str, given: dict, old: dict | None = None) -> dict:
             raise AlertError("The mail server's port must be between 1 and 65535")
         if any(c in f"{out['to']}{out['from']}{out['host']}" for c in "\r\n"):
             raise AlertError("An email address cannot have a line break")
+        if any(ord(x) < 32 for x in out["subject"]) or len(out["subject"]) > 200:
+            raise AlertError("The subject is one line of at most 200 characters")
+        if bad := [x for x in re.findall(r"\{([^{}]*)\}", out["subject"]) if x not in WORDS]:
+            raise AlertError(f"The subject has {{{bad[0]}}}, which means nothing here. Use {', '.join(f'{{{x}}}' for x in WORDS)}.")
+        if out["body"] not in ("", "html", "text", "short"):
+            raise AlertError("Choose what the email looks like")
     if kind == "pagerduty" and out["region"] not in ("", "us", "eu"):
         raise AlertError("Choose the US or the EU")
     if kind == "matrix" and not out["room"].startswith("!"):
@@ -447,11 +459,42 @@ def _webhook(f, m, c):
           {"Authorization": f["auth"]} if f.get("auth") else {}, follow=not f.get("auth"))  # fmt: skip
 
 
+def subject(template: str, m: dict) -> str:
+    now = time.localtime()
+    words = {"title": m["title"], "status": STATUS.get(m["status"], m["status"]), "server": socket.gethostname(),
+             "date": time.strftime("%Y-%m-%d", now), "time": time.strftime("%H:%M", now)}  # fmt: skip
+    text = re.sub(r"\{(\w+)\}", lambda x: words.get(x[1], x[0]), template or SUBJECT)
+    return cut(" ".join(text.split()), 250) or m["title"]
+
+
+def page(m: dict) -> str:
+    """The message as a small web page. Mail programs understand only tables and styles that are written on each part."""
+    font, esc = "font-family:Segoe UI,Helvetica,Arial,sans-serif", html.escape
+    lines = "".join(f'<p style="margin:0 0 10px">{esc(x)}</p>' if x.strip() else "" for x in m["lines"])
+    cell = "padding:6px 16px 6px 0;border-top:1px solid #dde5e3;vertical-align:top"
+    facts = "".join(f'<tr><td style="{cell};color:#50645f">{esc(k)}</td><td style="{cell}">{esc(v)}</td></tr>' for k, v in m["facts"])
+    return (
+        '<!doctype html><html><body style="margin:0;padding:24px 12px;background:#e8eeed;'
+        f'{font};font-size:15px;line-height:1.5;color:#132625">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">'
+        f'<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;text-align:left;'
+        f'border-top:5px solid #{COLOR[m["tone"]]:06x}"><tr><td style="padding:22px 24px;{font}">'
+        f'<h1 style="margin:0 0 14px;font-size:20px;line-height:1.3">{esc(m["title"])}</h1>{lines}'
+        + (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px">{facts}</table>' if facts else "")
+        + f'<p style="margin:18px 0 0;font-size:13px;color:#50645f">Sent by VMware Backup on {esc(socket.gethostname())}</p>'
+        "</td></tr></table></td></tr></table></body></html>"
+    )
+
+
 def _email(f, m, c):
     e = EmailMessage()
-    e["Subject"] = f"[{NAME}] {m['title']}".replace("\n", " ").replace("\r", " ")
+    e["Subject"] = subject(f.get("subject", ""), m)
     e["From"], e["To"] = f.get("from") or f["to"].split(",")[0].strip(), f["to"]
-    e.set_content(plain(m) or m["title"])
+    look = f.get("body") or "text"  # as it was before there was a choice
+    first = [x for x in m["lines"] if x.strip()][:1]
+    e.set_content(cut(". ".join([m["title"], *first]), 160) if look == "short" else plain(m) or m["title"])
+    if look == "html":
+        e.add_alternative(page(m), subtype="html")  # beside the plain text, for programs that show only that
     tls = ssl.create_default_context()
     try:
         # Port 465 speaks TLS from the first byte; the others switch to it.

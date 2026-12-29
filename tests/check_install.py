@@ -170,6 +170,12 @@ run("vmbackup-update", "trust", Path("/root/sign.pub").read_text())
 print("== update from the console", flush=True)
 s = update("900.0.1")
 assert s["state"] == "done" and version() == "900.0.1", s
+assert call("GET", "/api/me")["news"] and [p["version"] for p in call("GET", "/api/news")["parts"]] == ["900.0.1"], "what changed is shown"
+call("POST", "/api/news/seen", {})
+assert not call("GET", "/api/me")["news"]
+time.sleep(12)
+m = call("GET", "/api/server")
+assert m["last"] and m["last"]["total"] > 1e9 and m["last"]["own_mem"] > 1e7 and m["points"] and m["disks"], m
 assert not Path("/opt/vmbackup/current/build").exists()
 
 print("== a version that cannot start is undone", flush=True)
@@ -185,6 +191,7 @@ print("== and a fixed one installs afterwards", flush=True)
 release("900.0.3", lambda: cli.write_text(good))
 s = update("900.0.3")
 assert s["state"] == "done" and version() == "900.0.3", s
+assert [p["version"] for p in call("GET", "/api/news")["parts"]] == ["900.0.3", "900.0.2"], "all since the last one seen"
 kept = sorted(p.name for p in Path("/opt/vmbackup/releases").iterdir())
 assert len(kept) == 2, kept
 run("systemctl", "is-active", "vmbackup", "vmbackup-update.socket", "vmbackup-update-check.timer")

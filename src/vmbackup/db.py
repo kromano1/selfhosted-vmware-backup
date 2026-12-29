@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS agents(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT N
   next_run REAL, seen REAL, info TEXT DEFAULT '{}', pending INT DEFAULT 0);
 CREATE TABLE IF NOT EXISTS approvals(id INTEGER PRIMARY KEY, ts REAL, user TEXT, action TEXT, title TEXT, args TEXT,
   status TEXT DEFAULT 'waiting', decided_by TEXT, decided REAL);
+CREATE TABLE IF NOT EXISTS load(ts INTEGER PRIMARY KEY, cpu REAL, peak REAL, mem REAL, rx REAL, tx REAL, rd REAL, wr REAL);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts REAL, user TEXT, ip TEXT, action TEXT, detail TEXT, mac TEXT);
 """

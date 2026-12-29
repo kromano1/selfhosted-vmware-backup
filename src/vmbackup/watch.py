@@ -89,7 +89,7 @@ def save_settings(engine, rid: int) -> None:
     mem = sqlite3.connect(":memory:")
     with db.lock:
         db.c.backup(mem)
-    for t in ("sessions", "throttle", "inflight", "runlog", "runs"):
+    for t in ("sessions", "throttle", "inflight", "runlog", "runs", "load"):
         mem.execute(f"DELETE FROM {t}")  # noqa: S608 # nosec B608 - fixed names
     out = io.StringIO()
     mem.commit()

@@ -711,8 +711,21 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         required = bool(db.setting("require_mfa", False))
         return {"name": u["name"], "role": u["role"], "mfa": bool(u["mfa"]), "source": u["source"], "must_change": bool(u["must_change"]),
                 "mfa_required": required, "need_mfa": required and not u["mfa"], "can": sorted(ROLES[u["role"]]),
-                "version": __version__, "fingerprint": fingerprint, "clock": clock.status(db),
-                "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
+                "version": __version__, "server": socket.gethostname(), "fingerprint": fingerprint, "clock": clock.status(db),
+                "news": bool(update.news(db, u["id"])), "update": update.available() if u["role"] == "admin" else ""}  # fmt: skip
+
+    @app.get("/api/news")
+    def news(u=View, every: bool = False):
+        return {"version": __version__, "parts": update.changes()[:20] if every else update.news(db, u["id"])}
+
+    @app.post("/api/news/seen")
+    def news_seen(u=View):
+        update.saw(db, u["id"])
+        return {"ok": True}
+
+    @app.get("/api/server")
+    def server(u=View, span: Literal["live", "hour", "day", "week", "month"] = "live"):
+        return {**engine.machine.report(span), "version": __version__, "name": socket.gethostname()}
 
     @app.post("/api/me/password")
     def change_password(b: PasswordChange, req: Request, u: dict = Depends(partial)):

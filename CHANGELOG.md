@@ -2,6 +2,16 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.15.0
+
+- New page Server: processor, memory, network and disks of the machine that runs your backups, live and over the last hour, day, week or month. The charts show when a backup or copy was running.
+- The Server page says what would help, such as more vCPUs or memory, and when the server is large enough.
+- You are warned if the server's own disk is nearly full or its memory is short, with the alerts you have set up, in the summary and through the uptime monitor.
+- After an update the console shows once what changed. Settings, Updates, What changed has it for every version.
+- The console is quick right after an update or restart. It reads your backups and signs in to vCenter before you open a page.
+- The speed limit of an offsite copy now has the hours in which it holds, instead of the hours in which it does not. What you had set stays the same, only written the other way round.
+- Email alerts: write your own subject, and choose between a formatted email, plain text and one short line.
+
 ## 1.14.0
 
 - The speed limit of an offsite copy now always holds, also for a copy that you start with Copy now outside its hours. Changing the limit or the hours works at once, while a copy runs.

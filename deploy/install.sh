@@ -127,6 +127,7 @@ install -d -m 755 $root $root/releases "$new" "$new/build" "$new/units"
 cleanup() { [[ "$switched" == 1 ]] || rm -rf "$new"; }
 trap cleanup EXIT
 cp -R src pyproject.toml README.md LICENSE "$new/build/"
+cp CHANGELOG.md "$new/build/src/vmbackup/" # the console shows it after an update
 /usr/bin/python3 -m venv "$new/venv"
 "$new/venv/bin/pip" install -q --require-hashes --only-binary :all: -r requirements.lock
 "$new/venv/bin/pip" install -q --no-deps "$new/build"

@@ -25,6 +25,7 @@ from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
 from .guestfs import GuestFS, GuestFSError, clean_path
+from .machine import Machine
 from .policy import keep_points, named, next_run, takes
 from .repository import (
     BLOCK_SIZE,
@@ -371,6 +372,7 @@ class Engine:
         self.far = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite")  # days, over a slow link, so never in the way
         self.browsers: dict[str, dict] = {}
         self.stop = threading.Event()
+        self.machine = Machine(self, state)
         self.pin = ""  # of the console's certificate, for programs that talk to it
         self.ports: tuple[int, ...] = (443,)  # what the console answers on, the main one first
         self.agents = AgentHub(self)
@@ -705,6 +707,18 @@ class Engine:
                     if attempt == 4:
                         raise
                     time.sleep(3)
+
+    def warm(self) -> None:
+        """Do now what the first page after a start would wait for: sign in to vCenter, and read what is in the repositories."""
+
+        def each(table: str, *todo) -> None:
+            for r in self.db.q(f"SELECT id FROM {table}"):  # noqa: S608 # nosec B608 - two fixed names
+                for f in todo:
+                    with contextlib.suppress(Exception):  # the page itself says what is wrong
+                        f(r["id"])
+
+        threading.Thread(target=each, args=("vcenters", lambda i: self.vcenter(i).list_vms()), daemon=True, name="warm vCenter").start()
+        threading.Thread(target=each, args=("repos", self.usage, self.points), daemon=True, name="warm repositories").start()
 
     def recover(self) -> None:
         """Clean up after a crash: detach leftover disks first, then remove leftover snapshots."""

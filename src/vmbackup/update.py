@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import re
 import socket
 import time
 from pathlib import Path
@@ -59,6 +60,40 @@ def state() -> dict:
         "available": s.get("available") if available() else None, "app": APP.exists(),
         **{k: s.get(k) for k in ("checked", "problem", "refused", "repo", "version", "previous", "step", "error", "log", "finished")},
     }  # fmt: skip
+
+
+def changes() -> list[dict]:
+    """The parts of the change log that came with this version, the newest first."""
+    for f in (Path(__file__).parent / "CHANGELOG.md", Path(__file__).parents[2] / "CHANGELOG.md"):  # installed, or a checkout
+        if f.is_file():
+            parts = re.split(r"^## ", f.read_text(encoding="utf-8"), flags=re.M)[1:]
+            lines = [[re.sub(r"\s+", " ", x).strip() for x in re.split(r"^- ", p, flags=re.M)[1:]] for p in parts]
+            return [{"version": p.split()[0], "changes": c} for p, c in zip(parts, lines, strict=True)]
+    return []
+
+
+def _number(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+def news(db, uid: int) -> list[dict]:
+    """What is new for this person since the version that they saw last."""
+    seen = db.setting("seen_version", {})
+    old = seen.get(str(uid))
+    if old == __version__:
+        return []
+    if not old:  # new here, or this version is the first that keeps track: then the updater knows what was there before
+        s = _read()
+        if s.get("state") == "done" and s.get("version") == __version__ and time.time() - (s.get("finished") or 0) < 14 * 86400:
+            old = s.get("previous")
+    new = [c for c in changes() if _number(old) < _number(c["version"]) <= _number(__version__)] if old else []
+    if not new:
+        saw(db, uid)
+    return new
+
+
+def saw(db, uid: int) -> None:
+    db.set_setting("seen_version", {**db.setting("seen_version", {}), str(uid): __version__})
 
 
 def app_hash() -> str:

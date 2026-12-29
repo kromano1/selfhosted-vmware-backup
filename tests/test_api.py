@@ -1189,6 +1189,44 @@ def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch)
     finish(db, engine, n)
 
 
+def test_what_is_new_after_an_update(world, monkeypatch, tmp_path):
+    _, db, _, a, _ = world
+    uid = db.one("SELECT id FROM users")["id"]
+    log = update.changes()
+    assert log[0]["version"] == update.__version__ and all(x["changes"] for x in log), "the change log comes along"
+    assert not a("GET", "/api/me")["news"], "a new server has nothing to tell"
+    status = tmp_path / "status.json"
+    monkeypatch.setattr(update, "STATUS", status)
+    old = log[2]["version"]
+
+    def fresh(**kw):
+        db.x("DELETE FROM settings WHERE k='seen_version'")
+        status.write_text(json.dumps({"state": "done", "version": update.__version__, "previous": old, "finished": time.time(), **kw}))
+        return a("GET", "/api/me")["news"]
+
+    assert not fresh(finished=time.time() - 30 * 86400) and not fresh(version="1.0.0") and fresh()
+    n = a("GET", "/api/news")
+    assert [p["version"] for p in n["parts"]] == [log[0]["version"], log[1]["version"]] and n["version"] == update.__version__
+    a("POST", "/api/news/seen")
+    assert not a("GET", "/api/me")["news"] and not a("GET", "/api/news")["parts"], "once is enough"
+    assert len(a("GET", "/api/news?every=true")["parts"]) > 2
+    db.set_setting("seen_version", {str(uid): old})  # updated by hand, without the updater
+    status.unlink()
+    assert a("GET", "/api/me")["news"]
+
+
+def test_the_first_page_after_a_start_does_not_wait(world):
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    add("p1")
+    engine.close_repo(rid)
+    engine.warm()
+    for _ in range(100):
+        if engine._points.get(rid):
+            break
+        time.sleep(0.05)
+    assert engine._points[rid], "read before anybody asked"
+
+
 def test_a_nas_that_is_switched_off_at_night(world, monkeypatch):
     from vmbackup import instant, naspower, offsite
 
