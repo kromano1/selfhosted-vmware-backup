@@ -251,7 +251,7 @@ def self_check(engine) -> list[dict]:
     vcs = db.q("SELECT name,fingerprint,user FROM vcenters")
     builtin = any(v["user"].lower().startswith("administrator@") for v in vcs)
     rule("vCenter does not use a built-in administrator", not builtin,
-         "Create a least-privilege account under Settings, vCenter, How to make the account.", "vcenter")  # fmt: skip
+         "Remove it under Settings, vCenter, and add it again with Make it for me.", "vcenter")  # fmt: skip
     jobs = [json.loads(j["spec"]) for j in db.q("SELECT spec FROM jobs WHERE enabled=1")]
     rule("Backups are immutable for at least 7 days", jobs and all(int(j.get("immutable_days", 0)) >= 7 for j in jobs),
          "Set an immutability period on each job, and take storage snapshots of the repository share.", "jobs")  # fmt: skip

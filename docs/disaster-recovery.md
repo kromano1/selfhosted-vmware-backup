@@ -11,7 +11,7 @@ You need the repository folder, and its passphrase if it has one.
    ```bash
    sudo ls /mnt/vmbackup/*/*/settings
    sudo systemctl stop vmbackup
-   sudo -u vmbackup /opt/vmbackup/venv/bin/vmbackup admin restore-settings --file /mnt/vmbackup/NAME/vmbackup/settings/20270101.json
+   sudo vmbackup admin restore-settings --file /mnt/vmbackup/NAME/vmbackup/settings/20270101.json
    sudo systemctl start vmbackup
    ```
 

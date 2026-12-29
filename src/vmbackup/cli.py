@@ -235,6 +235,67 @@ def admin(a) -> int:
     return 0
 
 
+def say(question: str, default: str = "") -> str:
+    """Ask, with Enter for the default."""
+    while True:
+        if got := input(f"{question}{f' [{default}]' if default else ''}: ").strip() or default:
+            return got
+
+
+def add_vcenter(a) -> int:
+    """The same as Add vCenter in the console: make the account, its role and its permissions, and connect."""
+    import re
+
+    from . import vcenter_account as va
+    from .vsphere import VCenter, VSphereError, fetch_fingerprint
+
+    db = open_db(a.state)
+    host, _, port = (a.host or say("vCenter address")).partition(":")
+    port = int(port) if port.isdigit() else 443
+    old = db.one("SELECT * FROM vcenters WHERE host=? AND port=?", host, port)
+    try:
+        fp = fetch_fingerprint(host, port)
+        shown = ":".join(re.findall("..", fp.upper()))
+        if old and old["fingerprint"] == fp:
+            print(f"{old['name']} is connected already, as {old['user']}. This makes its permissions complete again.")
+        else:
+            print(f"\nThe certificate of {host} has this SHA-256 fingerprint:\n  {shown}")
+            print("Compare it with the one that your browser shows for vCenter. Your password goes to whoever has this certificate.")
+            if say("Is it the same? (y/n)", "y").lower()[0] != "y":
+                print("Nothing was changed")
+                return 1
+        admin_name = a.admin or say("vCenter administrator", "administrator@vsphere.local")
+        given = {"host": host, "port": port, "fingerprint": fp, "admin": admin_name,
+                 "admin_password": getpass.getpass(f"Password of {admin_name} (used once, not saved): "),
+                 "proxy_uuid": old["proxy_uuid"] if old else va.own_uuid() or say("UUID of this server's own VM")}  # fmt: skip
+        if old:
+            fresh = say(f"Also give {old['user']} a new password, which this server then renews by itself? (y/n)", "n").lower()[0] == "y"
+            r = va.setup(VCenter, **given, account=old["user"], mode="reset" if fresh else "keep")
+        else:
+            name = a.account or say("Name for the backup account", va.ACCOUNT)
+            r = va.setup(VCenter, **given, account=name)
+            if r["exists"]:
+                print(f"{r['user']} exists already. With a new password, anything else that signs in with it stops working.")
+                if say("Give it a new password? (y/n)", "n").lower()[0] != "y":
+                    print("Nothing was changed")
+                    return 1
+                r = va.setup(VCenter, **given, account=name, mode="reset")
+        db.audit("(server console)", "local", "vCenter account set up", f"{r['user']} on {host}, by {admin_name}")
+        if r["password"]:
+            same = {k: given[k] for k in ("host", "port", "fingerprint", "proxy_uuid")}
+            vid = va.store(db, VCenter, **same, name=old["name"] if old else a.name or host, user=r["user"], password=r["password"],
+                           vid=old["id"] if old else None, fresh=True)  # fmt: skip
+            va.manage(db, vid, r["days"])
+    except (VSphereError, OSError) as e:
+        print(f"{e}" if isinstance(e, VSphereError) else f"Cannot reach {host}: {e}", file=sys.stderr)
+        return 1
+    print(f"\n{r['user']} has the role {va.ROLE_NAME!r} on the whole inventory.")
+    if r["password"]:
+        print("Its password is saved, encrypted, on this server only, and is renewed before it expires.")
+        print("Connected." if old else "Connected. Open the console to choose what to back up.")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(prog="vmbackup", description="Selfhosted VMware Backup")
     p.add_argument("--version", action="version", version=__version__)
@@ -258,8 +319,19 @@ def main() -> int:
     d.add_argument("--file")
     d.add_argument("--state", type=Path, default=Path("/var/lib/vmbackup"))
     d.set_defaults(fn=admin)
+    v = sub.add_parser("add-vcenter", help="make the backup account in vCenter with its permissions, and connect")
+    v.add_argument("--host", help="vCenter's address")
+    v.add_argument("--name", help="what the console calls it")
+    v.add_argument("--admin", help="a vCenter administrator, used once; the password is asked for")
+    v.add_argument("--account", help="name of the backup account to make")
+    v.add_argument("--state", type=Path, default=Path("/var/lib/vmbackup"))
+    v.set_defaults(fn=add_vcenter)
     a = p.parse_args()
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    except (KeyboardInterrupt, EOFError):
+        print("\nStopped")
+        return 1
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@ If the NAS sleeps or shuts down at night, schedule jobs, and the daily clean-up 
 
 ## 3. The vCenter account
 
-Make an account with a limited role for the backup server. [The vCenter account](vcenter-account.md) has the script and the steps, and so does the console, under **Settings > vCenter**. You can do this after installing.
+The backup server signs in to vCenter with an account of its own that has a limited role. It makes that account for you: after installing, choose **Settings > vCenter > Add vCenter** in the console, or run `sudo vmbackup add-vcenter` on the server, and sign in as a vCenter administrator once. [The vCenter account](vcenter-account.md) has the details, and a script if you would rather make it yourself.
 
 ## 4. Install
 

@@ -177,6 +177,10 @@ class VCenter:
                 raise VSphereError(f"Cannot connect to {self.host}: {msg(e)}") from e
             return self._si
 
+    def use_password(self, password: str) -> None:
+        with self._lock:
+            self._password = password
+
     def close(self) -> None:
         with self._lock:
             if self._si:

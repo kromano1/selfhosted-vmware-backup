@@ -70,5 +70,5 @@ def test_the_form_before_saving(client, env, monkeypatch):
 
     monkeypatch.setattr(VCenter, "about", reject)
     r = client("POST", "/api/vcenters/test", {**b, "password": "x"})
-    assert steps(r) == {"Sign in": (False, "vCenter rejected the user name or password")}
+    assert not r["ok"] and steps(r)["Sign in"][1].startswith("vCenter rejected the user name or password. ")
     assert len(env.db.q("SELECT 1 FROM vcenters")) == 1

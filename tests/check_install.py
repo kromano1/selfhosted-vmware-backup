@@ -167,6 +167,11 @@ s = call("GET", "/api/update")
 assert not s["available"] and not s["ready"] and "No release key" in s["refused"][0], s
 run("vmbackup-update", "trust", Path("/root/sign.pub").read_text())
 
+print("== the server's own commands", flush=True)
+assert run("vmbackup", "--version").strip()
+r = subprocess.run(["vmbackup", "add-vcenter", "--host", "127.0.0.1:9"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+assert r.returncode == 1 and "Cannot reach 127.0.0.1" in r.stderr, r
+
 print("== update from the console", flush=True)
 s = update("900.0.1")
 assert s["state"] == "done" and version() == "900.0.1", s

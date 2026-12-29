@@ -176,6 +176,13 @@ if grep -qs '^[^#]' deploy/release-signers && [[ -n "${VMBACKUP_UPDATE:-}" || ! 
   install -m 644 deploy/release-signers /etc/vmbackup/release-signers
 fi
 ln -sfn $root/updater.py /usr/local/sbin/vmbackup-update
+# The server's own commands, such as "sudo vmbackup add-vcenter", run as the account that owns its files.
+cat >/usr/local/sbin/vmbackup <<'SH'
+#!/bin/sh
+[ "$(id -u)" = 0 ] || { echo "Run this with sudo: sudo vmbackup $*" >&2; exit 1; }
+exec runuser -u vmbackup -- /opt/vmbackup/venv/bin/vmbackup "$@"
+SH
+chmod 755 /usr/local/sbin/vmbackup
 
 say "Switching to version $version"
 systemctl stop vmbackup 2>/dev/null || true

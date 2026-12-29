@@ -39,6 +39,7 @@ from . import (
     report,
     storage,
     update,
+    vcenter_account,
     vcenter_role,
     viewer,
     watch,
@@ -51,7 +52,7 @@ from .guestfs import GuestFSError
 from .line import MAIN, LineError
 from .policy import next_run
 from .repository import Repository, RepositoryError, check_passphrase
-from .vsphere import VSphereError, fetch_fingerprint, msg
+from .vsphere import LoginRejected, VSphereError, fetch_fingerprint, msg
 
 STATIC = Path(__file__).with_name("static")
 COOKIE = "__Host-vmbackup"
@@ -140,6 +141,20 @@ class VCenterIn(M):
     password: Secret = ""
     fingerprint: Annotated[str, Field(pattern=r"^([0-9A-Fa-f:]{64,95})?$")] = ""
     proxy_uuid: Annotated[str, Field(pattern=r"^[0-9A-Fa-f-]{32,36}$")]
+
+
+class VCenterSetup(M):
+    """Make the backup account with a vCenter administrator's sign-in, which is used once and not kept."""
+
+    name: Name = "vCenter"
+    host: Annotated[str, Field(pattern=r"^[A-Za-z0-9.:-]{1,253}$")] = ""
+    port: Annotated[int, Field(ge=1, le=65535)] = 443
+    fingerprint: Annotated[str, Field(pattern=r"^([0-9A-Fa-f:]{64,95})?$")] = ""
+    proxy_uuid: Annotated[str, Field(pattern=r"^([0-9A-Fa-f-]{32,36})?$")] = ""
+    admin: Annotated[str, Field(min_length=1, max_length=200)]
+    admin_password: Annotated[str, Field(min_length=1, max_length=1024)]
+    account: Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}(@[A-Za-z0-9.-]{1,190})?$")] = vcenter_account.ACCOUNT
+    reset: bool = False
 
 
 class VCenterTest(VCenterIn):
@@ -530,6 +545,10 @@ class UpdateIn(M):
     proof: Proof
 
 
+def _hex(fingerprint: str) -> str:
+    return re.sub("[^0-9a-f]", "", fingerprint.lower())
+
+
 def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str = "") -> FastAPI:  # noqa: C901
     app = FastAPI(title="Selfhosted VMware Backup", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     auth = Auth(db)
@@ -882,16 +901,16 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
 
     @app.get("/api/vcenters")
     def vcenters(u=View):
-        return db.q("SELECT id,name,host,port,user,fingerprint,proxy_uuid FROM vcenters ORDER BY name")
+        rows = db.q("SELECT id,name,host,port,user,fingerprint,proxy_uuid FROM vcenters ORDER BY name")
+        for r in rows:
+            s = db.setting(vcenter_account.key(r["id"]))
+            r["account"] = s and {"changed": s["changed"], "next": vcenter_account.due(s), "error": s.get("error", ""),
+                                  "ends": s["changed"] + s["days"] * vcenter_account.DAY if s["days"] else None}  # fmt: skip
+        return rows
 
     @app.get("/api/self")
     def own_uuid(u=Admin):
-        for p in ("/etc/vmbackup/proxy-uuid", "/sys/class/dmi/id/product_uuid"):
-            try:
-                return {"uuid": Path(p).read_text().strip()}
-            except OSError:
-                continue
-        return {"uuid": ""}
+        return {"uuid": vcenter_account.own_uuid()}
 
     @app.post("/api/vcenters/fingerprint")
     def probe(req: Request, u=Admin, host: str = Body(pattern=r"^[A-Za-z0-9.:-]{1,253}$"), port: int = Body(443)):
@@ -916,7 +935,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         def step(name: str, ok: bool, detail: str = "", optional: bool = False) -> None:
             steps.append({"name": name, "ok": ok, "detail": detail, "optional": optional})
 
-        vc = engine.vcenter_factory(host, user, pw, re.sub("[^0-9a-f]", "", fp.lower()), port)
+        vc = engine.vcenter_factory(host, user, pw, _hex(fp), port)
         try:
             step("Sign in", True, vc.about()["name"])
             vm = vc.find_vm_by_uuid(uuid) if uuid else None
@@ -926,6 +945,9 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
                 step("Unique disk IDs", on, "On" if on else "Set disk.EnableUUID to TRUE on this VM. The installer can do it.")
             for m in vcenter_role.missing(vc):
                 step(m["use"], not m["missing"], "; ".join(m["missing"]) or "Allowed", m["optional"])
+        except LoginRejected as e:
+            why = vcenter_account.why_not(host, port, _hex(fp), user, pw)
+            step("Sign in", False, f"{e}. {why}".strip())
         except (VSphereError, vmodl.MethodFault, OSError) as e:
             step("Check permissions" if steps else "Sign in", False, msg(e))
         finally:
@@ -954,19 +976,52 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return r
 
     def _save_vcenter(b: VCenterIn, vid: int | None) -> int:
-        pw = _vcenter_password(b, vid)
-        fp = re.sub("[^0-9a-f]", "", b.fingerprint.lower())
-        vc = engine.vcenter_factory(b.host, b.user, pw, fp, b.port)
-        vc.about()
-        if not vc.find_vm_by_uuid(b.proxy_uuid):
-            raise EngineError("This vCenter has no VM with that UUID. Enter the UUID of the backup server's own VM.")
-        vc.close()
-        row = (b.name, b.host, b.port, b.user, db.seal(pw, f"vcenter:{b.host}"), fp, b.proxy_uuid)
-        if vid:
-            db.x("UPDATE vcenters SET name=?,host=?,port=?,user=?,password=?,fingerprint=?,proxy_uuid=? WHERE id=?", *row, vid)
+        old = db.one("SELECT host,user FROM vcenters WHERE id=?", vid) if vid else None
+        if vid and not old:
+            raise HTTPException(404, "That vCenter is no longer here")
+        row = b.model_dump() | {"password": _vcenter_password(b, vid), "fingerprint": _hex(b.fingerprint)}
+        got = vcenter_account.store(db, engine.vcenter_factory, **row, vid=vid)
+        if old:
             engine.forget_vcenter(vid)
-            return vid
-        return db.x("INSERT INTO vcenters(name,host,port,user,password,fingerprint,proxy_uuid) VALUES(?,?,?,?,?,?,?)", *row)
+            if b.password or (old["host"], old["user"]) != (b.host, b.user):
+                vcenter_account.leave(db, vid)  # somebody looks after this password now
+        return got
+
+    @app.post("/api/vcenters/setup")
+    def make_account(b: VCenterSetup, req: Request, u=Admin):
+        """Make the account, its role and its permissions, and add the vCenter with it."""
+        if not b.host or not b.proxy_uuid:
+            raise HTTPException(400, "Enter the vCenter's address and this server's VM UUID")
+        fp, same = _hex(b.fingerprint), {"host": b.host, "port": b.port, "proxy_uuid": b.proxy_uuid}
+        r = vcenter_account.setup(engine.vcenter_factory, **same, fingerprint=fp, admin=b.admin, admin_password=b.admin_password,
+                                  account=b.account, mode="reset" if b.reset else "make")  # fmt: skip
+        if r["exists"]:
+            return {"exists": True, "user": r["user"]}
+        log(req, u, "vCenter account set up", f"{r['user']} on {b.host}, by {b.admin}{', new password' if b.reset else ''}")
+        vid = vcenter_account.store(db, engine.vcenter_factory, **same, name=b.name, user=r["user"], password=r["password"],
+                                    fingerprint=fp, fresh=True)  # fmt: skip
+        vcenter_account.manage(db, vid, r["days"])
+        log(req, u, "vCenter added", b.host)
+        test = _test_vcenter(b.host, r["user"], r["password"], fp, b.port, b.proxy_uuid)
+        return {"exists": False, "id": vid, "user": r["user"], "days": r["days"], "test": test}
+
+    @app.post("/api/vcenters/{vid}/setup")
+    def repair_account(vid: int, b: VCenterSetup, req: Request, u=Admin):
+        """Put the role and the permissions of a connected vCenter's account right, and give it a new password if asked."""
+        v = db.one("SELECT * FROM vcenters WHERE id=?", vid)
+        if not v:
+            raise HTTPException(404, "That vCenter is no longer here")
+        same = {k: v[k] for k in ("host", "port", "fingerprint", "proxy_uuid")}
+        r = vcenter_account.setup(engine.vcenter_factory, **same, admin=b.admin, admin_password=b.admin_password, account=v["user"],
+                                  mode="reset" if b.reset else "keep")  # fmt: skip
+        log(req, u, "vCenter account set up", f"{v['user']} on {v['host']}, by {b.admin}{', new password' if b.reset else ''}")
+        pw = r["password"] or db.unseal(v["password"], f"vcenter:{v['host']}")
+        if b.reset:
+            vcenter_account.store(db, engine.vcenter_factory, **same, name=v["name"], user=r["user"], password=pw, vid=vid, fresh=True)
+            vcenter_account.manage(db, vid, r["days"])
+            engine.vcenter(vid)
+        test = _test_vcenter(v["host"], r["user"], pw, v["fingerprint"] or "", v["port"], v["proxy_uuid"])
+        return {"exists": False, "id": vid, "user": r["user"], "days": r["days"], "test": test}
 
     @app.post("/api/vcenters")
     def add_vcenter(b: VCenterIn, req: Request, u=Admin):
@@ -986,6 +1041,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         if any(json.loads(j["spec"])["vcenter"] == vid for j in db.q("SELECT spec FROM jobs")):
             raise EngineError("Delete the jobs that use this vCenter first")
         db.x("DELETE FROM vcenters WHERE id=?", vid)
+        vcenter_account.leave(db, vid)
         engine.forget_vcenter(vid)
         log(req, u, "vCenter removed", str(vid))
         return {"ok": True}

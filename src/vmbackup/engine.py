@@ -20,7 +20,7 @@ from typing import Any
 
 from pyVmomi import vim, vmodl
 
-from . import __version__, alerts, directory, goals, guestfs, instant, naspower, offsite, report, storage, update, watch
+from . import __version__, alerts, directory, goals, guestfs, instant, naspower, offsite, report, storage, update, vcenter_account, watch
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -384,17 +384,22 @@ class Engine:
 
     def vcenter(self, vid: int) -> VCenter:
         with self._m:
-            if vid not in self._vc:
-                r = self.db.one("SELECT * FROM vcenters WHERE id=?", vid)
-                if not r:
-                    raise EngineError("vCenter not found")
+            r = self.db.one("SELECT * FROM vcenters WHERE id=?", vid)
+            if not r:
+                raise EngineError("vCenter not found")
+            vc, sealed = self._vc.get(vid, (None, None))
+            if sealed != r["password"]:
                 pw = self.db.unseal(r["password"], f"vcenter:{r['host']}")
-                self._vc[vid] = self.vcenter_factory(r["host"], r["user"], pw, r["fingerprint"], r["port"])
-            return self._vc[vid]
+                if vc:  # a new password. Whatever is going on keeps its session, and only the next sign-in uses it
+                    vc.use_password(pw)
+                else:
+                    vc = self.vcenter_factory(r["host"], r["user"], pw, r["fingerprint"], r["port"])
+                self._vc[vid] = vc, r["password"]
+            return vc
 
     def forget_vcenter(self, vid: int) -> None:
         with self._m:
-            vc = self._vc.pop(vid, None)
+            vc = self._vc.pop(vid, (None,))[0]
         if vc:
             vc.close()
 
@@ -1756,6 +1761,7 @@ class Engine:
         report.tick(self, now)
         goals.tick(self, now)
         directory.tick(self.db, now)
+        vcenter_account.tick(self, now)
         self._leave(now)
         for f in self.spool.glob("*.zip"):
             if now - f.stat().st_mtime > 6 * 3600:

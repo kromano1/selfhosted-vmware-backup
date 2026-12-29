@@ -206,7 +206,7 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
       onsubmit: async (e) => {
         e.preventDefault(); ok.disabled = true; err.textContent = "";
         const slow = setTimeout(() => { ok.textContent = "Working..."; }, 600);
-        try { let v = f.read(); if (proof) v = takeProof(v); const r = await submit(v); d.close(); done(r ?? true); if (r?.waiting) toast(r.message); }
+        try { let v = f.read(); if (proof) v = takeProof(v); const r = await submit(v, f); d.close(); done(r ?? true); if (r?.waiting) toast(r.message); }
         catch (x) { err.textContent = x.message; } finally { clearTimeout(slow); ok.disabled = false; ok.textContent = label; }
       },
     }, h("header", null, h("h2", null, title), intro && h("p.quiet", null, intro)), h("div.body", null, f.box, typeof extra === "function" ? extra(f) : extra),
@@ -1572,7 +1572,7 @@ const SET = {
         h("h2.next", null, "Checking the line"), table(["What", "Value"], [["Checks", `Every ${x.busy} seconds while a copy runs, otherwise every ${x.idle} seconds`], ["Copies carry on", x.steady_for ? `When the main line has been back for ${took(x.steady_for)}` : "As soon as the main line is back"], ["If it cannot tell", x.set_lost === "go" ? "Goes on as if it were the main line" : "Treats it as the second line"], ["Alert when the line changes", x.alert ? "On" : "Off"], ["ipinfo.io", x.token ? "With your token" : "Without an account"]].map(([a, b]) => h("tr", null, td(h("b", null, a)), td(b))), "")]];
   },
   async checkup() { const c = await get("/api/checkup"), bad = c.filter((x) => !x.ok); return [h("h2", null, bad.length ? `${plural(bad.length, "thing")} to improve` : "Everything checks out"), h("p"), table(["Check", "Result", "What to do", ""], [...bad, ...c.filter((x) => x.ok)].map((x) => h("tr", null, td(x.name), td(mark(x.ok ? "good" : "warn", x.ok ? "Yes" : "Not yet")), td(x.advice), h("td.act", null, !x.ok && x.open && btn(`Open ${TABS.find((t) => t[0] === x.open)?.[1] || PAGES.find((p) => p[0] === x.open)?.[1] || "Account"}`, async () => { if (TABS.some((t) => t[0] === x.open)) { tab = x.open; go("settings"); } else go(x.open); })))), "")]; },
-  async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("How to make the account", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
+  async vcenter() { const v = await get("/api/vcenters"); return [h("p.row", null, btn("Add vCenter", () => editVC(), "main"), btn("What the account may do", () => accountGuide(v[0]))), table(["Name", "Address", "Account", "Certificate", ""], v.map((x) => h("tr", null, td(h("b", null, x.name)), td(`${x.host}:${x.port}`), td(x.user, accountState(x.account)), td(x.fingerprint ? "Pinned" : "Checked by a certificate authority"), h("td.act", null, btn("Test", async () => { const r = await post(`/api/vcenters/${x.id}/test`); show(`Test of ${x.name}`, testResult(r)); }), " ", btn("Set up the account", () => accountSetup(x)), " ", btn("Edit", () => editVC(x)), " ", btn("Remove", async () => { await ask({ title: `Remove ${x.name}?`, label: "Remove vCenter", intro: `The account ${x.user} stays in vCenter. Delete it there if nothing else uses it.`, danger: true, proof: true, submit: (p) => post(`/api/vcenters/${x.id}/delete`, p) }); go("settings"); })))), "No vCenter connected yet.")]; },
   async guest() { const c = await get("/api/creds"); return [h("p", null, "Accounts used inside guests, for scripts and for copying files back. Passwords are encrypted and never shown again."), h("p", null, btn("Add guest account", async () => { if (await ask({ title: "Add a guest account", label: "Add account", fields: [{ k: "name", label: "Name", hint: "Only for you, such as Domain backup account." }, { k: "user", label: "User name", ph: "DOMAIN\\svc-backup" }, { k: "password", label: "Password", type: "password", auto: "new-password" }], submit: (v) => post("/api/creds", v) })) go("settings"); }, "main")), table(["Name", "User name", ""], c.map((x) => h("tr", null, td(h("b", null, x.name)), td(x.user), h("td.act", null, btn("Remove", async () => { await api("DELETE", `/api/creds/${x.id}`); go("settings"); })))), "No guest accounts yet.")]; },
   async users() { const [u, l] = await Promise.all([get("/api/users"), get("/api/ldap")]), roles = [["viewer", "Viewer: can look"], ["operator", "Operator: can also run jobs"], ["restorer", "Restorer: can also restore"], ["admin", "Administrator: can change everything"]]; return [h("p.row", null, btn("Add user", async () => { if (await ask({ title: "Add a user", label: "Add user", proof: true, fields: [{ k: "name", label: "User name" }, { k: "role", label: "Role", type: "select", options: roles }, { k: "password", label: "Temporary password", type: "password", auto: "new-password", hint: "At least 10 characters. They must change it when they first sign in." }], submit: (v) => post("/api/users", v) })) go("settings"); }, "main"), !l.enabled && btn("Sign in with Active Directory or LDAP", () => editDirectory(l))),
     l.enabled && h("div.note.good", null, h("b", null, `${l.kind === "ad" ? "Active Directory" : "Directory"} sign-in is on. `), `People in ${Object.values(l.groups).map(groupName).join(", ")} sign in with their own password, checked by ${l.servers.join(" or ")}. They appear below after their first time. `, btn("Settings", () => editDirectory(l), "link"), " ", btn("Turn off", async () => { if (await ask({ title: "Turn off directory sign-in?", intro: "Everyone who signed in that way is signed out now. The accounts of this server keep working, and the settings are kept.", label: "Turn off", danger: true, proof: true, submit: (v) => api("PUT", "/api/ldap", { ...directoryBody(l), enabled: false, ...v }) })) go("settings"); }, "link")),
@@ -1656,33 +1656,68 @@ async function accountGuide(v) {
   const go2 = (s) => `Install-Module VCF.PowerCLI -Scope CurrentUser -AllowClobber\nImport-Module VMware.VimAutomation.Core\nSet-PowerCLIConfiguration -InvalidCertificateAction Prompt -Scope User -Confirm:$false\nConnect-VIServer ${s} -Credential (Get-Credential administrator@vsphere.local)\ncd ~\\Downloads\n.\\create-vcenter-role.ps1\nGet-VIPermission -Principal 'VSPHERE.LOCAL\\svc-vmbackup'\nDisconnect-VIServer -Confirm:$false`;
   const start = v?.host || "vcenter.example.lan", a = command(go1(start)), b = command(go2(start));
   const box = h("input", { id: "guide-host", type: "text", value: v?.host || "", placeholder: "vcenter.example.lan", spellcheck: "false", oninput: (e) => { const s = e.target.value.trim().replace(/[^A-Za-z0-9.:-]/g, "") || "vcenter.example.lan"; a.set(go1(s)); b.set(go2(s)); } });
-  show("Make the vCenter account",
-    h("p", null, "The account gets its own role with only what backups and restores need, which is much less than an administrator has. It can still read and delete VMs, so give it a long password that you use nowhere else."),
-    h("ol.walk", null,
+  show("The vCenter account",
+    h("p", null, "The account has its own role with only what backups and restores need, which is much less than an administrator has. It can still read and delete VMs."),
+    h("p", null, h("b", null, "The easy way: "), v ? "choose Set up the account in the list. " : "choose Add vCenter. ", "You sign in as a vCenter administrator once, and this server does the rest. On the server itself, this does the same:"), command("sudo vmbackup add-vcenter").el,
+    h("details", null, h("summary", null, "With a PowerShell script, if you do not want to type an administrator's password here"), h("ol.walk", null,
       h("li", null, h("b", null, "Add the user. "), "In vCenter, open Administration > Single Sign On > Users and Groups, choose the domain vsphere.local, and add ", h("code", null, "svc-vmbackup"), " with a long password."),
       h("li", null, h("b", null, "Download the script "), "to your Windows PC. ", h("a", { href: "/static/create-vcenter-role.ps1", download: "create-vcenter-role.ps1" }, "create-vcenter-role.ps1")),
       h("li", null, h("b", null, "Run it in PowerShell. "), "It installs VMware's PowerShell module if this PC has none, then asks for a vCenter administrator, which it uses once and does not save.",
         h("div.f", null, h("label", { for: "guide-host" }, "Your vCenter's address"), box), a.el),
-      h("li", null, h("b", null, "Come back here. "), "Choose Add vCenter, sign in as ", h("code", null, "svc-vmbackup@vsphere.local"), ", and use Test sign-in to check every permission.")),
+      h("li", null, h("b", null, "Come back here. "), "Choose Add vCenter, sign in as ", h("code", null, "svc-vmbackup@vsphere.local"), ", and use Test sign-in to check every permission."))),
     h("details", null, h("summary", null, "If PowerShell refuses to run the script"), h("p", null, "Run this first, then try again. It lasts until you close the window."), command("Set-ExecutionPolicy -Scope Process RemoteSigned").el),
     h("details", null, h("summary", null, "Run each step yourself"), h("p", null, "The same thing without the shortcuts. For vCenter 7, install VMware.PowerCLI instead of VCF.PowerCLI."), b.el),
     h("details", null, h("summary", null, "Make the role by hand"), h("p", null, "Under Administration > Roles, make a role with these. Then give it to the account at the top of the inventory, with Propagate to children ticked."),
       table(["In vCenter", "Tick these", "Needed for"], role.map((r) => h("tr", null, td(r.group), td(r.names.join(", ")), td(r.use, r.optional && h("div.quiet.small", null, "Optional")))), "")));
 }
 async function editVC(x) {
-  const own = x ? "" : (await get("/api/self")).uuid;
-  const host = () => $("dialog input[id^=f-host]").value.trim(), port = () => Number($("dialog input[id^=f-port]").value);
-  const r = await ask({ title: x ? `Edit ${x.name}` : "Add vCenter", label: x ? "Save vCenter" : "Connect", values: x, fields: [{ k: "name", label: "Name" }, { k: "host", label: "Address", ph: "vcenter.example.lan" }, { k: "port", label: "Port", type: "number", value: 443 }, { k: "user", label: "Account", ph: "svc-vmbackup@vsphere.local", hint: "Not administrator, except for a first try. How to make the account explains the limited one." }, { k: "password", label: "Password", type: "password", auto: "new-password", hint: x ? "Leave empty to keep the current one." : null },
-    { k: "fingerprint", label: "Certificate SHA-256", hint: "Needed for vCenter's own self-signed certificate. Compare it with the one your browser shows for vCenter before you trust it." }, { k: "proxy_uuid", label: "This server's VM UUID", value: own, hint: "Filled in for you when the server knows it." }],
-  extra: h("div", null, h("p.row", null, btn("Read the certificate from vCenter", async () => { $("dialog input[id^=f-fingerprint]").value = (await post("/api/vcenters/fingerprint", { host: host(), port: port() })).fingerprint; }), btn("Test sign-in", async () => {
-    const val = (k) => $(`dialog input[id^=f-${k}]`).value.trim(), out = $("dialog .tested");
-    out.replaceChildren(h("p.quiet", null, "Testing..."));
-    try { out.replaceChildren(testResult(await post("/api/vcenters/test", { id: x?.id ?? null, host: host(), port: port(), user: val("user"), password: $("dialog input[id^=f-password]").value, fingerprint: val("fingerprint"), proxy_uuid: val("proxy_uuid") }))); }
-    catch (e) { out.replaceChildren(); throw e; }
-    out.scrollIntoView({ block: "nearest" });
-  })), h("div.tested", { role: "status" })), submit: (v) => x ? api("PUT", `/api/vcenters/${x.id}`, v) : post("/api/vcenters", v) });
-  if (r) { toast(x ? "vCenter saved" : "vCenter connected"); go("settings"); }
+  const own = x ? "" : (await get("/api/self")).uuid, make = (v) => !x && v.how === "make", have = (v) => !make(v);
+  const certificate = async (f) => { const v = f.read(); f.inputs.fingerprint.el.value = (await post("/api/vcenters/fingerprint", { host: v.host, port: v.port })).fingerprint; };
+  const r = await ask({ title: x ? `Edit ${x.name}` : "Add vCenter", label: x ? "Save vCenter" : "Connect", values: x, fields: [{ k: "name", label: "Name", value: "vCenter" }, { k: "host", label: "Address", ph: "vcenter.example.lan" }, { k: "port", label: "Port", type: "number", value: 443 },
+    !x && { k: "how", label: "The account for backups", type: "select", options: [["make", "Make it for me"], ["have", "I have one already"]], hint: "This server signs in to vCenter with an account of its own, which may do much less than an administrator." },
+    !x && { k: "admin", label: "vCenter administrator", value: "administrator@vsphere.local", show: make }, !x && { k: "admin_password", label: "Administrator's password", type: "password", auto: "off", show: make, hint: "Used once, to make the account, its role and its permissions. It is not saved." },
+    !x && { k: "account", label: "Name for the new account", value: "svc-vmbackup", show: make, hint: "It gets a long random password, which this server keeps encrypted and renews before it expires." },
+    { k: "user", label: "Account", ph: "svc-vmbackup@vsphere.local", show: have, hint: "With its domain. Not administrator, except for a first try." }, { k: "password", label: "Password", type: "password", auto: "new-password", show: have, hint: x ? "Leave empty to keep the current one. After you type one here, renewing it is up to you." : null },
+    { k: "fingerprint", label: "Certificate SHA-256", hint: "Needed for vCenter's own self-signed certificate. Compare it with the one your browser shows for vCenter before you trust it." }, { k: "proxy_uuid", label: "This server's VM UUID", value: own, hint: "Filled in for you when the server knows it." }].filter(Boolean),
+  extra: (f) => {
+    const out = h("div.tested", { role: "status" });
+    const test = btn("Test sign-in", async () => {
+      const { name, how, admin, admin_password, account, ...v } = f.read();
+      out.replaceChildren(h("p.quiet", null, "Testing..."));
+      try { out.replaceChildren(testResult(await post("/api/vcenters/test", { ...v, id: x?.id ?? null }))); } catch (e) { out.replaceChildren(); throw e; }
+      out.scrollIntoView({ block: "nearest" });
+    });
+    const how = f.inputs.how?.el, only = () => { test.hidden = !have(f.read()); }; how?.addEventListener("input", only); only();
+    return h("div", null, h("p.row", null, btn("Read the certificate from vCenter", () => certificate(f)), test), out);
+  },
+  submit: async (all, f) => {
+    const { how, admin, admin_password, account, user, password, ...v } = all;
+    try {
+      if (x) return await api("PUT", `/api/vcenters/${x.id}`, { ...v, user, password });
+      if (how === "have") return await post("/api/vcenters", { ...v, user, password });
+      const body = { ...v, admin, admin_password, account }, first = await post("/api/vcenters/setup", body);
+      if (!first.exists) return first;
+      const again = await ask({ title: `${first.user} exists already`, label: "Give it a new password", back: "Leave it alone", danger: true, intro: "To use it, this server gives it a new password. Anything else that signs in with it, such as another backup server, stops working until it has the new one.", submit: () => post("/api/vcenters/setup", { ...body, reset: true }) });
+      if (!again) throw new Error("Nothing was changed. Choose another name for the account, or choose \"I have one already\".");
+      return again;
+    } catch (e) {
+      if (!v.fingerprint && /certificate is not trusted/.test(e.message)) { await certificate(f); throw new Error("vCenter uses a certificate of its own. It is filled in now: compare it with the one your browser shows for vCenter, then press the button again."); }
+      throw e;
+    }
+  } });
+  if (!r) return;
+  go("settings"); toast(x ? "vCenter saved" : "vCenter connected");
+  if (r.test) show(`Connected as ${r.user}`, h("p", null, r.days === 0 ? "The account, its role and its permissions are ready." : "The account, its role and its permissions are ready. This server gives it a new password in time, so that backups do not stop when the old one expires."), testResult(r.test));
 }
+async function accountSetup(x) {
+  const r = await ask({ title: `Set up the account of ${x.name}`, label: "Set it up", intro: `Makes the role complete and gives it to ${x.user} on everything, so that all backups and restores are allowed. If the account has another role there, this one takes its place.`, fields: [
+    { k: "admin", label: "vCenter administrator", value: "administrator@vsphere.local" }, { k: "admin_password", label: "Administrator's password", type: "password", auto: "off", hint: "Used once. It is not saved." },
+    { k: "reset", label: "Also give the account a new password", type: "check", value: !!x.account?.error, hint: "Also for an account that is locked, or whose password has expired. This server keeps it encrypted and renews it from then on. Anything else that signs in with this account stops working." }],
+  submit: (v) => post(`/api/vcenters/${x.id}/setup`, v) });
+  if (!r) return;
+  go("settings"); show(`${r.user} is set up`, testResult(r.test));
+}
+const accountState = (a) => !a ? null : a.error ? h("div", null, mark("warn", "Its password was not renewed"), h("div.small.quiet", null, a.error, a.ends && ` It runs out about ${day(a.ends)}.`)) : h("div.small.quiet", null, a.next ? `This server renews its password, next about ${day(a.next)}` : "Its password does not expire");
 
 window.addEventListener("hashchange", () => { const id = location.hash.slice(1); if (me && id && id !== page && page !== "point") go(id); });
 // ---------------------------------------------------------------- search

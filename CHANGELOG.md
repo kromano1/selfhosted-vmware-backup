@@ -2,6 +2,15 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.19.0
+
+- Add vCenter can make the account for you: sign in as a vCenter administrator once, and the server makes the user, its role and its permissions, and connects. The administrator's password is not saved.
+- The same from the command line on the server: `sudo vmbackup add-vcenter`.
+- A connected vCenter has a new button, Set up the account. It completes missing permissions, and gives the account a new password when it is locked or expired.
+- The server gives accounts that it made a new password before the old one expires, so backups no longer stop after 90 days. You get an alert if that fails.
+- When vCenter rejects a sign-in, the console now says whether the password is wrong, expired or the account is locked, and that it is not about permissions.
+- `sudo vmbackup` now runs the server's own commands, such as `sudo vmbackup admin reset-password --user NAME`.
+
 ## 1.18.0
 
 - New tab Internet line under Settings: which line is in use, which one is the main line, and what every offsite copy does when your router fails over.
