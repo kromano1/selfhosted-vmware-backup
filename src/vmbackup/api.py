@@ -473,9 +473,11 @@ class FarPoint(M):
     point: Annotated[str, Field(max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
 
 
-class Ignore(M):
+class Override(M):
     ignore: Literal["no", "run", "hours", "always"]
     hours: Annotated[int, Field(ge=1, le=168)] = 4
+    mbit: Annotated[int, Field(ge=0, le=100_000)] = 0  # the speed until then. 0 is as fast as it goes
+    past: bool = False  # also outside the hours for copying
 
 
 class Bring(M):
@@ -1260,27 +1262,30 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return {"address": link.my_address()}
 
     @app.post("/api/repos/{rid}/offsite/limit")
-    def ignore_limit(rid: int, b: Ignore, req: Request, u=Run, n: int = Nth):
-        """Let copies run at full speed for this once, for some hours, or until the limit is wanted again."""
+    def override_limit(rid: int, b: Override, req: Request, u=Run, n: int = Nth):
+        """Let copies go at another speed until this one is finished, for some hours, or until the limit is wanted again."""
         at = offsite.slot(rid, n)
         cfg = db.setting(f"offsite:{at}") or {}
         if not cfg.get("enabled"):
             raise EngineError("The offsite copy is turned off")
-        run = engine.active.get((db.setting(f"offsite_state:{at}") or {}).get("run"))
-        if b.ignore == "run" and not run:
-            raise EngineError("No copy is running now")
+        st = db.setting(f"offsite_state:{at}") or {}
+        run = engine.active.get(st.get("run"))
         if b.ignore == "always" and "admin" not in ROLES[u["role"]]:
-            raise HTTPException(403, "Only an administrator can turn the limit off for good. You can ignore it for some hours.")
+            raise HTTPException(403, "Only an administrator can override the limit for good. You can do it for some hours.")
+        until = {"run": offsite.ONCE, "hours": time.time() + b.hours * 3600, "always": offsite.ALWAYS}.get(b.ignore, 0)
+        cfg.update(free=until, free_mbit=b.mbit, free_past=b.past)
+        db.set_setting(f"offsite:{at}", cfg)
+        offsite.forget(at)
+        speed = f"at most {b.mbit} Mbit/s" if b.mbit else "full speed"
+        words = {"no": "The speed limit counts again", "run": f"Speed limit overridden until this copy is finished: {speed}",
+                 "hours": f"Speed limit overridden for {b.hours} hours: {speed}",
+                 "always": f"Speed limit overridden from now on: {speed}"}[b.ignore]  # fmt: skip
         if run:
             with run._m:
-                run.stats["full"] = b.ignore == "run"
-        cfg["free"] = {"hours": time.time() + b.hours * 3600, "always": -1}.get(b.ignore, 0)
-        db.set_setting(f"offsite:{at}", cfg)
-        words = {"no": "The speed limit counts again", "run": "The speed limit is ignored for this copy",
-                 "hours": f"The speed limit is ignored for {b.hours} hours",
-                 "always": "The speed limit is ignored from now on"}[b.ignore]  # fmt: skip
-        if run:
+                run.stats.update(offsite.rules(cfg, time.time()))
             run.log(f"{words}, chosen by {u['name']}")
+        elif b.past and until and st.get("waiting"):
+            db.set_setting(f"offsite_next:{at}", time.time())  # what the hours cut off goes on now
         log(req, u, "offsite speed limit", f"repository {rid}: {words}")
         return {"ok": True}
 

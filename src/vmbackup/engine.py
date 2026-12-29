@@ -611,7 +611,7 @@ class Engine:
                 status, error = "failed", msg(e)
                 run.log(error, "error")
                 traceback.print_exc()
-            for k in ("paused", "stopping", "can_pause", "no_cancel", "risky", "limit", "held", "full", "yields"):
+            for k in ("paused", "stopping", "can_pause", "no_cancel", "risky", "limit", "held", "rules", "over", "yields"):
                 run.stats.pop(k, None)
             run.save()
             self.db.x("UPDATE runs SET status=?, ended=?, error=? WHERE id=?", status, time.time(), error[:2000], rid)

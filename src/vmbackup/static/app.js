@@ -78,15 +78,24 @@ const STOPPED = {
   verify: "Nothing is changed. What was not checked yet stays unchecked.", maintenance: "No backup is lost. What was not cleaned up waits for the next time.",
   move: "The VM keeps running from the backup. You can move it again under Recovery.", files: "Files that are restored already stay.",
 };
-// The speed limit of an offsite copy can be ignored once, for some hours, or for good.
-function limitButton(r, after) {
-  const o = r.offsite, send = (body) => post(farUrl(r, "/limit"), body);
-  if (!o.limit) return btn("Use the speed limit again", async () => { await send({ ignore: "no" }); toast("The speed limit counts again"); await after(); });
-  return btn("Ignore the speed limit", async () => {
-    const x = await ask({ title: "Ignore the speed limit", label: "Go at full speed", intro: `Copies are held to ${o.limit} Mbit/s now.`, submit: (v) => send({ ignore: v.ignore, hours: v.hours || 4 }), fields: [
-      { k: "ignore", label: "For how long", type: "select", value: o.run ? "run" : "hours", options: [...(o.run ? [["run", "Only for the copy that is running"]] : []), ["hours", "For some hours"], ...(can("admin") ? [["always", "Until I turn the limit on again"]] : [])] },
-      { k: "hours", label: "Hours", type: "number", min: 1, max: 168, value: 4, show: (v) => v.ignore === "hours" }] });
-    if (x) { toast("Going at full speed"); await after(); }
+// The speed limit of an offsite copy can be overridden: for one copy, for some hours, or for good.
+const PACES = [10, 25, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000, 0], paceOf = (n) => n ? `at most ${n} Mbit/s` : "full speed";
+const overridden = (o) => o.free < 0 || o.free > Date.now() / 1000;
+const overrideOf = (o) => `${paceOf(o.free_mbit)}, ${o.free === -2 ? "until this copy is finished" : o.free < 0 ? "until you turn the limit on again" : `until ${when(o.free)}`}`;
+// Always there when a copy has a limit or hours, also at a time of day when nothing holds it back.
+function limitButton(r, over, after) {
+  const send = (body) => post(farUrl(r, "/limit"), body);
+  if (over) return btn("Use the speed limit again", async () => { await send({ ignore: "no" }); toast("The speed limit counts again"); await after(); });
+  return btn("Override the limit", async () => {
+    const o = await get(farUrl(r)), going = o.last && !o.last.ended, only = o.from && o.outside !== "slow", left = !going && o.waiting > 0;
+    const x = await ask({ title: "Override the limit", label: "Override", intro: `Now: ${paceOf(o.held)}.${o.from && !only ? ` From ${o.until} to ${o.from}${byServer()}: at most ${o.slow_mbit} Mbit/s.` : ""}${only ? ` Copies run only from ${o.from} to ${o.until}${byServer()}.` : ""}`, submit: (v) => send({ ignore: v.ignore, hours: v.hours || 4, mbit: PACES[v.pace], past: !!v.past }), fields: [
+      { k: "ignore", label: "For how long", type: "select", value: "run", options: [["run", going || left ? "Until this copy is finished" : "Until the next copy is finished"], ["hours", "For some hours"], ...(can("admin") ? [["always", "Until I turn the limit on again"]] : [])] },
+      { k: "hours", label: "Hours", type: "number", min: 1, max: 168, value: 4, show: (v) => v.ignore === "hours" },
+      { k: "pace", label: "Speed until then", type: "range", min: 0, max: PACES.length - 1, step: 1, value: PACES.length - 1 },
+      { k: "np", live: (v) => h("p", null, h("b", null, PACES[v.pace] ? `At most ${PACES[v.pace]} Mbit/s` : "Full speed"), PACES[v.pace] ? `, which is ${(PACES[v.pace] / 8).toFixed(PACES[v.pace] < 80 ? 1 : 0)} MB/s` : "") },
+      ...(only ? [{ k: "past", label: `Also copy outside ${o.from} to ${o.until}`, type: "check", value: true }] : []),
+      { k: "nr", show: (v) => v.ignore === "run", note: h("p.hint", null, "It also holds if the copy stops for the night or the connection drops, and carries on later.") }] });
+    if (x) { toast("The limit is overridden"); await after(); }
   });
 }
 function runButtons(r, after) {
@@ -94,7 +103,7 @@ function runButtons(r, after) {
   if (!["running", "queued"].includes(r.status) || s.stopping || s.no_cancel || !can("run")) return [];
   const intro = r.status === "queued" ? "It has not started yet." : s.risky ? "The VM is being overwritten. If you stop now, it cannot start until you restore it once more." : r.kind === "restore" ? "What is being restored stays incomplete and cannot be used. The backup is not touched, so you can restore it again." : STOPPED[r.kind] || "The work stops as soon as it safely can.";
   return [r.status === "running" && s.can_pause && (s.paused ? btn("Resume", act("resume"), "main") : btn("Pause", act("pause"))), " ",
-    ...(r.kind === "offsite" && s.on && s.held > 0 ? [limitButton({ id: s.on, offsite: { n: s.copy, limit: s.limit, run: true } }, after), " "] : []),
+    ...(r.kind === "offsite" && s.on && s.rules ? [limitButton({ id: s.on, offsite: { n: s.copy } }, s.over, after), " "] : []),
     btn("Cancel", async () => { await ask({ title: `Cancel ${r.title}?`, intro, label: "Cancel it", back: "Keep it going", danger: true, submit: () => post(`/api/runs/${r.id}/cancel`) }); await after(); }, "danger")];
 }
 const state = (s) => mark(STATE[s]?.[1] || "x", STATE[s]?.[0] || s);
@@ -939,7 +948,7 @@ function gauge(r) {
   const s = r.stats, p = percent(s), items = s.items || [], over = items.filter((i) => i.status !== "running").length, bytes = s.total > 100 || !s.total;
   const facts = [
     p != null && ["Done", `${p < 10 ? p.toFixed(1) : Math.round(p)}%`, bytes && (s.more ? `${fmt(s.done)} so far` : `${fmt(s.done)} of ${fmt(s.total)}`)], p == null && s.done > 0 && ["Done", fmt(s.done), "so far"],
-    s.speed != null && ["Speed", `${fmt(s.speed)}/s`, s.limit > 0 ? `Held to ${s.limit} Mbit/s` : s.elapsed > 30 && (s.work || 0) + s.done > 0 && `${fmt(((s.work || 0) + s.done) / s.elapsed)}/s on average`],
+    s.speed != null && ["Speed", `${fmt(s.speed)}/s`, s.limit > 0 ? `${s.over ? "Override, held" : "Held"} to ${s.limit} Mbit/s` : s.over && s.held > 0 ? `Override, instead of ${s.held} Mbit/s` : s.elapsed > 30 && (s.work || 0) + s.done > 0 && `${fmt(((s.work || 0) + s.done) / s.elapsed)}/s on average`],
     s.left != null ? ["Time left", span(s.left), `Ready around ${clock(s.left)}${s.more ? ", for what has started so far" : ""}`] : p != null && !s.paused && !s.stopping && ["Time left", "Working it out", "Known after a few seconds"],
     s.elapsed != null && ["Running for", took(s.elapsed), s.step ? `Step ${s.step} of ${s.of}` : null],
     r.kind === "backup" && s.stored > 0 && ["Newly stored", fmt(s.stored), s.read > s.stored && `${Math.round(100 * (1 - s.stored / s.read))}% saved`],
@@ -1057,11 +1066,11 @@ const fullness = (free, total) => { const bar = h("i"), used = 100 * (1 - free /
 const onTheWay = (r, o) => o.kind === "link" ? ["Encrypted by WireGuard"] : o.kind === "ssh" ? ["Encrypted by SSH"] : r.nas ? [h("span.warn", null, "Not encrypted"), h("div.small.quiet", null, "Unless the network does it, such as a VPN")] : r.protected ? ["Encrypted files", h("div.small.quiet", null, "This server encrypts them before they leave")] : [h("span.warn", null, "Readable on the way"), h("div.small.quiet", null, "The key goes along, because there is no passphrase. A VPN protects it")];
 // The copy on the other NAS is a repository too, so it has a card of its own: what is there, from where it comes, and when.
 function copyCard(r, names, runs) {
-  const o = r.offsite, run = o.last && !o.last.ended && runs.find((x) => x.id === o.last.id), able = !r.error, ignored = o.free < 0 || o.free > Date.now() / 1000;
+  const o = r.offsite, run = o.last && !o.last.ended && runs.find((x) => x.id === o.last.id), able = !r.error, over = overridden(o);
   const line = (k, ...v) => h("div", null, h("dt", null, k), h("dd", null, v));
   return h("div.sheet.pad.copy", null, h("div.top", null, h("div", null, h("h2", null, `${r.name}, copy on ${o.machine}`), h("p.quiet.small.code", null, o.to)),
-      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? [btn("Show progress", async () => watchRun(run.id)), " ", runButtons(run, () => go("repos"))] : can("run") && able && [btn("Copy now", async () => watchRun((await post(farUrl(r, "/copy"))).run)), " ", btn("Compare both sides", async () => watchRun((await post(farUrl(r, "/check"))).run)), " ", btn("Test the speed", async () => watchRun((await post(farUrl(r, "/speed"))).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), !run && can("run") && (o.limit > 0 || ignored) && limitButton(r, () => go("repos")), can("admin") && btn("Change", () => offsiteMenu(r)))),
-    ignored && h("p.warn", null, o.free < 0 ? "The speed limit is ignored until you turn it on again." : `The speed limit is ignored until ${when(o.free)}.`),
+      h("div.row", null, able && btn("Browse the copy", () => browse(r, true), "main"), run ? [btn("Show progress", async () => watchRun(run.id)), " ", runButtons(run, () => go("repos"))] : can("run") && able && [btn("Copy now", async () => watchRun((await post(farUrl(r, "/copy"))).run)), " ", btn("Compare both sides", async () => watchRun((await post(farUrl(r, "/check"))).run)), " ", btn("Test the speed", async () => watchRun((await post(farUrl(r, "/speed"))).run))], can("restore") && able && btn("Bring backups back", () => bringBack(r)), !run && can("run") && (o.mbit > 0 || o.from) && limitButton(r, over, () => go("repos")), can("admin") && btn("Change", () => offsiteMenu(r)))),
+    over && h("p.warn", null, `The speed limit is overridden: ${overrideOf(o)}.`),
     o.last?.status === "failed" && o.last.error && h("p.bad", null, o.last.error), o.link && o.link.state !== "ready" && o.link.why && h("p.warn", null, o.link.why), o.link?.expires && o.link.expires < new Date(Date.now() + 60 * 86400e3).toISOString().slice(0, 10) && h("p.warn", null, `Tailscale signs it out on ${o.link.expires}`),
     !run && o.waiting > 0 && o.nas && h("p.quiet", null, `The copy stopped for the NAS shutdown, with ${fmt(o.waiting)} to go. It carries on when the NAS is back.`),
     !run && o.waiting > 0 && !o.nas && h("p.warn", null, `The hours were too short last time: ${fmt(o.waiting)} did not make it. It follows ${o.next ? when(o.next) : "with the next copy"}. More hours or a higher speed help.`),
@@ -1269,7 +1278,7 @@ async function offsiteForm(r, way) {
     { k: "slow_until", label: "Limit until", type: "time", value: o.outside === "slow" && o.from || "23:00", show: (v) => v.hours === "slow" },
     { k: "nh", note: h("p.hint", null, "If a NAS switches off at night, choose a time a few minutes before that. The copy stops by itself then, keeps what it has sent, and goes on the next time. A copy that you start yourself runs at once."), show: (v) => v.hours === "only" },
     { k: "slow_mbit", label: "Speed limit", unit: "Mbit/s", type: "number", min: 1, value: o.slow_mbit || 50, show: (v) => v.hours === "slow" },
-    { k: "nl", live: (v) => h("p", null, `At most ${v.slow_mbit || 50} Mbit/s from ${v.slow_from} to ${v.slow_until}. ${v.mbit ? `At most ${v.mbit} Mbit/s` : "Full speed"} from ${v.slow_until} to ${v.slow_from}. This holds for every copy, until you change it here or press Ignore the speed limit.`), show: (v) => v.hours === "slow" },
+    { k: "nl", live: (v) => h("p", null, `At most ${v.slow_mbit || 50} Mbit/s from ${v.slow_from} to ${v.slow_until}. ${v.mbit ? `At most ${v.mbit} Mbit/s` : "Full speed"} from ${v.slow_until} to ${v.slow_from}. This holds for every copy, until you change it here or press Override the limit.`), show: (v) => v.hours === "slow" },
     { k: "more", label: "Change the speed limit, or how long backups are kept there", type: "check", value: !!(o.mbit || o.keep_days || o.keep_deleted_days) && !!o.kind },
     ...(way.id === "here" || way.id === "there" ? [{ k: "port", label: "UDP port", type: "number", min: 1024, max: 65535, value: was.port || 51820, show: more, hint: "Change it only if this one is taken." }] : []),
     { k: "mbit", label: "Highest speed", unit: "Mbit/s", type: "number", min: 0, value: o.mbit || 0, show: more, hint: "0 means no limit. A little under your upload speed keeps other traffic going. A change also counts for a copy that is running." },

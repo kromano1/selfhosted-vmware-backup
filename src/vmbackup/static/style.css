@@ -152,3 +152,4 @@ details.how{border:0;background:var(--sunk);padding:.7rem 1rem;margin-bottom:1re
 .spans{margin-bottom:1rem}.spans button[aria-pressed=true]{border-color:var(--act);box-shadow:inset 0 0 0 1px var(--act);font-weight:650}.spans span{margin-left:.6rem}
 @media(max-width:1000px){.charts{grid-template-columns:1fr}}
 .notes h3{margin:1rem 0 .3rem;font-size:1rem}.notes{overflow-wrap:anywhere}
+input[type=range]{padding:0;border:0;background:none;accent-color:var(--act);width:100%}

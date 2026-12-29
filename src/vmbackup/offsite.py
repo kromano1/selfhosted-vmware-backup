@@ -463,6 +463,11 @@ def _settings(engine, cfg: dict) -> dict:
     return now
 
 
+def forget(at: int | str) -> None:
+    """The settings were changed: what is running reads them again now."""
+    _fresh.pop(f"offsite:{at}", None)
+
+
 def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
     """Bring the other side up to date. Returns the free and total space there, if it is known, and what it then holds."""
     t = Target(engine, repo.id, cfg)
@@ -481,13 +486,11 @@ def mirror(engine, run, repo, cfg: dict, hours=None) -> dict:
 
     def pace() -> int:
         """Asked every second, because it can differ by the time of day, and somebody can change it while this runs."""
-        now, at = _settings(engine, cfg), time.time()
-        held = limit({**now, "free": 0}, at)
-        n = 0 if run.stats.get("full") else limit(now, at)
-        if (run.stats.get("limit"), run.stats.get("held")) != (n, held):
+        now = rules(_settings(engine, cfg), time.time())
+        if any(run.stats.get(k) != v for k, v in now.items()):
             with run._m:
-                run.stats.update(limit=n, held=held)
-        return n
+                run.stats.update(now)
+        return now["limit"]
 
     t.pace = pace
     copy = ["-t", "--omit-dir-times", "--partial-dir=.partial", "--info=progress2,name0", "--chmod=D700,F600"]
@@ -789,7 +792,7 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
     name = engine.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
     # Somebody who starts it by hand wants it now, whatever the hours are.
     cfg["at_once"] = ((engine.db.setting(key) or {}).get("speed") or {}).get("at_once", STREAMS)
-    _fresh.pop(f"offsite:{at}", None)
+    forget(at)
     timed = user == "scheduler" and cfg.get("from")
 
     def hours() -> bool:
@@ -819,6 +822,7 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
                 note(checked=before)
                 run.log("The NAS is being switched off, so this comparison stopped. It starts anew the next time.", "warning")
             return
+        run.stats.update(rules(_settings(engine, cfg), time.time()))  # known before the first file goes out
         asof = time.time()  # what is backed up from now on waits for the next copy
         try:
             result = _persist(run, lambda: mirror(engine, run, repo, cfg, hours), hours)
@@ -835,7 +839,12 @@ def start(engine, at: int | str, user: str, what: str = "copy", points: list[dic
             run.log(f"The hours for copying are over, with {left / 1e9:.1f} GB to go. "
                     f"The rest follows {datetime.fromtimestamp(then):%A at %H:%M}.")  # fmt: skip
             return
+        except Exception:
+            if run.cancel.is_set():
+                _finished(engine, at, run)
+            raise
         note(done=time.time(), asof=asof, waiting=0, **result)
+        _finished(engine, at, run)
 
     far = machine(cfg)
     title = {"copy": f"Copy {name} to {far}", "check": f"Check the copy of {name} on {far}",
@@ -849,16 +858,40 @@ def _minutes(clock: str) -> int:
     return int(clock[:2]) * 60 + int(clock[3:])
 
 
+ALWAYS, ONCE = -1, -2  # how long an override lasts, if it is not until a certain time: until it is taken back, or one finished copy
+
+
+def overridden(cfg: dict, now: float) -> bool:
+    """Whether somebody chose that the speed limit does not count for now."""
+    free = cfg.get("free") or 0
+    return free < 0 or free > now
+
+
+def rules(cfg: dict, now: float) -> dict:
+    """What a running copy shows about its limits: whether there are any, what holds now, and what would hold without the override."""
+    return {"rules": bool(cfg.get("mbit") or cfg.get("from")), "over": overridden(cfg, now), "limit": limit(cfg, now),
+            "held": limit({**cfg, "free": 0}, now)}  # fmt: skip
+
+
+def _finished(engine, at: int | str, run) -> None:
+    """An override for one copy ends with it, however often a night or a lost connection came in between."""
+    key = f"offsite:{at}"
+    cfg = engine.db.setting(key) or {}
+    if cfg.get("free") == ONCE:
+        engine.db.set_setting(key, {**cfg, "free": 0})
+        run.log("The speed limit counts again, because it was overridden for this copy only")
+
+
 def allowed(cfg: dict, now: float) -> bool:
     """Whether a copy may run at this time of day. The hours may go past midnight."""
-    return cfg.get("outside") == "slow" or _inside(cfg, now)
+    return cfg.get("outside") == "slow" or _inside(cfg, now) or bool(cfg.get("free_past") and overridden(cfg, now))
 
 
 def limit(cfg: dict, now: float) -> int:
     """The highest speed at this moment, in Mbit/s. 0 is none."""
-    most, free = int(cfg.get("mbit") or 0), cfg.get("free") or 0
-    if free < 0 or free > now:  # somebody chose to ignore it, for good or until then
-        return 0
+    most = int(cfg.get("mbit") or 0)
+    if overridden(cfg, now):
+        return int(cfg.get("free_mbit") or 0)
     if cfg.get("outside") != "slow" or _inside(cfg, now):
         return most
     return min(most or 1 << 30, int(cfg.get("slow_mbit") or 50))
@@ -1053,7 +1086,7 @@ def status(engine, at: int | str) -> dict:
     linked = {"link": link.state(at, cfg, st.get("why", ""))} if cfg.get("enabled") and cfg["kind"] == "link" else {}
     known = {k: st.get(k) for k in ("done", "space", "checked", "holds", "waiting", "nas", "speed")}
     to = {"to": place(cfg), "machine": machine(cfg)} if cfg.get("enabled") else {}
-    now = {"limit": limit(cfg, time.time())} if cfg.get("enabled") else {}
+    now = rules(cfg, time.time()) if cfg.get("enabled") else {}
     return {**cfg, **now, "n": number(str(at)), **to, **linked, **known, "keep": goals.remote_days(engine.db, cfg)[0], "last": last,
             "next": engine.db.setting(f"offsite_next:{at}")}  # fmt: skip
 

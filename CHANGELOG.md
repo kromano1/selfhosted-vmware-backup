@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.15.1
+
+- Override the limit is now always there for an offsite copy with a speed limit or hours, on the copy and in its progress window. Before, it was hidden while the limit did not hold the copy back.
+- Choose the speed with a slider, from 10 Mbit/s to full speed.
+- Override until this copy is finished: it now also holds if the copy stops for the night or the connection drops, and ends when the copy is complete.
+- A copy that may run only between two times can go on outside them with the same button.
+
 ## 1.15.0
 
 - New page Server: processor, memory, network and disks of the machine that runs your backups, live and over the last hour, day, week or month. The charts show when a backup or copy was running.

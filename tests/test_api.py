@@ -1111,9 +1111,9 @@ def test_the_speed_limit_holds_and_can_change_while_copying(world, monkeypatch):
     db, engine, a, tmp, rid, repo, add = seeded(world)
     one = add("p1")
     big = {}
-    for i in range(8):
+    for i in range(180):  # small ones: what is under way starts over when the speed changes
         f = repo.path / "packs" / f"{i:02x}stand-in"
-        f.write_bytes(os.urandom(5_000_000))
+        f.write_bytes(os.urandom(500_000))
         big[f.name] = f.read_bytes()
     (tmp / "far").mkdir()
     monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
@@ -1137,22 +1137,26 @@ def test_the_speed_limit_holds_and_can_change_while_copying(world, monkeypatch):
     assert 0.8 < rate(4) < 3.2, "16 Mbit/s are 2 MB/s"
     a("PUT", f"/api/repos/{rid}/offsite", {**slow, "slow_mbit": 48, "proof": a.proof(db)})
     time.sleep(2)
-    assert run.stats["limit"] == 48 and 3 < rate(2) < 9, "another limit counts for the copy that is running"
+    assert run.stats["limit"] == 48 and 3 < rate(3) < 9, "another limit counts for the copy that is running"
     ignore = f"/api/repos/{rid}/offsite/limit"
+    a("POST", ignore, {"ignore": "run", "mbit": 24})
+    time.sleep(2)
+    assert run.stats["limit"] == 24 and run.stats["held"] == 48 and run.stats["over"] and rate(2) < 5
     a("POST", ignore, {"ignore": "run"})
     finish(db, engine, n)
     assert read_copy(tmp / "far" / repo.id, tmp, "p1") == one
     assert all((tmp / "far" / repo.id / "packs" / k).read_bytes() == v for k, v in big.items())
     s = a("GET", f"/api/runs/{n}")
-    assert "ignored for this copy, chosen by" in str(s["log"]) and "limit" not in s["stats"]
+    assert "until this copy is finished: full speed, chosen by" in str(s["log"]) and "limit" not in s["stats"]
 
     # Without a running copy: for some hours or for good, until somebody wants it back or saves the settings again.
     def now():
         o = a("GET", f"/api/repos/{rid}/offsite")
         return o["limit"], o.get("free") or 0
 
-    a("POST", ignore, {"ignore": "run"}, 409)
     assert now() == (48, 0), "that was for one copy only"
+    a("POST", ignore, {"ignore": "run", "mbit": 100})
+    assert now() == (100, offsite.ONCE), "also for the next one"
     a("POST", ignore, {"ignore": "hours", "hours": 2})
     assert now()[0] == 0 and 7100 < now()[1] - time.time() < 7201
     a("POST", ignore, {"ignore": "no"})
@@ -1161,6 +1165,67 @@ def test_the_speed_limit_holds_and_can_change_while_copying(world, monkeypatch):
     assert now() == (0, -1)
     a("PUT", f"/api/repos/{rid}/offsite", {**slow, "proof": a.proof(db)})
     assert now() == (16, 0), "somebody who sets a limit wants it"
+
+
+def test_an_override_lasts_until_the_copy_is_complete(world, monkeypatch):
+    """It can be set while nothing holds the copy back, and it outlives the night. It also lets a copy go on outside its hours."""
+    from vmbackup import naspower, offsite
+
+    db, engine, a, tmp, rid, repo, add = seeded(world)
+    add("p1")
+    for i in range(4):
+        (repo.path / "packs" / f"{i:02x}stand-in").write_bytes(os.urandom(5_000_000))
+    (tmp / "far").mkdir()
+    monkeypatch.setattr(offsite, "prepare", lambda e, r, c, real=offsite.prepare: real(e, r, {**c, "allow_local": True}))
+    hour, ignore = time.localtime().tm_hour, f"/api/repos/{rid}/offsite/limit"
+    at = lambda n: f"{(hour + n) % 24:02d}:00"  # noqa: E731
+    base = {"kind": "folder", "path": str(tmp / "far"), "slow_mbit": 16, "proof": None}
+    # Full speed at this hour, so nothing holds it back now, and the console still has to know that there is a limit.
+    a("PUT", f"/api/repos/{rid}/offsite", {**base, "outside": "slow", "from": at(-1), "until": at(2), "proof": a.proof(db)})
+    o = a("GET", f"/api/repos/{rid}/offsite")
+    assert (o["rules"], o["over"], o["limit"], o["held"]) == (True, False, 0, 0)
+
+    # Limited to 16 for now, so that the night comes in the middle.
+    a("POST", ignore, {"ignore": "run", "mbit": 16})
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    while "rules" not in engine.active[n].stats:
+        time.sleep(0.01)
+    assert engine.active[n].stats["rules"] and engine.active[n].stats["over"]
+    while not engine.active[n].stats["done"]:
+        time.sleep(0.05)
+    with monkeypatch.context() as m:
+        m.setattr(naspower, "copy_off", lambda *x: True)
+        finish(db, engine, n)
+    free = lambda: db.setting(f"offsite:{rid}").get("free")  # noqa: E731
+    assert db.setting(f"offsite_state:{rid}")["waiting"] > 0 and free() == offsite.ONCE, "still for this copy"
+    a("POST", ignore, {"ignore": "run"})
+    offsite.tick(engine, time.time())
+    finish(db, engine, db.setting(f"offsite_state:{rid}")["run"])
+    assert db.setting(f"offsite_state:{rid}")["waiting"] == 0 and not free(), "and over with it"
+
+    # Only between two times, which is not now: the rest waits, unless somebody overrides that too.
+    a("PUT", f"/api/repos/{rid}/offsite", {**base, "from": at(3), "until": at(5), "proof": a.proof(db)})
+    db.set_setting(f"offsite_state:{rid}", {**db.setting(f"offsite_state:{rid}"), "waiting": 5})
+    db.set_setting(f"offsite_next:{rid}", time.time() + 9000)
+    before = db.setting(f"offsite_state:{rid}")["run"]
+    a("POST", ignore, {"ignore": "run"})
+    offsite.tick(engine, time.time())
+    assert db.setting(f"offsite_state:{rid}")["run"] == before, "only the speed was overridden"
+    a("POST", ignore, {"ignore": "run", "past": True})
+    offsite.tick(engine, time.time())
+    n = db.setting(f"offsite_state:{rid}")["run"]
+    assert n != before
+    finish(db, engine, n)
+    assert not free() and not offsite.allowed(db.setting(f"offsite:{rid}"), time.time())
+
+    # Whoever cancels a copy is done with it.
+    (repo.path / "packs/05stand-in").write_bytes(os.urandom(20_000_000))
+    a("POST", ignore, {"ignore": "run", "mbit": 8})
+    n = a("POST", f"/api/repos/{rid}/offsite/copy")["run"]
+    time.sleep(1)
+    a("POST", f"/api/runs/{n}/cancel")
+    finish(db, engine, n, "cancelled")
+    assert not free()
 
 
 def test_a_clean_up_can_be_cancelled_without_losing_anything(world, monkeypatch):
