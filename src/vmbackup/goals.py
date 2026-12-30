@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import alerts, offsite, report, watch
+from . import alerts, letter, offsite, report, watch
 from .policy import next_run
 
 HOUR = 3600
@@ -191,9 +191,19 @@ def tick(engine, now: float) -> None:
         lines = [f"- {v['name']}: newest backup {report.span(now - v['last'])} old, goal {words(v['rpo_hours'])}" if v["last"]
                  else f"- {v['name']}: no backup yet, goal {words(v['rpo_hours'])}" for v in new[:40]]  # fmt: skip
         title = f"{new[0]['name']} has no recent enough backup" if len(new) == 1 else f"{len(new)} VMs have no recent enough backup"
-        m = alerts.message(title, "warning", lines, key="vmbackup goals")
+        rows = [[v["name"], "Late" if v["last"] else "No backup yet", letter.when(v["last"]) if v["last"] else "Never",
+                 report.span(now - v["last"]) if v["last"] else "", words(v["rpo_hours"])] for v in new]  # fmt: skip
+        cols = [["Machine", ""], ["State", ""], ["Newest backup", "n"], ["Age", "nw"], ["Goal", "n"]]
+        m = alerts.message(title, "warning", lines, key="vmbackup goals", mail={
+            "verdict": f"{'It is' if len(new) == 1 else 'They are'} later than the goal you set under RPO and RTO.",
+            "tiles": [[str(len(bad)), "Behind now, in all"]],
+            "tables": [{"title": "Behind its goal", "cols": cols, "rows": rows, "tones": ["bad"] * len(rows)}],
+            "steps": ["Open Activity to see whether the last run failed, and why.",
+                      "If it did not run, check that the job is turned on and that its NAS was on at that time.",
+                      "You hear once more when every machine has a recent enough backup again."]})  # fmt: skip
     elif told and not bad:
-        m = alerts.message("Every VM has a recent enough backup again", "recovered", [], key="vmbackup goals")
+        m = alerts.message("Every VM has a recent enough backup again", "recovered", [], key="vmbackup goals",
+                           mail={"verdict": "All machines in a job meet the goal you set under RPO and RTO."})  # fmt: skip
     else:
         return
     for r in alerts.send(db, m, "warning"):

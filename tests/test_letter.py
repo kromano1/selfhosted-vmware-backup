@@ -1,8 +1,10 @@
 """The email after a job: one sentence, the numbers, what needs attention with its last good backup, and every machine."""
 
+import ast
 import html
 import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -50,7 +52,7 @@ def test_a_success(env, sent):
     page = letter.page(m, "Success")
     t = words(page)
     assert m["mail"]["verdict"] == "Both machines were backed up." and "Needs attention" not in t
-    for x in ("2 of 2", "8.0 GB", "2.0 GB", "12 min 34 s", "Incremental", "Full", "1 min 35 s", "Average speed", "NAS, "):
+    for x in ("2 of 2", "8.0 GB", "2.0 GB", "12 min 34 s", "Incremental", "Full", "1 min 35 s", "Average speed", " free "):
         assert x in t, x
     assert "#27704a" in page and "http" not in page
     assert "sql: Success, Full, 4.0 GB read, 1.0 GB new data, 1 min 35 s" in letter.text(m)
@@ -140,3 +142,73 @@ def test_the_link(tmp_path):
     assert alerts.address(db) == "https://other.example.lan:8443/#activity"
     alerts.seen_at(db, "192.0.2.7", sure=True)
     assert alerts.address(db) == ""
+
+
+def test_every_alert_has_a_long_version():
+    """So that a new kind of alert does not bring back a bare title in an email."""
+    found = 0
+    for f in Path(letter.__file__).parent.glob("*.py"):
+        for n in ast.walk(ast.parse(f.read_text())):
+            if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "message" and getattr(n.func.value, "id", "") == "alerts":
+                found += 1
+                assert any(k.arg == "mail" for k in n.keywords), f"{f.name}, line {n.lineno}"
+    assert found >= 10
+
+
+def test_a_guest_agent(env, sent):
+    run = env.engine.external_run("backup", "Agent: laptop", "agent")
+    run.stats.update(read=3e9, stored=1e9)
+    env.engine.finish_run(run, "backup", "Agent: laptop")
+    m = sent[0]["mail"]
+    assert m["verdict"] == "laptop was backed up." and m["tiles"][0][0] == "1 of 1"
+    assert m["tables"][0]["rows"][0][:2] == ["laptop", "Success"]
+    env.engine.finish_run(env.engine.external_run("backup", "Agent: laptop", "agent"), "backup", "Agent: laptop", "It went to sleep")
+    m = sent[1]["mail"]
+    assert m["verdict"] == "laptop was not backed up." and [(i["name"], i["why"]) for i in m["issues"]] == [("laptop", "It went to sleep")]
+
+
+def test_checks_and_clean_ups(env, sent):
+    good, bad = {"name": "web 1", "status": "success", "error": ""}, {"name": "sql 1", "status": "failed", "error": "2 damaged chunks"}
+    finish(env, "success", [good, good], kind="verify", repo=False)
+    finish(env, "failed", [good, bad], kind="verify", repo=False)
+    a, b = (x["mail"] for x in sent)
+    assert a["verdict"] == "All 2 backups are complete and undamaged." and a["tiles"][0] == ["2 of 2", "Backups without damage"]
+    assert b["verdict"] == "1 of 2 backups is damaged." and "full one" in b["issues"][0]["notes"][0]
+    assert b["tables"][0]["title"] == "Backups checked" and b["tables"][0]["cols"] == [["Backup", ""], ["Result", ""]]
+    env.engine.maintain(env.db.one("SELECT id FROM repos")["id"], "alex")
+    for _ in range(100):
+        if len(sent) == 3:
+            break
+        time.sleep(0.1)
+    assert sent[2]["mail"]["tiles"][-1][1] == "Freed" and any(k == "Repository" for k, _ in sent[2]["mail"]["facts"])
+
+
+def test_an_offsite_copy(env, sent):
+    rid = env.db.one("SELECT id FROM repos")["id"]
+    env.db.set_setting(f"offsite:{rid}", {"enabled": True})
+    env.db.set_setting(f"offsite_state:{rid}", {"done": 1_700_000_000, "space": [5e12, 9e12]})
+    run = env.engine.external_run("offsite", "Copy NAS to far", "alex")
+    run.stats.update(on=rid, copy=1, done=3e9, work=1e9, route={"from": "NAS", "to": "far", "what": "2 new backups"})
+    env.engine.finish_run(run, "offsite", "Copy NAS to far")
+    m = sent[0]["mail"]
+    assert m["verdict"] == "Everything that belongs on the other NAS is there." and ["4.0 GB", "Copied"] in m["tiles"]
+    assert ["5.0 TB", "Free there"] in m["tiles"] and ["To", "far"] in m["facts"]
+    assert ["Last complete copy", letter.when(1_700_000_000)] in m["facts"]
+    env.db.set_setting(f"offsite_state:{rid}", {"waiting": 7e9})
+    run = env.engine.external_run("offsite", "Copy NAS to far", "alex")
+    run.stats.update(on=rid, copy=1, done=3e9)
+    env.engine.finish_run(run, "offsite", "Copy NAS to far")
+    assert "7.0 GB to go" in sent[1]["mail"]["verdict"]
+
+
+def test_older_email_alerts_get_the_new_look_once(tmp_path):
+    db = Database(tmp_path / "x.db", b"k" * 32)
+    db.set_setting("alerts", [{"kind": "email", "fields": {"body": b}} for b in ("text", "short", "csv")]
+                   + [{"kind": "email", "fields": {}}, {"kind": "ntfy", "fields": {}}])  # fmt: skip
+    alerts.new_look(db)
+    assert [c["fields"].get("body") for c in db.setting("alerts")] == ["html", "short", "csv", "html", None]
+    mine = db.setting("alerts")
+    mine[0]["fields"]["body"] = "text"  # chosen from now on, so it stays
+    db.set_setting("alerts", mine)
+    alerts.new_look(db)
+    assert db.setting("alerts")[0]["fields"]["body"] == "text"

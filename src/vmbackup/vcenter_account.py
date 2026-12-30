@@ -24,7 +24,7 @@ from xml.sax.saxutils import escape  # nosec B406
 
 from pyVmomi import vim, vmodl
 
-from . import alerts, vcenter_role
+from . import alerts, letter, vcenter_role
 from .vsphere import LoginRejected, PinMismatch, PinnedContext, VCenter, VSphereError, msg
 
 ACCOUNT = "svc-vmbackup"
@@ -487,7 +487,14 @@ def _failed(db, vid: int, now: float, why: str) -> None:
         m = alerts.message(f"The vCenter password for backups runs out {when}", "warning",
                            [f"The backup server could not give {v['user']} a new password in {v['name']}. {why}",
                             "Backups stop when it runs out. Open Settings > vCenter and choose Set up the account for a new one."],
-                           key=f"vmbackup vcenter account {vid}")  # fmt: skip
+                           key=f"vmbackup vcenter account {vid}", mail={
+                               "verdict": "Backups stop when it runs out.",
+                               "tiles": [[str(max(int(left), 0)), "Days left"]],
+                               "issues": [{"name": "This server could not set a new password", "why": why, "tone": "warn"}],
+                               "steps": ["Open Settings, vCenter.", "Choose Set up the account and sign in as a vCenter administrator.",
+                                         "Tick Also give the account a new password."],
+                               "facts": [["Account", v["user"]], ["vCenter", v["name"]],
+                                         ["Runs out", letter.when(s["changed"] + s["days"] * DAY)]]})  # fmt: skip
         for r in alerts.send(db, m, "warning"):
             if r["error"]:
                 print(f"The alert to {r['name']} was not sent. {r['error']}", flush=True)

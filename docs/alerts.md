@@ -37,6 +37,8 @@ An email about a backup starts with one sentence that says how it went, on green
 3. Every machine with its result, type, sizes and time, failures first. At most 100, because Gmail cuts off longer emails. The CSV file has all of them.
 4. The start and end, the average speed, the free space and the next run.
 
+Every other email has the same look. An offsite copy says how much was copied and how much space is left there, a check says which backups are damaged, and a warning about the server, the internet line or the vCenter password says what to do.
+
 The summary looks the same, with your repositories, offsite copies and the newest backup of each machine. The button **Open the console** uses the name under which you opened the console when you last added or tested an alert. If that was a bare IP address there is no button, because mail filters distrust such links.
 
 HTML and plain text can come with **the details as a CSV file**, for a spreadsheet or a ticket system. After a backup it has a row for each VM: result, reason, full or incremental, consistency, size, newly stored data and duration. With the summary it has the newest backup of each VM. *Leave out names and details* leaves them out of the file too.

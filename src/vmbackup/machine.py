@@ -153,7 +153,9 @@ class Machine:
         self._scarce = 0.0 if x["total"] - x["mem"] >= SHORT * x["total"] else self._scarce or now
         found = {"memory": ("memory is short", f"Only {ram(x['total'] - x['mem'])} of {ram(x['total'])} has been free for ten minutes.")} \
             if self._scarce and now - self._scarce >= 600 else {}  # fmt: skip
+        room = {"memory": (ram(x["total"] - x["mem"]), ram(x["total"]))}
         for d in self.disks():
+            room[d["name"]] = gb(d["free"]), gb(d["total"])
             # Once it was low it has to be clearly better, or every deleted file would send two messages.
             if d["free"] < (0.15 if d["name"] in told else SHORT) * d["total"]:
                 found[d["name"]] = (f"{d['name'].lower()} is nearly full", f"{gb(d['free'])} of {gb(d['total'])} is free. "
@@ -162,9 +164,21 @@ class Machine:
         if new.keys() == told.keys():
             return
         self.db.set_setting("machine_told", new)
-        todo = [alerts.message(f"The backup server's {t}", "warning", [why], key=f"vmbackup machine {k}")
+
+        def tiles(k: str) -> list:
+            return [[room[k][0], "Free now"], [room[k][1], "Size"]] if k in room else []
+
+        def steps(k: str) -> list:
+            more = ["Give the VM of the backup server more memory in vCenter.", "Or back up fewer machines at the same time in your jobs."]
+            disk = ["Make the disk of the backup server larger in vCenter, or remove what does not belong there."]
+            return [*(more if k == "memory" else disk), "Server resources in the console shows how it went over time."]
+
+        bad = {"memory": "Backups become slow or fail when it runs out."}
+        todo = [alerts.message(f"The backup server's {t}", "warning", [why], key=f"vmbackup machine {k}", mail={
+                    "verdict": bad.get(k, "A full disk stops backups and this server."), "tiles": tiles(k), "steps": steps(k)})
                 for k, (t, why) in found.items() if k not in told]  # fmt: skip
-        todo += [alerts.message(f"Over: the backup server's {t}", "recovered", ["There is enough again."], key=f"vmbackup machine {k}")
+        todo += [alerts.message(f"Over: the backup server's {t}", "recovered", ["There is enough again."], key=f"vmbackup machine {k}",
+                                mail={"verdict": "There is enough again.", "tiles": tiles(k)})
                  for k, t in told.items() if k not in new]  # fmt: skip
 
         def go() -> None:

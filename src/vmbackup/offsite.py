@@ -919,6 +919,35 @@ def rules(cfg: dict, now: float) -> dict:
             "held": limit({**cfg, "free": 0}, now)}  # fmt: skip
 
 
+def told(db, stats: dict, title: str, status: str) -> tuple[list, list, str]:
+    """For an email about a copy: numbers, details, and one sentence if there is something special to say."""
+    from .letter import when  # it needs report.py, which needs this module
+
+    at = next((x for x in slots(db, stats.get("on") or 0) if number(x) == stats.get("copy", 1)), "")
+    st, route = db.setting(f"offsite_state:{at}") or {}, stats.get("route") or {}
+    tiles, facts, moved = [], [], stats.get("work", 0) + stats.get("done", 0)
+    copying = title.startswith("Copy ")
+    if copying and moved:
+        tiles.append([_size(moved), "Copied"])
+    if copying and st.get("space"):
+        tiles.append([_size(st["space"][0]), "Free there"])
+    facts += [[k, route[v]] for k, v in (("What", "what"), ("From", "from"), ("To", "to")) if route.get(v)]
+    if copying and st.get("done"):
+        facts.append(["Last complete copy", when(st["done"])])
+    then = db.setting(f"offsite_next:{at}")
+    if copying and then and then > time.time():
+        facts.append(["Next copy", when(then)])
+    if not copying or status not in ("success", "recovered"):
+        return tiles, facts, ""
+    if st.get("waiting"):
+        return tiles, facts, f"The copy stopped with {_size(st['waiting'])} to go. The rest follows by itself."
+    return tiles, facts, "Everything that belongs on the other NAS is there." if moved else "Nothing was new. The other NAS is up to date."
+
+
+def _size(n: float) -> str:
+    return f"{n / 1e12:.1f} TB" if n >= 1e12 else f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
 def _finished(engine, at: int | str, run) -> None:
     """An override for one copy ends with it, however often a night or a lost connection came in between."""
     key = f"offsite:{at}"

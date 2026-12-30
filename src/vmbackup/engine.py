@@ -364,6 +364,7 @@ class Engine:
     def __init__(self, db: Database, state: Path, devices=None, vcenter_factory: Callable[..., VCenter] = VCenter):
         self.db = db
         alerts.migrate(db)
+        alerts.new_look(db)
         self.state = state
         self.spool = state / "spool"
         self.spool.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -676,7 +677,7 @@ class Engine:
                   big(i.get("stored")), "" if i.get("seconds") is None else round(i["seconds"]), title,
                   time.strftime("%Y-%m-%d %H:%M", time.localtime(started))] for i in items]  # fmt: skip
         m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}", rows=rows if items else (),
-                           mail=self._letter(kind, status, error, run, good, started))  # fmt: skip
+                           mail=self._letter(kind, title, status, error, run, started))  # fmt: skip
         try:
             for r in alerts.send(self.db, m, before):
                 if r["error"]:
@@ -684,36 +685,49 @@ class Engine:
         except Exception as e:  # noqa: BLE001 - a broken alert must not fail a backup
             run.log(f"Alerts were not sent: {msg(e)}", "warning")
 
-    def _letter(self, kind: str, status: str, error: str, run: Run, good: int, started: float) -> dict | None:
+    def _letter(self, kind: str, title: str, status: str, error: str, run: Run, started: float) -> dict | None:
         """The long version for an email: with the last good backup of what failed, free space and the next run."""
         items, stats, now, last = run.stats["items"], run.stats, time.time(), {}
+        rid, extra, verdict = run.repo or stats.get("on"), [], ""
         try:
-            tiles = [[f"{good} of {len(items)}", "Machines backed up"]] if kind == "backup" and items else []
+            if kind == "backup" and not items and title.startswith("Agent: "):  # a guest agent backs up its own machine
+                items = [{"name": title[7:], "status": "success" if status == "recovered" else status, "error": error,
+                          "read": stats["read"], "stored": stats["stored"], "seconds": now - started}]  # fmt: skip
+            good = sum(i["status"] in ("success", "warning") for i in items)
+            what = {"backup": "Machines backed up", "verify": "Backups without damage"}.get(kind)
+            tiles = [[f"{good} of {len(items)}", what]] if what and items else []
             tiles += [[report.span(now - started), "Time taken"]]
+            if kind == "maintenance" and "freed" in stats:
+                tiles.append([report.size(stats["freed"]) if stats["freed"] else "Nothing", "Freed"])
+            if kind == "offsite":
+                more, extra, verdict = offsite.told(self.db, stats, title, status)
+                tiles += more
             tiles += [[report.size(stats[k]), name] for k, name in (("read", "Read"), ("stored", "New data stored")) if stats[k]]
-            facts = [["Task", reports.KINDS.get(kind, kind.capitalize())], ["Started", letter.when(started)],
-                     ["Finished", letter.when(now)]]  # fmt: skip
+            task = "Backup by the guest agent" if title.startswith("Agent: ") else reports.KINDS.get(kind, kind.capitalize())
+            facts = [["Task", task], ["Started", letter.when(started)], ["Finished", letter.when(now)]]
             if stats["read"] and now - started > 1:
                 facts.append(["Average speed", f"{report.size(stats['read'] / (now - started))}/s"])
             bad = {i["key"]: i["name"] for i in items if i["status"] == "failed" and i.get("key")}
             space = ""
-            if run.repo:
+            if rid and kind != "offsite":
+                name = self.db.one("SELECT name FROM repos WHERE id=?", rid)["name"]
                 try:
-                    u = self.usage(run.repo)
+                    u = self.usage(rid)
                     space = f", {report.gb(u['free'])} of {report.gb(u['total'])} free"
                     made = {}
-                    for p in self.points(run.repo) if bad else []:
+                    for p in self.points(rid) if bad else []:
                         if p["vm_key"] in bad and p["created"] < started:
                             made[p["vm_key"]] = max(p["created"], made.get(p["vm_key"], 0))
                 except Exception:  # noqa: BLE001 - its storage may be why the job failed, so go by what was seen last
-                    made = {k: p["created"] for k, p in (self.db.setting(f"newest:{run.repo}") or {}).items()}
-                last = {name: made.get(k) for k, name in bad.items()}
-            if stats.get("repo"):
-                facts.append(["Repository", f"{stats['repo']}{space}"])
+                    made = {k: p["created"] for k, p in (self.db.setting(f"newest:{rid}") or {}).items()}
+                last = {who: made.get(k) for k, who in bad.items()}
+                facts.append(["Repository", f"{name}{space}"])
             j = self.db.one("SELECT j.next_run, j.enabled FROM runs r JOIN jobs j ON j.id=r.job WHERE r.id=?", run.id)
             if j and j["enabled"] and (j["next_run"] or 0) > now:
                 facts.append(["Next run", letter.when(j["next_run"])])
-            return letter.of_run(kind, status, error, items, tiles, facts, last, alerts.STATUS, report.size, report.span)
+            out = letter.of_run(kind, status, error or stats.get("warning") or "", items, tiles, [*facts, *extra], last, alerts.STATUS,
+                                report.size, report.span)  # fmt: skip
+            return {**out, "verdict": verdict or out["verdict"]}
         except Exception as e:  # noqa: BLE001 - then the email has the short version
             print(f"The long version of an email was not made: {msg(e)}", flush=True)
             return None
@@ -1775,6 +1789,7 @@ class Engine:
             except RepositoryBusy as e:
                 run.log(str(e), "warning")
                 r = {"freed": 0, "packs_removed": 0, "packs_rewritten": 0}
+            run.stats["freed"] = r["freed"]
             run.log(f"Freed {r['freed'] / 1e6:.1f} MB: {r['packs_removed']} packs removed, {r['packs_rewritten']} compacted")
 
         return self.start("maintenance", f"Clean up {nm}", user, work)

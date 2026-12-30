@@ -8,7 +8,8 @@ The console shows the part for each new version before you install it. One line 
 - What failed comes next, with the reason and the last good backup of each machine. Machines with the same problem are together.
 - Every machine is listed with its result, type, sizes and time, failures first. The free space and the next run are at the end.
 - The daily or weekly summary has the same look, with your repositories, offsite copies and the newest backup of each machine.
-- Email alerts from before 1.15 that never got a look of their own now use this one. You can still choose plain text under Settings, Alerts.
+- Every other email has it too: guest agents, offsite copies, checks, clean-ups, machines without a recent backup, the internet line, the server's disk and memory, and the vCenter password. Where you can do something about it, the email says what.
+- Email alerts that were set to plain text use the new look once you update. You can choose plain text again under Settings, Alerts.
 
 ## 1.20.1
 

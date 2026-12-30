@@ -261,6 +261,19 @@ def migrate(db) -> None:
     db.x("DELETE FROM settings WHERE k='notify'")
 
 
+def new_look(db) -> None:
+    """Once, with the emails of 1.21: plain text was filled in for everybody whose alert is older, so it says nothing about a choice."""
+    if db.setting("mail_look"):
+        return
+    mine = db.setting("alerts", [])
+    for c in mine:
+        if c["kind"] == "email" and c["fields"].get("body", "text") in ("", "text"):
+            c["fields"]["body"] = "html"
+    if mine:
+        db.set_setting("alerts", mine)
+    db.set_setting("mail_look", 1)
+
+
 def export_secrets(db) -> dict:
     out = {}
     for c in load(db):

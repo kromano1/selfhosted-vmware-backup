@@ -5,6 +5,7 @@ A message can bring a "mail" with parts that only an email has room for:
   tiles    [value, name] of the few numbers that matter most
   issues   {name, why, notes, tone}
   tables   {title, cols: [name, how], rows, tones}; how is "" or "n" for numbers, with "w" added for what a phone leaves out
+  steps    what to do about it, in order
   facts    [name, value]
 Without one, the title, the lines and the facts of the message are used.
 """
@@ -107,6 +108,8 @@ def page(m: dict, status: str) -> str:
     body = [_tiles(x["tiles"])] if x.get("tiles") else []
     if x.get("issues"):
         body += [_heading("Needs attention"), *(_issue(i) for i in x["issues"])]
+    if x.get("steps"):
+        body += [_heading("What to do"), _lines([f"- {s}" for s in x["steps"]])]
     if not x and m["lines"]:
         body.append(f'<div style="padding-top:18px">{_lines(m["lines"])}</div>')
     body += [_table(t) for t in x.get("tables", []) if t["rows"]]
@@ -152,6 +155,8 @@ def text(m: dict) -> str:
         for i in x["issues"]:
             out += [f"* {i['name']}", *(f"  {y}" for y in [i.get("why"), *i.get("notes", [])] if y)]
         out.append("")
+    if x.get("steps"):
+        out += ["WHAT TO DO", *(f"* {s}" for s in x["steps"]), ""]
     if x.get("tiles"):
         out += ["AT A GLANCE", *(f"{k}: {v}" for v, k in x["tiles"]), ""]
     for t in x.get("tables", []):
@@ -180,6 +185,10 @@ def plural(n: int, word: str) -> str:
 
 def _verdict(kind: str, status: str, items: list, good: int, warned: int) -> str:
     n = len(items)
+    if kind == "verify" and n and status in ("failed", "success", "recovered"):
+        if good == n:
+            return "The backup is complete and undamaged." if n == 1 else f"All {n} backups are complete and undamaged."
+        return "The backup is damaged." if n == 1 else f"{n - good} of {n} backups {'is' if n - good == 1 else 'are'} damaged."
     if kind != "backup":
         fine = "It finished without problems."
         return {"failed": "It did not finish.", "warning": "It finished, but something needs your attention.",
@@ -211,9 +220,8 @@ def of_run(kind: str, status: str, error: str, items: list[dict], tiles: list, f
            size, span) -> dict:  # fmt: skip
     """The parts for a run. last: when each machine that failed had its newest good backup, None for never."""
     good, warned = (sum(i["status"] in s for i in items) for s in (("success", "warning"), ("warning",)))
-    issues = []
-    if error and status not in ("cancelled", "success", "recovered"):
-        what = "The whole job" if kind == "backup" else "What happened"
+    issues, what = [], "The whole job" if kind == "backup" else "What happened"
+    if error and not any(i.get("error") == error for i in items) and status not in ("cancelled", "success", "recovered"):
         issues.append({"name": what, "why": error, "tone": "bad" if status == "failed" else "warn"})
     groups: dict[tuple, list[str]] = {}  # one cause, such as a vCenter that is away, often stops many
     for i in items:
@@ -234,6 +242,10 @@ def of_run(kind: str, status: str, error: str, items: list[dict], tiles: list, f
         if len(names) > 12:
             each.append(f"and {len(names) - 12} more, see the table")
         issues.append({"name": plural(len(names), "machine"), "why": why, "tone": tone, "notes": each})
+    if kind == "verify":
+        for i in issues:
+            if i["name"] != what:
+                i["notes"] = [*i.get("notes", []), "The next backup is a full one, so that it does not build on the damage."]
     if len(issues) > 20:
         issues[20:] = [{"name": f"{len(issues) - 20} more problems", "why": "See the table.", "tone": "warn"}]
     order = {"failed": 0, "cancelled": 1, "warning": 2}
@@ -242,8 +254,10 @@ def of_run(kind: str, status: str, error: str, items: list[dict], tiles: list, f
     rows = [[i["name"], words.get(i["status"], i["status"]), {True: "Incremental", False: "Full"}.get(i.get("incremental"), ""),
              size(i["read"]) if i.get("read") else "", size(i["stored"]) if i.get("stored") else "",
              span(i["seconds"]) if i.get("seconds") else ""] for i in shown]  # fmt: skip
-    cols = [["Machine", ""], ["Result", ""], ["Type", "w"], ["Read", "nw"], ["New data", "n"], ["Time", "n"]]
+    cols = [["Backup" if kind == "verify" else "Machine", ""], ["Result", ""], ["Type", "w"], ["Read", "nw"], ["New data", "n"],
+            ["Time", "n"]]  # fmt: skip
     keep = [n for n in range(len(cols)) if n < 2 or any(r[n] for r in rows)]  # a check has no sizes, for example
-    table = {"title": "Machines", "cols": [cols[n] for n in keep], "rows": [[r[n] for n in keep] for r in rows],
+    table = {"title": "Backups checked" if kind == "verify" else "Machines",
+             "cols": [cols[n] for n in keep], "rows": [[r[n] for n in keep] for r in rows],
              "say": ("Read", "New data"), "tones": [tones.get(i["status"], "") for i in shown]}  # fmt: skip
     return {"verdict": _verdict(kind, status, items, good, warned), "tiles": tiles, "issues": issues, "tables": [table], "facts": facts}

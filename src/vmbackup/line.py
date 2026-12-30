@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import alerts
+from . import alerts, letter
 
 MAIN = "line"  # how the main line is recognized, what is known about it, and how often to look
 WAYS = ("provider", "name", "second", "address")  # its provider, a dynamic DNS name, all but the second line, its address
@@ -253,10 +253,17 @@ class Line:
         if x["second"]:
             m = alerts.message("The internet runs over the second line", "warning",
                                [f"It is {x['now']} now, instead of {x['main']}. Offsite copies do what you chose for this."],
-                               key="vmbackup line")  # fmt: skip
+                               key="vmbackup line", mail={
+                                   "verdict": "Your main line seems to be down, and the router switched over.",
+                                   "facts": [["Line now", x["now"]], ["Main line", x["main"]], ["Noticed", letter.when(time.time())],
+                                             ["Offsite copies", "Do what you chose for the second line"]],
+                                   "steps": ["Check the main line or its modem.",
+                                             "To change what offsite copies do meanwhile, open Settings, Internet line."]})  # fmt: skip
         else:
             m = alerts.message("The main internet line is back", "recovered", [f"It is {x['now']}. Offsite copies carry on."],
-                               key="vmbackup line")  # fmt: skip
+                               key="vmbackup line", mail={
+                                   "verdict": "Offsite copies carry on.",
+                                   "facts": [["Line now", x["now"]], ["Noticed", letter.when(time.time())]]})  # fmt: skip
         for r in alerts.send(self.db, m, "warning"):
             if r["error"]:
                 print(f"The alert to {r['name']} was not sent. {r['error']}", flush=True)
