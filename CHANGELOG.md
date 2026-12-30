@@ -2,6 +2,12 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.20.1
+
+- NAS shutdown, which keeps a NAS on while it is needed, has a tab of its own under Settings, and a button on the Repositories page. It was at the bottom of Alerts, where it was hard to find.
+- Password managers such as iCloud Passwords recognize the sign-in page better: its fields have the usual names, and the box for the six-digit code is only there when it is needed.
+- Windows that ask for your password again show whose password it is, so a password manager offers the right one.
+
 ## 1.20.0
 
 - New page: Reports. Choose what to include and the period, and choose Generate report.

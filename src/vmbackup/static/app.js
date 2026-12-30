@@ -145,17 +145,21 @@ async function editClock() {
 
 // ---------------------------------------------------------------- forms
 // A field is {k, label, type, hint, options, value, show, opt}. show(values) hides fields that do not apply.
+// Password managers go by the names and ids of fields, so the ones that matter to them have the usual names. "id" fixes the id too.
+const FILLED = { username: "username", "current-password": "password", "new-password": "new-password", "one-time-code": "one-time-code" };
+// Whose password it is, for them to see. It cannot be changed.
+const whose = () => ({ k: "whose", note: h("div.f.whose", null, h("label", { for: "whose" }, "User name"), h("input", { id: "whose", name: "username", type: "text", autocomplete: "username", readonly: "", tabindex: "-1", value: me.name })) });
 function form(fields, values = {}) {
   const inputs = {}, wraps = {};
   const box = h("div");
   let host = box;
   const read = () => Object.fromEntries(Object.entries(inputs).map(([k, f]) => [k, f.get()]));
-  const refresh = () => { const v = read(); for (const f of fields) { if (f.show && wraps[f.k]) wraps[f.k].hidden = !f.show(v); if (f.live) wraps[f.k].replaceChildren(...[f.live(v)].flat().filter(Boolean)); } };
+  const refresh = () => { const v = read(); for (const f of fields) { if (f.show && wraps[f.k]) { wraps[f.k].hidden = !f.show(v); if (f.later && !wraps[f.k].hidden && !wraps[f.k].isConnected) box.append(wraps[f.k]); } if (f.live) wraps[f.k].replaceChildren(...[f.live(v)].flat().filter(Boolean)); } };
   for (let f of fields) {
     if (f.group) { host = f.fold ? h("details.fold", null, h("summary", null, f.group)) : h("fieldset", null, h("legend", null, f.group), f.hint && h("p.quiet.small", null, f.hint)); wraps[f.k] = host; box.append(host); continue; }
     if (f.live) { host.append(wraps[f.k] = h("div.sum", { role: "status" })); continue; }
     if (f.note) { host.append(wraps[f.k] = f.note); continue; }
-    const id = `f-${f.k}-${Math.random().toString(36).slice(2, 7)}`, v = values[f.k] ?? f.value;
+    const id = f.id || `f-${f.k}-${Math.random().toString(36).slice(2, 7)}`, v = values[f.k] ?? f.value;
     let el, get;
     if (f.type === "check") {
       el = h("input", { type: "checkbox", id, checked: !!v }); get = () => el.checked;
@@ -176,7 +180,7 @@ function form(fields, values = {}) {
         el = h("textarea", { id, rows: 3 }); el.value = Array.isArray(v) ? v.join("\n") : v ?? "";
         get = () => el.value.split("\n").map((s) => s.trim()).filter(Boolean);
       } else {
-        el = h("input", { id, type: f.type || "text", autocomplete: f.auto || "off", min: f.min, max: f.max, step: f.step, inputmode: f.mode, placeholder: f.ph, spellcheck: "false" }); el.value = v ?? "";
+        el = h("input", { id, name: FILLED[f.auto], type: f.type || "text", autocomplete: f.auto || "off", min: f.min, max: f.max, step: f.step, inputmode: f.mode, placeholder: f.ph, spellcheck: "false" }); el.value = v ?? "";
         get = () => f.type === "number" ? Number(el.value) : f.type === "password" ? el.value : el.value.trim();
       }
       if (f.unit) el.setAttribute("aria-label", `${f.label}, in ${f.unit}`);
@@ -186,14 +190,14 @@ function form(fields, values = {}) {
     }
     el?.addEventListener("input", () => { f.change?.(read(), inputs); refresh(); });
     inputs[f.k] = { get, el };
-    host.append(wraps[f.k]);
+    if (!f.later) host.append(wraps[f.k]); // a field that mostly stays away is not in the page at all until it is needed
   }
   refresh();
   return { box, read, inputs, refresh };
 }
 const PROOF = () => [
   { k: "proof", group: "Confirm it is you" },
-  { k: "p_pw", label: "Your password", type: "password", auto: "current-password" },
+  whose(), { k: "p_pw", label: "Your password", type: "password", auto: "current-password" },
   ...(me.mfa ? [{ k: "p_code", label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "A code works once. If you just used one, wait for the next." }] : []),
 ];
 const takeProof = (v) => { const proof = { password: v.p_pw, code: v.p_code || "" }; delete v.p_pw; delete v.p_code; return { ...v, proof }; };
@@ -204,6 +208,7 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
     const err = h("p.bad", { role: "alert" });
     const ok = h(danger ? "button.danger" : "button.main", { type: "submit" }, label);
     const d = h("dialog", { "aria-label": title }, h("form", {
+      method: "post",
       onsubmit: async (e) => {
         e.preventDefault(); ok.disabled = true; err.textContent = "";
         const slow = setTimeout(() => { ok.textContent = "Working..."; }, 600);
@@ -214,6 +219,7 @@ function ask({ title, intro, fields = [], values, label = "Save", danger, proof,
     h("footer", null, err, h("button", { type: "button", onclick: () => d.close() }, back), ok)));
     d.addEventListener("close", () => { d.remove(); done(null); });
     document.body.append(d); d.showModal();
+    if (document.activeElement.readOnly) $("input:not([readonly])", d)?.focus();
     const at = f.inputs[focus]?.el; if (at) { at.focus(); at.closest(".f,.chk").classList.add("here"); at.scrollIntoView({ block: "center" }); }
   });
 }
@@ -223,26 +229,29 @@ function show(title, ...kids) {
 }
 
 // ---------------------------------------------------------------- signing in
-function gate(...kids) { clearTimeout(timer); $("#app").replaceChildren(h("div.gate", null, kids)); $(".gate input")?.focus(); }
+function gate(...kids) { clearTimeout(timer); $("#app").replaceChildren(h("div.gate", null, kids)); const at = () => $(".gate input:not([readonly])"), first = at(); first?.focus();
+  // The extension of a password manager starts when the page is complete. It only offers something when a field gets the cursor after that.
+  if (document.readyState !== "complete") addEventListener("load", () => setTimeout(() => { if (first === at() && document.activeElement === first && !first.value) { first.blur(); first.focus(); } }, 300), { once: true });
+}
 function gateForm(title, intro, fields, label, submit, extra) {
   const f = form(fields), err = h("p.bad", { role: "alert" });
-  const el = h("form", { onsubmit: async (e) => { e.preventDefault(); err.textContent = ""; try { await submit(f.read(), f); } catch (x) { err.textContent = x.message; } } },
+  const el = h("form", { method: "post", onsubmit: async (e) => { e.preventDefault(); err.textContent = ""; try { await submit(f.read(), f); } catch (x) { err.textContent = x.message; } } },
     h("h1", null, title), intro && h("p.quiet", null, intro), f.box, err, h("button.main", { type: "submit" }, label), " ", extra);
   gate(el);
 }
 async function start(why = "") {
   const s = await get("/api/status");
   if (s.setup) return gateForm("Set up this server", "Create the first administrator. You need the one-time setup code from the server, which proves that you are its owner.", [
-    { k: "token", label: "Setup code", hint: ["The installer prints it at the end. To see it again, sign in to the server over SSH and run:", h("code.cmd", null, "sudo cat /var/lib/vmbackup/setup-code")] }, { k: "name", label: "User name", auto: "username" },
-    { k: "password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters. A few random words work well." }],
+    { k: "token", label: "Setup code", hint: ["The installer prints it at the end. To see it again, sign in to the server over SSH and run:", h("code.cmd", null, "sudo cat /var/lib/vmbackup/setup-code")] }, { k: "name", id: "username", label: "User name", auto: "username" },
+    { k: "password", id: "new-password", label: "Password", type: "password", auto: "new-password", hint: "At least 10 characters. A few random words work well." }],
   "Create administrator", async (v) => { await post("/api/setup", v); await post("/api/login", { name: v.name, password: v.password }); start(); });
   try { me = await get("/api/me"); } catch { me = null; }
   let askCode = false; // only people who turned it on see the code box
   if (!me) return gateForm("Sign in to VMware Backup", why, [
-    { k: "name", label: "User name", auto: "username" }, { k: "password", label: "Password", type: "password", auto: "current-password" },
-    { k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "From your authenticator app. A recovery code works here too.", show: () => askCode }],
+    { k: "name", id: "username", label: "User name", auto: "username" }, { k: "password", id: "password", label: "Password", type: "password", auto: "current-password" },
+    { k: "code", id: "one-time-code", later: true, label: "Six-digit code", auto: "one-time-code", mode: "numeric", hint: "From your authenticator app. A recovery code works here too.", show: () => askCode }],
   "Sign in", async (v, f) => { try { await post("/api/login", { ...v, code: v.code || "" }); } catch (e) { if (e.code === "need_code") { askCode = true; f.refresh(); f.inputs.code.el.focus(); return; } throw e; } start(); });
-  if (me.must_change) return gateForm("Choose your own password", "The one you were given works only once.", [
+  if (me.must_change) return gateForm("Choose your own password", "The one you were given works only once.", [whose(),
     { k: "old", label: "Current password", type: "password", auto: "current-password" }, { k: "new", label: "New password", type: "password", auto: "new-password", hint: "At least 10 characters." }],
   "Change password", async (v) => { await post("/api/me/password", v); start(); });
   if (me.need_mfa) return turnOnMfa("This server requires a six-digit code from your phone as well as your password.");
@@ -250,7 +259,7 @@ async function start(why = "") {
 }
 function turnOnMfa(why, back) {
   const cancel = () => back && btn("Cancel", start);
-  gateForm("Turn on two-factor sign-in", why, [
+  gateForm("Turn on two-factor sign-in", why, [whose(),
     { k: "password", label: "Your password", type: "password", auto: "current-password" }], "Continue", async (v) => {
     const m = await post("/api/me/mfa/begin", { proof: { password: v.password } });
     const f = form([{ k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric" }]), err = h("p.bad", { role: "alert" });
@@ -402,7 +411,7 @@ function strip(points, fn) {
 const VIEWS = {};
 VIEWS.account = async () => {
   me = await get("/api/me");
-  const forced = me.mfa_required, password = () => ask({ title: "Change your password", label: "Change password", fields: [
+  const forced = me.mfa_required, password = () => ask({ title: "Change your password", label: "Change password", fields: [whose(),
     { k: "old", label: "Current password", type: "password", auto: "current-password" },
     { k: "new", label: "New password", type: "password", auto: "new-password", hint: "At least 10 characters. Your other sessions are signed out." },
     ...(me.mfa ? [{ k: "code", label: "Six-digit code", auto: "one-time-code", mode: "numeric" }] : [])], submit: async (v) => { await post("/api/me/password", v); toast("Password changed"); } });
@@ -1163,7 +1172,7 @@ VIEWS.repos = async () => {
   const [vms, runs] = await Promise.all([repos.some((r) => r.copies.some((o) => o.vm_keys?.length)) ? get("/api/vms").catch(() => []) : [], get("/api/runs?limit=60")]);
   if (runs.some((r) => ["running", "queued"].includes(r.status))) again(4000);
   for (const v of vms) names.set(v.key, v.name);
-  return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && btn("Add repository", addRepo, "main")), repos.some((r) => r.copies.length) && clockNote(),
+  return [top("Repositories", repos.length ? null : "Where backups live. Use storage that is separate from the VMs it protects.", can("admin") && repos.length > 0 && btn("NAS shutdown", () => { tab = "nas"; go("settings"); }), can("admin") && btn("Add repository", addRepo, "main")), repos.some((r) => r.copies.length) && clockNote(),
     repos.map((r) => { return [h("div.sheet.pad", null, h("div.top", null, h("div", null, h("h2", null, r.name), h("p.quiet.small.code", null, whereIs(r))), h("div.row", null, !r.error && btn("Browse backups", () => browse({ ...r, offsite: r.copies[0] || {} }), "main"), can("run") && !r.error && btn("Verify newest backups", async () => watchRun((await post(`/api/repos/${r.id}/verify`)).run)), can("admin") && !r.error && btn("Clean up now", async () => watchRun((await post(`/api/repos/${r.id}/maintain`)).run)), r.share && !r.share.connected && can("run") && btn("Try now", async () => { await post(`/api/repos/${r.id}/reconnect`); go("repos"); }), r.share && can("admin") && btn("NAS settings", () => editShare(r)), !r.error && can("admin") && !r.copies.length && btn("Set up offsite copy", () => offsite(r)), can("admin") && !r.error && btn("Compression", () => whoShrinks(r)), can("admin") && btn("Remove", async () => { await ask({ title: `Remove ${r.name} from this server?`, intro: "The backup files stay where they are. You can add the folder again with its passphrase.", label: "Remove repository", danger: true, proof: true, submit: (v) => post(`/api/repos/${r.id}/delete`, v) }); go("repos"); }))),
       runs.filter((x) => x.status === "running" && x.kind !== "offsite" && x.stats.on === r.id).map((x) => h("div.going", null, h("p", null, btn(x.title, async () => watchRun(x.id), "link"), " ", state(doing(x))), mini(x.stats), h("div.row.tight", null, runButtons(x, () => go("repos"))))),
       r.off && h("div.note", null, h("b", null, "This NAS is switched off for now. "), "Jobs and copies that are due start when it is back."),
@@ -1433,7 +1442,7 @@ async function bringBack(r) {
 
 // ---------------------------------------------------------------- settings
 let tab = "checkup";
-const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["line", "Internet line"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
+const TABS = [["checkup", "Security check"], ["vcenter", "vCenter"], ["guest", "Guest accounts"], ["users", "Users"], ["alerts", "Alerts"], ["general", "General"], ["nas", "NAS shutdown"], ["line", "Internet line"], ["updates", "Updates"], ["approvals", "Approvals"], ["snapshots", "Old snapshots"], ["audit", "Audit log"]];
 // ---------------------------------------------------------------- the server itself
 let period = "live", cross = null;
 const PERIODS = [["live", "10 minutes"], ["hour", "Hour"], ["day", "Day"], ["week", "Week"], ["month", "Month"]];
@@ -1586,18 +1595,12 @@ function monitorAddress(s) {
   draw(s.monitor); show("Connect an uptime monitor", box);
 }
 // A program that switches a NAS off at night, such as nas-power, asks first whether it is in use.
-async function nasPower() {
-  const x = await get("/api/nas-power"), label = (id) => x.places.find((p) => p.id === id)?.label || id.replace(/^host:/, "");
-  const connect = async () => {
-    const made = await ask({ title: "Connect a NAS shutdown", label: "Make the code", proof: true, intro: "For nas-power, or another program that switches a NAS off at night.", submit: (v) => post("/api/nas-power", v), fields: [
-      { k: "name", label: "Name", value: "nas-power" }, { k: "places", label: "Which storage does it switch off?", type: "many", options: x.places.map((p) => [p.id, p.label]), value: x.places.length === 1 ? [x.places[0].id] : [], hint: "If one NAS is listed under two addresses, tick both." }] });
-    if (!made) return;
-    show("Paste this into nas-power", h("p", null, "In nas-power, open Settings, find Backup server and paste this code. It is shown only once."), command(`${location.origin}/nas-power#${made.key}.${made.pin}`).el, h("p.quiet", null, "With it, the program can ask what is running on that storage and say when it goes off and comes back. It cannot read, start or change anything else."));
-  };
-  if (!x.helpers.length) return connect();
-  show("NAS shutdown", ...x.helpers.map((p) => h("section", null, h("p", null, h("b", null, p.name), " ", p.off ? mark("quiet", "Switched off") : mark("good", "In use")),
-    h("p.quiet", null, `Switches off ${p.places.map(label).join("; ")}. ${p.seen ? `It asked ${ago(p.seen)}.` : "It has not asked yet."}`),
-    h("div.row", null, p.off && btn("It is back", closed(async () => { await post(`/api/nas-power/${p.id}/on`); toast("Work that was waiting starts now"); })), btn("Disconnect", closed(async () => { if (await ask({ title: `Disconnect ${p.name}?`, intro: "It can no longer ask whether backups are running.", label: "Disconnect", danger: true, proof: true, submit: (v) => post(`/api/nas-power/${p.id}/delete`, v) })) go("settings"); })), btn("Connect another", closed(connect))))));
+async function connectNasPower(places) {
+  const made = await ask({ title: "Connect a NAS shutdown", label: "Make the code", proof: true, intro: "For nas-power, or another program that switches a NAS off at night.", submit: (v) => post("/api/nas-power", v), fields: [
+    { k: "name", label: "Name", value: "nas-power" }, { k: "places", label: "Which storage does it switch off?", type: "many", options: places.map((p) => [p.id, p.label]), value: places.length === 1 ? [places[0].id] : [], hint: "If one NAS is listed under two addresses, tick both." }] });
+  if (!made) return;
+  go("settings");
+  show("Paste this into nas-power", h("p", null, "In nas-power, open Settings, find Backup server and paste this code. It is shown only once."), command(`${location.origin}/nas-power#${made.key}.${made.pin}`).el, h("p.quiet", null, "With it, the program can ask what is running on that storage and say when it goes off and comes back. It cannot read, start or change anything else."));
 }
 async function editGeneral(s, vms, focus) {
   if (await ask({ title: "General settings", label: "Save settings", proof: true, values: s, focus, fields: [...generalFields(vms), ...(s.old_port == null ? [] : [{ k: "o", group: "Address" }, { k: "old_port", label: "Also answer on the old port 8443", type: "check", hint: "Guest agents, Windows apps, uptime monitors and bookmarks made before version 1.8 use it. Turn it off once they all have the address without a port." }])], submit: saveSettings(s) })) { toast("Settings saved"); go("settings"); }
@@ -1630,7 +1633,18 @@ const SET = {
       h("h2.next", null, "Also useful"),
       table(["What", "Now", ""], [h("tr", null, td(h("b", null, "Summary"), h("div.small.quiet", null, "What is protected, what failed, and how much space is left")), td(s.report === "off" ? "Off" : `${s.report === "daily" ? "Every day" : "Every Monday"} at ${String(s.report_hour).padStart(2, "0")}:00${on.length ? "" : ", once there is somewhere to send it"}`), h("td.act", null, btn(s.report === "off" ? "Turn on" : "Change", () => editSummary(s)))),
         h("tr", null, td(h("b", null, "Uptime monitor"), h("div.small.quiet", null, "Uptime Kuma or another monitor also notices when this server itself is down")), td(s.monitor ? "Address created" : "Off"), h("td.act", null, btn(s.monitor ? "Show address" : "Connect", () => monitorAddress(s)))),
-        h("tr", null, td(h("b", null, "NAS shutdown"), h("div.small.quiet", null, "A program that switches your NAS off at night, such as nas-power, waits for backups first")), td(np.helpers.length ? np.helpers.map((p) => p.name).join(", ") : "Off"), h("td.act", null, btn(np.helpers.length ? "Show" : "Connect", nasPower)))], "")];
+        h("tr", null, td(h("b", null, "NAS shutdown"), h("div.small.quiet", null, "A program that switches your NAS off at night, such as nas-power, waits for backups first")), td(np.helpers.length ? np.helpers.map((p) => p.name).join(", ") : "Off"), h("td.act", null, btn("Open", () => { tab = "nas"; go("settings"); })))], "")];
+  },
+  async nas() {
+    const x = await get("/api/nas-power"), label = (id) => x.places.find((p) => p.id === id)?.label || id.replace(/^host:/, "");
+    return [h("h2", null, !x.helpers.length ? "Keep a NAS on while it is needed" : x.helpers.every((p) => p.seen) ? "Your NAS stays on while it is needed" : "Almost done: nas-power has not asked yet"),
+      h("p", null, "If a program such as nas-power switches your NAS off at night, it can ask this server first."),
+      h("ul.plainlist", null, h("li", null, "A running backup, restore or check keeps the NAS on until it is finished."), h("li", null, "An offsite copy stops and carries on in the morning. To keep the NAS on for copies too, turn on \"Wait for copies to another NAS too\" in nas-power."), h("li", null, "While the NAS is off, jobs and copies that are due wait until it is back.")),
+      h("p.row", null, btn(x.helpers.length ? "Connect another" : "Connect nas-power", () => connectNasPower(x.places), "main")),
+      table(["Program", "Switches off", "Now", ""], x.helpers.map((p) => h("tr", null, td(h("b", null, p.name)), td(p.places.map(label).join("; ")),
+        td(p.off ? mark("quiet", "NAS is switched off") : mark("good", "NAS is on"), h("div.small.quiet", null, p.seen ? `It asked ${ago(p.seen)}` : "It has not asked yet. Paste the code into nas-power. If you no longer have it, disconnect and connect again.")),
+        h("td.act", null, p.off && btn("It is back", async () => { await post(`/api/nas-power/${p.id}/on`); toast("Work that was waiting starts now"); go("settings"); }), " ", btn("Disconnect", async () => { if (await ask({ title: `Disconnect ${p.name}?`, intro: "It can no longer ask whether backups are running.", label: "Disconnect", danger: true, proof: true, submit: (v) => post(`/api/nas-power/${p.id}/delete`, v) })) go("settings"); })))),
+      "Nothing is connected, so nothing asks this server before a NAS goes off.")];
   },
   async general() { const [s, vms, c] = await Promise.all([get("/api/settings"), get("/api/vms"), get("/api/clock")]), off = Math.round(c.now - Date.now() / 1000); me.clock = c;
     const auto = !c.kept ? "" : c.kept.ok ? "The machine keeps its clock right by itself." : c.kept.on ? "The machine is still looking for a time server. It needs the internet, or a time server on your network." : "The machine does not set its clock by itself.";
@@ -1794,7 +1808,7 @@ async function editDirectory(l) {
   submit: ({ proof, ...v }) => api("PUT", "/api/ldap", { ...body(v), proof }) });
   if (x) { toast("Directory sign-in is on"); tab = "users"; go("settings"); }
 }
-const TAB_WORDS = { line: "failover wan second secondary backup lte 5g mobile starlink isp provider ipinfo public ip address dynamic dns ddns pfsense", checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", alerts: "notifications notify push message", users: "people roles admin operator viewer ldap active directory ad domain sso", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
+const TAB_WORDS = { nas: "keep nas on awake truenas power off shut down night nas-power ipmi sleep energy wait", line: "failover wan second secondary backup lte 5g mobile starlink isp provider ipinfo public ip address dynamic dns ddns pfsense", checkup: "hardening best practice", vcenter: "esxi host vsphere powershell account permissions", guest: "credentials windows sql exchange", alerts: "notifications notify push message", users: "people roles admin operator viewer ldap active directory ad domain sso", updates: "version upgrade release changelog windows app download", approvals: "four eyes request", snapshots: "consolidate datastore", audit: "history log who" };
 async function searchItems() {
   const some = (path, admin) => !admin || can("admin") ? get(path).catch(() => []) : [];
   const [vms, points, jobs, repos, agents, runs, vcs, users, creds, settings, alerts] = await Promise.all([some("/api/vms"), some("/api/points"), some("/api/jobs"), some("/api/repos"), some("/api/agents"), some("/api/runs?limit=60"), some("/api/vcenters", true), some("/api/users", true), some("/api/creds", true), some("/api/settings", true), some("/api/alerts", true)]);
@@ -1815,7 +1829,7 @@ async function searchItems() {
     ...(admin ? [["New job", "jobs", "create add backup schedule", () => editJob()], ["Add repository", "repos", "create new nas nfs smb share storage", () => addRepo()], ["Add vCenter", "settings", "connect esxi", () => { setting("vcenter")(); return editVC(); }], ["Check for updates", "settings", "upgrade version", setting("updates")], ["Connect an uptime monitor", "settings", "uptime kuma health check prometheus", async () => { setting("alerts")(); monitorAddress(settings); }], ["Change RPO and RTO", "goals", "recovery point time objective default defaults backup settings retention schedule", async () => { const g = await get("/api/goals"); go("goals"); return editGoals(g); }], ["How many days backups are kept here", "goals", "retention keep local global general default expire delete old", () => goalField("r_days")], ["How many days backups are kept on the remote copy", "goals", "retention keep offsite nas global general default expire delete old", () => goalField("remote_days")], ["Sign in with Active Directory or LDAP", "user", "directory domain ldaps openldap freeipa samba groups sso", async () => { setting("users")(); return editDirectory(await get("/api/ldap")); }], ["Send a test alert", "settings", "email webhook notification message", () => testAlerts()], ["Add an alert", "bell", "notification notify", () => { setting("alerts")(); addAlert(); }]] : []).map(([label, ic, words, run]) => ({ type: "Action", icon: ic, label, words, run })),
     ...(admin ? TABS.map(([id, label]) => ({ type: "Settings", icon: "settings", label, words: TAB_WORDS[id] || "", run: setting(id) })) : []),
     ...(admin && !Array.isArray(settings) ? (() => { let group = ""; return [...generalFields(vms).map((f) => ({ ...f, in: "general" })), { group: "Summary" }, ...summaryFields().map((f) => ({ ...f, in: "alerts" }))].flatMap((f) => { if (f.group) { group = f.group; return []; } return [{ type: "Setting", icon: "settings", label: f.label, sub: f.in === "alerts" ? "Alerts" : group || "General", words: `${FIELD_WORDS[f.k] || ""} ${f.hint || ""}`, run: async () => { setting(f.in)(); await (f.in === "alerts" ? editSummary(settings, f.k) : editGeneral(settings, vms, f.k)); } }]; }); })() : []),
-    ...(admin ? [{ type: "Setting", icon: "settings", label: "Server time", sub: "General", words: "clock time zone timezone ntp hour utc date", run: () => { setting("general")(); return editClock(); } }, { type: "Setting", icon: "settings", label: "NAS shutdown", sub: "Alerts", words: "truenas power off night nas-power ipmi sleep energy", run: () => { setting("alerts")(); return nasPower(); } }] : []),
+    ...(admin ? [{ type: "Setting", icon: "settings", label: "Server time", sub: "General", words: "clock time zone timezone ntp hour utc date", run: () => { setting("general")(); return editClock(); } }] : []),
     ...(admin ? [["Restore points to keep", "retention days weekly monthly gfs"], ["Lock restore points against deletion", "immutable immutability ransomware worm"], ["When backups run", "schedule time daily interval"]].map(([label, words]) => ({ type: "Setting", icon: "jobs", label, sub: "Set in each job", words, run: () => go("jobs") })) : []),
     ...(admin ? SERVICES.filter((x) => x.id !== "webhook").map((x) => ({ type: "Setting", icon: x.icon, label: `Alerts to ${x.label}`, sub: x.text, words: "notification notify push webhook smtp message", run: () => { setting("alerts")(); return editAlert(x); } })) : []),
     ...alerts.map((c) => ({ type: "Alert", icon: SERVICES.find((x) => x.id === c.kind).icon, label: c.name, sub: c.enabled ? LEVEL[c.level] : "Off", words: `notification ${c.kind}`, run: () => { setting("alerts")(); return editAlert(SERVICES.find((x) => x.id === c.kind), c); } })),
