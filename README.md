@@ -49,6 +49,7 @@ You run it yourself on one Linux VM. No licence key, no VM limit, no account.
 - [RPO and RTO](docs/goals.md) that set the defaults for jobs, show which VMs are within them, and alert when one falls behind. One place to set how many days backups are kept, here and on the remote copy
 - Web console with search across everything, native Windows app and an HTTPS API
 - Automatic retries, a speed limit for working hours, and restore points you can keep for good
+- [Reports](docs/reports.md) on the success rate, every VM, failures, restores, storage and the audit log, as a PDF, Excel, CSV or web page
 - [Alerts](docs/alerts.md) to Discord, Slack, Teams, Google Chat, Mattermost, Matrix, Telegram, ntfy, Pushover, Gotify, PagerDuty, email or a webhook
 - A daily or weekly summary, a warning before a repository is full, and an address for an uptime monitor
 - A page for the server itself: processor, memory, network and disks, live and over a month, with what was running

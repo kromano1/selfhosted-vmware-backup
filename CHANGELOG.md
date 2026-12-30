@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.20.0
+
+- New page: Reports. Choose what to include and the period, and choose Generate report.
+- A report can have an overview with the success rate, the state of every virtual machine, every backup, what went wrong and why, restores and checks, storage, and for administrators the audit log.
+- Take it along: print it or save it as a PDF, or download it for Excel, as CSV or as a web page.
+- A report can cover today, the last 7, 30 or 90 days, the month before this one or days of your choice, and only machines with a word in their name.
+
 ## 1.19.0
 
 - Add vCenter can make the account for you: sign in as a vCenter administrator once, and the server makes the user, its role and its permissions, and connects. The administrator's password is not saved.

@@ -25,6 +25,7 @@ const PATHS = {
   server: "M4 4h16v6.500H4zM4 13.500h16V20H4zM7.500 7.250h.01M7.500 16.750h.01M11 7.250h5.500M11 16.750h5.500",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", files: "M4 5h6l2 3h8v11H4z", play: "M7 4l12 8-12 8z", copy: "M8 8h12v12H8zM16 8V4H4v12h4", back: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3", disk: "M4 14h16v6H4zM6 14l2-9h8l2 9M16.5 17h.01",
   search: "M10.5 17a6.5 6.5 0 1 1 0-13 6.5 6.5 0 0 1 0 13zM15.3 15.3L20 20", user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c.8-3.700 3.800-5.500 7.500-5.500s6.700 1.800 7.500 5.500",
+  reports: "M6 3h9l4 4v14H6zM14.500 3v4.500H19M9.500 17v-3M12.500 17v-6M15.500 17v-4.500",
   goals: "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 16.500a4.500 4.500 0 1 1 0-9 4.500 4.500 0 0 1 0 9zM12 12h.01",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.500h4", chat: "M4 5h16v11H10l-4 4v-4H4z", phone: "M8 3h8v18H8zM11 18h2", mail: "M3 6h18v12H3zM3 7l9 6 9-6", link: "M9 15l6-6M10.5 6.500l1.500-1.500a4 4 0 0 1 6 6l-1.500 1.500M13.500 17.500l-1.500 1.500a4 4 0 0 1-6-6l1.500-1.500", place: "M12 21s-7-6.500-7-11.500a7 7 0 0 1 14 0C19 14.500 12 21 12 21zM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z",
   check: "M5 12.5l4.5 4.5L19 7.5", warn: "M12 4L2.5 20h19zM12 10v5M12 17.5v.01", cross: "M6 6l12 12M18 6L6 18", lock: "M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3", shield: "M12 3l7.5 3v5.5c0 4.5-3 8-7.5 9.5-4.5-1.5-7.5-5-7.5-9.5V6z", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
@@ -264,7 +265,7 @@ function codes(list) {
 }
 
 // ---------------------------------------------------------------- frame
-const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["server", "Server resources"], ["settings", "Settings", "admin"]];
+const PAGES = [["vms", "Virtual machines"], ["jobs", "Jobs"], ["goals", "RPO and RTO"], ["activity", "Activity"], ["live", "Recovery"], ["agents", "Guest agents"], ["repos", "Repositories"], ["reports", "Reports"], ["server", "Server resources"], ["settings", "Settings", "admin"]];
 function showUpdate() {
   const b = $('[data-page="settings"]'); $(".new", b || document)?.remove();
   if (b && me.update) b.append(h("span.new", { title: `Version ${me.update} is available` }, "Update"));
@@ -287,7 +288,8 @@ async function whatsNew(every) {
   if (!every) await post("/api/news/seen");
 }
 // How often each page looks for news, in seconds, while nothing on it is moving. A page with a running job asks for more.
-const EVERY = { vms: 30, point: 30, jobs: 10, activity: 10, live: 30, agents: 15, repos: 30, goals: 30, server: 60, settings: 30, account: 60 };
+const EVERY = { vms: 30, point: 30, jobs: 10, activity: 10, live: 30, agents: 15, repos: 30, goals: 30, server: 60, settings: 30, account: 60,
+  reports: 86400 }; // a report stays as it was made
 async function go(id, ...args) {
   if (id === "updates") { tab = id; id = "settings"; }
   if (!VIEWS[id]) id = "vms";
@@ -348,6 +350,45 @@ document.addEventListener("click", (e) => { const d = beside(e); if (!d || d !==
 document.addEventListener("close", (e) => { if (e.target.tagName === "DIALOG" && me && timer) { clearTimeout(timer); again(400); } }, true);
 const again = (ms) => { const t = turn; timer = setTimeout(() => { if (t !== turn || !me) return; if (document.hidden || $("dialog[open]") || $("#main button:disabled") || (document.activeElement.tagName === "SELECT" && Date.now() - touched < 15e3)) again(2000); else refresh(); }, ms); };
 const top = (title, sub, ...acts) => h("div.top", null, h("div", null, h("h1", null, title), sub && h("p.quiet", null, sub)), h("div.row", null, acts));
+
+// ---------------------------------------------------------------- reports
+const PARTS = [["overview", "Overview: how many machines are safe, the success rate and what needs attention"], ["machines", "Virtual machines: state, newest backup and restore points of each"], ["backups", "Backups: every backup that ran, how long it took and its size"], ["problems", "What went wrong: failed runs and warnings, with the reason"], ["restores", "Restores and checks: who restored what, boot tests and verification"], ["storage", "Storage: free space, when it is full, and offsite copies"], ["audit", "Audit log: who did what in this console", "admin"]];
+let reportWish = { parts: ["overview", "machines", "problems", "storage"], period: "7" }, reportMade = null;
+const KIND_OF = { num: "num", size: "num", span: "num", time: "stay" };
+function reportSheet(r) {
+  return h("article.report", null, h("header", null, h("h2", null, r.title), h("p.quiet", null, r.period, r.name && `, machines with "${r.name}" in the name`), h("p.quiet.small", null, `Made ${r.made} by ${r.by} on ${r.server}. Times are the server's.`)),
+    r.parts.map((p) => h("section", null, h("h3", null, p.title),
+      p.facts.length > 0 && h("dl.route", null, p.facts.map(([k, v]) => h("div", null, h("dt", null, k), h("dd", null, h("b", null, v))))),
+      p.lines.map((x) => x.startsWith("- ") ? h("p.dot", null, x.slice(2)) : h("p", null, x)),
+      p.cols.length > 0 && (p.rows.length ? h("div.sheet", null, h("table", null, h("thead", null, h("tr", null, p.cols.map(([n, k]) => h(`th.${KIND_OF[k] || "txt"}`, { scope: "col" }, n)))),
+        h("tbody", null, p.rows.map((row, i) => h("tr", null, row.map((v, c) => p.cols[c][1] === "state" ? td(mark(p.tones[i], v)) : h(`td.${KIND_OF[p.cols[c][1]] || "txt"}`, null, v))))))) : h("p.quiet", null, p.empty)),
+      p.count > p.rows.length && h("p.quiet", null, `Showing ${p.rows.length} of ${p.count}. The files have all of them.`))));
+}
+function reportPage() {
+  const parts = PARTS.filter((p) => !p[2] || can(p[2])).map((p) => p.slice(0, 2)), out = h("div", { "aria-live": "polite" });
+  const f = form([{ k: "parts", label: "What to include", type: "many", options: parts },
+    { k: "period", label: "Period", type: "select", options: [["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["month", "The month before this one"], ["dates", "Choose the days"]] },
+    { k: "since", label: "First day", type: "date", show: (v) => v.period === "dates" }, { k: "until", label: "Last day", type: "date", show: (v) => v.period === "dates" },
+    { k: "name", label: "Only machines with this in their name", ph: "All machines" }], reportWish);
+  const draw = () => {
+    if (!reportMade) return out.replaceChildren();
+    const { r, ask: q } = reportMade, file = (form, label) => h("a.button", { href: `/api/report?${q}&form=${form}`, download: "" }, label);
+    out.replaceChildren(h("div.row.takes", null, btn("Print or save as PDF", () => {
+      const was = document.title; document.title = `Backup report ${r.made.slice(0, 10)}`;
+      addEventListener("afterprint", () => { document.title = was; }, { once: true }); print();
+    }), file("xlsx", "Excel"), file("csv", "CSV"), file("html", "Web page")), reportSheet(r));
+  };
+  draw();
+  const make = btn("Generate report", async () => {
+    const v = reportWish = f.read();
+    if (!v.parts.length) throw new Error("Choose at least one part");
+    const q = new URLSearchParams([...v.parts.map((p) => ["parts", p]), ["period", v.period], ["name", v.name], ...(v.period === "dates" ? [["since", v.since], ["until", v.until]] : [])]).toString();
+    make.textContent = "Generating...";
+    try { reportMade = { r: await get(`/api/report?${q}`), ask: q }; } finally { make.textContent = "Generate report"; }
+    draw(); out.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, "main");
+  return [top("Reports", "Choose what you want to see, then print it or take it along as a file."), h("div.sheet.pad.wish", null, f.box, make), out];
+}
 
 // ---------------------------------------------------------------- virtual machines
 // "fn" is called with the day, counted from 30 days ago, that somebody clicked.
@@ -1429,6 +1470,7 @@ function chart(x, title, sub, lines, show, top) {
     lines.length > 1 && h("div.keys", null, lines.map(([n], i) => h("span", null, h(`i.key.s${i + 1}`), n))),
     h("div.frame", null, h("div.ys", { "aria-hidden": "true" }, [max, max / 2, 0].map((v) => h("span", null, show(v).replace(".0 ", " ")))), area, h("div.xs", { "aria-hidden": "true" }, [0, 1, 2, 3].map((i) => h("span", null, clockAt(x.since + long * i / 3, x))))));
 }
+VIEWS.reports = async () => reportPage();
 VIEWS.server = async () => {
   const x = await get(`/api/server?span=${period}`), l = x.last, disk = x.disks[0];
   again(period === "live" ? 5000 : 60000);
@@ -1764,7 +1806,7 @@ async function searchItems() {
     ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "back", label: `Restore ${m.name}`, sub: `From ${when(m.good.created)}`, words: "recover roll back files", late: true, run: () => restoreMenu(m.good, pointRef(m.good), m.vm) })),
     ...(can("restore") ? machines : []).map((m) => ({ ...m, good: m.pts.find((p) => p.kind !== "damaged") })).filter((m) => m.good).map((m) => ({ type: "Action", icon: "files", label: `Files in ${m.name}`, sub: `From ${when(m.good.created)}`, words: "browse view open folder download restore file", late: true, run: () => openFiles(m.good, pointRef(m.good)) })),
     ...(can("run") ? machines : []).filter((m) => m.vm && !m.vm.excluded).map((m) => ({ type: "Action", icon: "play", label: `Back up ${m.name} now`, words: "run start quick", late: true, run: () => backupNow(m.vm) })),
-    ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", server: "resource monitor cpu processor memory ram network disk load performance usage", goals: "recovery point time objective sla default defaults backup settings overdue", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
+    ...PAGES.filter((p) => !p[2] || can(p[2])).map(([id, label]) => ({ type: "Page", icon: id, label, words: { live: "restore replica instant failover", activity: "runs history log failed", server: "resource monitor cpu processor memory ram network disk load performance usage", reports: "generate report pdf excel xlsx csv print export monthly summary success rate", goals: "recovery point time objective sla default defaults backup settings overdue", repos: "storage nas nfs smb share truenas", jobs: "schedule backup" }[id] || "", run: () => go(id) })),
     { type: "Page", icon: "user", label: "Account", sub: "Your password and two-factor sign-in", words: "2fa mfa change password profile", run: () => go("account") },
     ...jobs.map((j) => ({ type: "Job", icon: "jobs", label: j.name, sub: `${scheduleText(j.schedule)}${j.enabled ? "" : ", paused"}`, words: `backup ${j.vms.map((k) => known.get(k)?.name || "").join(" ")}`, run: () => admin ? go("jobs").then(() => editJob(j)) : go("jobs") })),
     ...repos.filter((r) => !r.error && (admin || r.offsite.enabled)).map((r) => ({ type: "Action", icon: "globe", label: r.offsite.enabled ? `Offsite copy of ${r.name}` : `Copy ${r.name} to another NAS`, words: "offsite remote wan internet wireguard tailscale vpn second site replicate bring back", run: async () => { await go("repos"); return offsite(r); } })),

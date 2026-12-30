@@ -37,6 +37,7 @@ from . import (
     offsite,
     ports,
     report,
+    reports,
     storage,
     update,
     vcenter_account,
@@ -580,7 +581,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         r.headers.setdefault("Cache-Control", "no-store" if req.url.path.startswith(("/api", "/agent")) else "no-cache")
         return r
 
-    for err, status in ((EngineError, 409), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
+    for err, status in ((EngineError, 409), (reports.ReportError, 400), (RepositoryError, 409), (VSphereError, 502), (GuestFSError, 409),
                         (instant.InstantError, 409), (offsite.OffsiteError, 409), (directory.DirectoryError, 409), (link.LinkError, 409),
                         (LineError, 409),
                         (update.UpdateError, 409), (alerts.AlertError, 409),
@@ -2005,6 +2006,21 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
             raise HTTPException(404)
         ok, body = report.monitor(engine)
         return JSONResponse(body, 200 if ok else 503)
+
+    @app.get("/api/report")
+    def make_report(req: Request, u=View, parts: Annotated[list[Literal[tuple(reports.PARTS)]], Query(min_length=1)] = ("overview",),
+                    period: Literal["1", "7", "30", "90", "month", "dates"] = "7", since: str = "", until: str = "",
+                    name: Annotated[str, Query(max_length=200)] = "", form: Literal["json", "html", "xlsx", "csv"] = "json"):  # fmt: skip
+        """A report about the parts and the period that were asked for: to look at, or as a file."""
+        if "audit" in parts and "admin" not in ROLES[u["role"]]:
+            raise HTTPException(403, "Only administrators may read the audit log")
+        r = reports.build(engine, list(parts), *reports.period(period, since, until), name, u["name"])
+        if form == "json":
+            return reports.shown(r, 2000)
+        write, kind = reports.FILES[form]
+        log(req, u, "report downloaded", f"{form}, {', '.join(parts)}, {reports.between(r)}")
+        named = f'attachment; filename="backup-report-{time.strftime("%Y-%m-%d")}.{form}"'
+        return Response(write(r), media_type=kind, headers={"Content-Disposition": named, "Cache-Control": "no-store"})
 
     @app.get("/api/audit")
     def audit(u=Admin, before: int = 1 << 60, limit: int = 200):
