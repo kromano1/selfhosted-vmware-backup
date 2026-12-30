@@ -28,7 +28,16 @@ Set these up in the console under **Settings > Alerts > Add an alert**. Each ser
 
 Restores are not reported, because somebody is watching them. Moving a started VM to storage is, because it goes on in the background.
 
-**An email can look the way you want.** Its subject can hold `{title}` (what happened), `{status}`, `{server}`, `{date}` and `{time}`, for example `{status}: {title}`. The email itself is HTML with colors and a table, plain text, or one short line for a phone or an address that turns email into text messages.
+**An email can look the way you want.** Its subject can hold `{title}` (what happened), `{status}`, `{server}`, `{date}` and `{time}`, for example `{status}: {title}`. The email itself is HTML with colors and tables, plain text, or one short line for a phone or an address that turns email into text messages.
+
+An email about a backup starts with one sentence that says how it went, on green, yellow or red. Below it are:
+
+1. The numbers: machines backed up, time taken, data read and new data stored.
+2. **Needs attention**: what failed and why, and when each of those machines had its last good backup. Machines with the same problem are together.
+3. Every machine with its result, type, sizes and time, failures first. At most 100, because Gmail cuts off longer emails. The CSV file has all of them.
+4. The start and end, the average speed, the free space and the next run.
+
+The summary looks the same, with your repositories, offsite copies and the newest backup of each machine. The button **Open the console** uses the name under which you opened the console when you last added or tested an alert. If that was a bare IP address there is no button, because mail filters distrust such links.
 
 HTML and plain text can come with **the details as a CSV file**, for a spreadsheet or a ticket system. After a backup it has a row for each VM: result, reason, full or incremental, consistency, size, newly stored data and duration. With the summary it has the newest backup of each VM. *Leave out names and details* leaves them out of the file too.
 

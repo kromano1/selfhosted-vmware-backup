@@ -294,7 +294,8 @@ def test_email(db, monkeypatch, port):
     assert log[0] == ("open", "mail.lan", port, port == 465) and ("starttls" in log) == (port == 587)
     assert ("login", "u", "secret-part") in log
     m = log[-1]
-    assert m["Subject"] == "[VMware Backup] Nightly failed" and m["From"] == "a@example.net" and "web_01" in m.get_content()
+    assert m["Subject"] == "[VMware Backup] Nightly failed" and m["From"] == "a@example.net"
+    assert "web_01" in m.get_body(("plain",)).get_content()
 
 
 @pytest.mark.parametrize("look", ["html", "text", "short", "", "csv", "html_csv"])
@@ -322,7 +323,7 @@ def test_subject_and_look_of_an_email(db, monkeypatch, look):
     else:
         assert "db_02" in text and "5 min" in text
     page = e.get_body(("html",))
-    assert (page is not None) == look.startswith("html")
+    assert (page is not None) == (look.startswith("html") or not look)
     files = list(e.iter_attachments())
     assert len(files) == look.endswith("csv")
     if files:

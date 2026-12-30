@@ -2,6 +2,14 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.21.0
+
+- Emails about backups have a new look. The top says in one sentence how it went, on green, yellow or red, with the main numbers below it.
+- What failed comes next, with the reason and the last good backup of each machine. Machines with the same problem are together.
+- Every machine is listed with its result, type, sizes and time, failures first. The free space and the next run are at the end.
+- The daily or weekly summary has the same look, with your repositories, offsite copies and the newest backup of each machine.
+- Email alerts from before 1.15 that never got a look of their own now use this one. You can still choose plain text under Settings, Alerts.
+
 ## 1.20.1
 
 - NAS shutdown, which keeps a NAS on while it is needed, has a tab of its own under Settings, and a button on the Repositories page. It was at the bottom of Alerts, where it was hard to find.

@@ -8,7 +8,7 @@ import secrets
 import time
 from datetime import datetime
 
-from . import __version__, alerts, offsite, update, watch
+from . import __version__, alerts, letter, offsite, update, watch
 
 DAY = 86400
 FINE = "All backups are fine"
@@ -155,8 +155,8 @@ def problems(f: dict, now: float) -> list[str]:
     return out
 
 
-def summary(engine, days: int, rows: list | None = None) -> tuple[str, str]:
-    """Title and text. With a list for rows, that gets one line for each VM."""
+def summary(engine, days: int, rows: list | None = None, mail: dict | None = None) -> tuple[str, str]:
+    """Title and text. With a list for rows, that gets one line for each VM. mail gets the parts for an email, see letter.py."""
     now = time.time()
     f = facts(engine, now - days * DAY)
     bad, vms = problems(f, now), f["vms"]
@@ -193,7 +193,51 @@ def summary(engine, days: int, rows: list | None = None) -> tuple[str, str]:
     if new := update.available():
         lines += ["", f"Version {new} is ready to install under Settings, Updates."]
     title = "Backups need attention" if bad or failed else FINE
+    if mail is not None:
+        mail.update(_letter(f, vms, bad, failed, good, lines[0], span, now, new))
     return title, "\n".join(lines)
+
+
+def _letter(f: dict, vms: list, bad: list, failed: list, good: int, verdict: str, span: str, now: float, new: str) -> dict:
+    """The summary as parts for an email."""
+    backups = [r for r in f["runs"] if r["kind"] == "backup"]
+    fine = sum(r["status"] in ("success", "warning") for r in backups)
+    free = [r for r in f["repos"] if "free" in r]
+    tiles = [[f"{good} of {len(vms)}", "Machines with a recent backup"]] if vms else []
+    tiles += [[f"{fine} of {len(backups)}", f"Backup jobs that worked, last {span}"]]
+    if free:
+        low = min(free, key=lambda r: r["free"] / (r["total"] or 1))
+        tiles.append([gb(low["free"]), f"Free on {low['name']}"])
+    grave = ("vCenter cannot", "is not available", "damaged", "No backup")
+    issues = [{"name": b, "tone": "bad" if any(g in b for g in grave) else "warn"} for b in bad]
+    lost = [[r["title"], "Failed", letter.when(r["started"]), r["error"] or "Some machines failed. See Activity."] for r in failed[:20]]
+
+    def state(v: dict) -> tuple[str, str, int]:
+        if not v["covered"]:
+            return "Not in any job", "warn", 1
+        return ("Late", "bad", 0) if is_late(v, now) else ("OK", "good", 2)
+
+    order = sorted(((*state(v), v) for v in vms), key=lambda x: (x[2], x[3]["name"].lower()))
+    store = [[r["name"], "Not available", "", ""] if "error" in r else
+             [r["name"], "Damaged files" if r["bad"] else "OK", f"{gb(r['free'])} of {gb(r['total'])}",
+              f"About {r['days']} days" if r["days"] is not None else ""] for r in f["repos"]]  # fmt: skip
+    away = [[r["name"], "Late" if r["late"] else "Copying now" if r["busy"] else "OK" if r["done"] else "Not finished yet",
+             letter.when(r["done"]) if r["done"] else "", f"{gb(r['space'][0])} of {gb(r['space'][1])}" if r["space"] else ""]
+            for r in f["remote"]]  # fmt: skip
+    tones = {"OK": "good", "Not available": "bad", "Damaged files": "bad", "Late": "bad"}
+    tables = [
+        {"title": f"Failed in the last {span}", "cols": [["Task", ""], ["Result", ""], ["When", "n"], ["Why", ""]], "rows": lost,
+         "tones": ["bad"] * len(lost)},
+        {"title": "Repositories", "cols": [["Name", ""], ["State", ""], ["Free", "n"], ["Full in", "nw"]], "rows": store, "say": ("Free",),
+         "tones": [tones.get(r[1], "") for r in store]},
+        {"title": "Offsite copies", "cols": [["Copy of", ""], ["State", ""], ["Last finished", "n"], ["Free there", "nw"]], "rows": away,
+         "say": ("Free there",), "tones": [tones.get(r[1], "") for r in away]},
+        {"title": "Machines", "cols": [["Machine", ""], ["State", ""], ["Newest backup", "n"]],
+         "rows": [[v["name"], word, letter.when(v["last"]) if v["last"] else "Never"] for word, _, _, v in order],
+         "tones": [t for _, t, _, _ in order]},
+    ]  # fmt: skip
+    facts = [["Update", f"Version {new} is ready to install under Settings, Updates"]] if new else []
+    return {"verdict": verdict, "tiles": tiles, "issues": issues, "tables": tables, "facts": facts}
 
 
 def tone(title: str) -> str:
@@ -212,9 +256,9 @@ def tick(engine, now: float) -> None:
         return
     engine.db.set_setting("reported", str(today.date()))
     try:
-        rows: list = []
-        title, text = summary(engine, 1 if how == "daily" else 7, rows)
-        for r in alerts.send(engine.db, alerts.message(title, "summary", text.split("\n"), tone=tone(title), rows=rows)):
+        rows, mail = [], {}
+        title, text = summary(engine, 1 if how == "daily" else 7, rows, mail)
+        for r in alerts.send(engine.db, alerts.message(title, "summary", text.split("\n"), tone=tone(title), rows=rows, mail=mail)):
             if r["error"]:
                 print(f"The summary to {r['name']} was not sent. {r['error']}", flush=True)
     except Exception as e:  # noqa: BLE001 - a broken mail server must not stop the scheduler

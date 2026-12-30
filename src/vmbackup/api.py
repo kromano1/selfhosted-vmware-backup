@@ -1880,21 +1880,24 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
         return {"ok": True}
 
     @app.get("/api/alerts")
-    def alert_list(u=Admin):
+    def alert_list(req: Request, u=Admin):
+        alerts.seen_at(db, req.headers.get("host", ""))
         return alerts.public(db)
 
     def test_message() -> dict:
-        rows: list = []
-        title, text = report.summary(engine, 1, rows)
+        rows, mail = [], {}
+        title, text = report.summary(engine, 1, rows, mail)
+        mail["verdict"] = f"This is a test, and this is how things are now. {mail['verdict']}"
         lines = ["This is a test from your backup server. This is how things are now:", "", *text.split("\n")]
-        return alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title), rows=rows)
+        return alerts.message(f"Test: {title}", "test", lines, key="vmbackup test", tone=report.tone(title), rows=rows, mail=mail)
 
     @app.post("/api/alerts/try")
     def alert_try(b: AlertDraft, req: Request, u=Admin):
         """Test what is in the form, before it is saved."""
         c = alerts.draft(db, b.model_dump(), b.id)
         log(req, u, "alert test", f"{c['name']} ({c['kind']})")
-        alerts.deliver(c, c["all"], test_message(), 1)
+        alerts.seen_at(db, req.headers.get("host", ""), sure=True)
+        alerts.deliver(c, c["all"], {**test_message(), "link": alerts.address(db)}, 1)
         return {"ok": True}
 
     @app.post("/api/alerts/test")
@@ -1921,6 +1924,7 @@ def create_app(db: Database, engine: Engine, setup_token: Path, fingerprint: str
     def alert_add(b: AlertIn, req: Request, u=Admin):
         prove(req, u, b.proof, "alerts")
         cid = alerts.save(db, b.model_dump(exclude={"proof", "id"}))
+        alerts.seen_at(db, req.headers.get("host", ""), sure=True)
         log(req, u, "alert added", f"{b.name} ({b.kind})")
         return {"id": cid}
 

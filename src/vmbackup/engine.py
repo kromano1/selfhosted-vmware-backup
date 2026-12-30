@@ -20,7 +20,23 @@ from typing import Any
 
 from pyVmomi import vim, vmodl
 
-from . import __version__, alerts, directory, goals, guestfs, instant, naspower, offsite, report, storage, update, vcenter_account, watch
+from . import (
+    __version__,
+    alerts,
+    directory,
+    goals,
+    guestfs,
+    instant,
+    letter,
+    naspower,
+    offsite,
+    report,
+    reports,
+    storage,
+    update,
+    vcenter_account,
+    watch,
+)
 from .agents import AgentHub
 from .db import Database
 from .devices import BlockDevice, LinuxDevices
@@ -659,13 +675,48 @@ class Engine:
                   {True: "Incremental", False: "Full"}.get(i.get("incremental"), ""), i.get("consistency", ""), big(i.get("size")),
                   big(i.get("stored")), "" if i.get("seconds") is None else round(i["seconds"]), title,
                   time.strftime("%Y-%m-%d %H:%M", time.localtime(started))] for i in items]  # fmt: skip
-        m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}", rows=rows if items else ())
+        m = alerts.message(f"{title} {words[status]}", status, lines, facts, key=f"vmbackup {kind} {title}", rows=rows if items else (),
+                           mail=self._letter(kind, status, error, run, good, started))  # fmt: skip
         try:
             for r in alerts.send(self.db, m, before):
                 if r["error"]:
                     run.log(f"The alert to {r['name']} was not sent. {r['error']}", "warning")
         except Exception as e:  # noqa: BLE001 - a broken alert must not fail a backup
             run.log(f"Alerts were not sent: {msg(e)}", "warning")
+
+    def _letter(self, kind: str, status: str, error: str, run: Run, good: int, started: float) -> dict | None:
+        """The long version for an email: with the last good backup of what failed, free space and the next run."""
+        items, stats, now, last = run.stats["items"], run.stats, time.time(), {}
+        try:
+            tiles = [[f"{good} of {len(items)}", "Machines backed up"]] if kind == "backup" and items else []
+            tiles += [[report.span(now - started), "Time taken"]]
+            tiles += [[report.size(stats[k]), name] for k, name in (("read", "Read"), ("stored", "New data stored")) if stats[k]]
+            facts = [["Task", reports.KINDS.get(kind, kind.capitalize())], ["Started", letter.when(started)],
+                     ["Finished", letter.when(now)]]  # fmt: skip
+            if stats["read"] and now - started > 1:
+                facts.append(["Average speed", f"{report.size(stats['read'] / (now - started))}/s"])
+            bad = {i["key"]: i["name"] for i in items if i["status"] == "failed" and i.get("key")}
+            space = ""
+            if run.repo:
+                try:
+                    u = self.usage(run.repo)
+                    space = f", {report.gb(u['free'])} of {report.gb(u['total'])} free"
+                    made = {}
+                    for p in self.points(run.repo) if bad else []:
+                        if p["vm_key"] in bad and p["created"] < started:
+                            made[p["vm_key"]] = max(p["created"], made.get(p["vm_key"], 0))
+                except Exception:  # noqa: BLE001 - its storage may be why the job failed, so go by what was seen last
+                    made = {k: p["created"] for k, p in (self.db.setting(f"newest:{run.repo}") or {}).items()}
+                last = {name: made.get(k) for k, name in bad.items()}
+            if stats.get("repo"):
+                facts.append(["Repository", f"{stats['repo']}{space}"])
+            j = self.db.one("SELECT j.next_run, j.enabled FROM runs r JOIN jobs j ON j.id=r.job WHERE r.id=?", run.id)
+            if j and j["enabled"] and (j["next_run"] or 0) > now:
+                facts.append(["Next run", letter.when(j["next_run"])])
+            return letter.of_run(kind, status, error, items, tiles, facts, last, alerts.STATUS, report.size, report.span)
+        except Exception as e:  # noqa: BLE001 - then the email has the short version
+            print(f"The long version of an email was not made: {msg(e)}", flush=True)
+            return None
 
     def external_run(self, kind: str, title: str, user: str) -> Run:
         """A run whose work happens elsewhere, such as in the guest agent."""
@@ -814,7 +865,7 @@ class Engine:
         if spec.get("select", "list") == "list" and not only:
             for u in set(spec["vms"]) - {v.instance_uuid for v in vms} - never:
                 nm = spec.get("names", {}).get(u, u)
-                run.stats["items"].append({"name": nm, "status": "failed", "error": "VM not found in vCenter"})
+                run.stats["items"].append({"name": nm, "key": u, "status": "failed", "error": "VM not found in vCenter"})
         if not vms:
             raise EngineError("No VMs match this job")
 
@@ -837,7 +888,7 @@ class Engine:
         run.stats.update(vms=len(vms) + len(run.stats["items"]), can_pause=True)
 
         def one(info) -> None:
-            item = {"name": info.name, "status": "running", "read": 0}
+            item = {"name": info.name, "key": info.instance_uuid, "status": "running", "read": 0}
             part = Part(run, item)
             run.stats["items"].append(item)
             try:

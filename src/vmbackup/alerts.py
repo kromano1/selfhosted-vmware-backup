@@ -24,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
+from . import letter
+
 NAME = "VMware Backup"
 PAUSES = (5, 20)  # before the second and the third try
 _state = threading.Lock()
@@ -469,25 +471,6 @@ def subject(template: str, m: dict) -> str:
     return cut(" ".join(text.split()), 250) or m["title"]
 
 
-def page(m: dict) -> str:
-    """The message as a small web page. Mail programs understand only tables and styles that are written on each part."""
-    font, esc = "font-family:Segoe UI,Helvetica,Arial,sans-serif", html.escape
-    lines = "".join(f'<p style="margin:0 0 10px">{esc(x)}</p>' if x.strip() else "" for x in m["lines"])
-    cell = "padding:6px 16px 6px 0;border-top:1px solid #dde5e3;vertical-align:top"
-    facts = "".join(f'<tr><td style="{cell};color:#50645f">{esc(k)}</td><td style="{cell}">{esc(v)}</td></tr>' for k, v in m["facts"])
-    return (
-        '<!doctype html><html><body style="margin:0;padding:24px 12px;background:#e8eeed;'
-        f'{font};font-size:15px;line-height:1.5;color:#132625">'
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">'
-        f'<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;background:#ffffff;text-align:left;'
-        f'border-top:5px solid #{COLOR[m["tone"]]:06x}"><tr><td style="padding:22px 24px;{font}">'
-        f'<h1 style="margin:0 0 14px;font-size:20px;line-height:1.3">{esc(m["title"])}</h1>{lines}'
-        + (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:14px">{facts}</table>' if facts else "")
-        + f'<p style="margin:18px 0 0;font-size:13px;color:#50645f">Sent by VMware Backup on {esc(socket.gethostname())}</p>'
-        "</td></tr></table></td></tr></table></body></html>"
-    )
-
-
 def sheet(m: dict) -> str:
     """The message as a CSV file: a line for each machine, or one line if it is not about machines."""
     rows = m.get("rows") or [["What", "Result", "Details", *(k for k, _ in m["facts"])],
@@ -506,11 +489,12 @@ def _email(f, m, c):
     e = EmailMessage()
     e["Subject"] = subject(f.get("subject", ""), m)
     e["From"], e["To"] = f.get("from") or f["to"].split(",")[0].strip(), f["to"]
-    look = f.get("body") or "text"  # as it was before there was a choice
-    first = [x for x in m["lines"] if x.strip()][:1]
-    e.set_content(cut(". ".join([m["title"], *first]), 160) if look == "short" else plain(m) or m["title"])
+    look = f.get("body") or "html"
+    say = (m.get("mail") or {}).get("verdict") or next((x for x in m["lines"] if x.strip()), "")
+    e.set_content(cut(". ".join(x for x in (m["title"], say) if x), 160) if look == "short" else letter.text(m) or m["title"])
     if look in ("html", "html_csv"):
-        e.add_alternative(page(m), subtype="html")  # beside the plain text, for programs that show only that
+        # Beside the plain text, for programs that show only that.
+        e.add_alternative(letter.page(m, STATUS.get(m["status"], m["status"])), subtype="html")
     if look in ("csv", "html_csv"):
         name = f"backup-{time.strftime('%Y-%m-%d-%H%M')}.csv"
         e.add_attachment(sheet(m).encode("utf-8-sig"), maintype="text", subtype="csv", filename=name)
@@ -560,11 +544,12 @@ def telegram_chats(token: str) -> list[dict]:
 
 
 def message(title: str, status: str, lines: list[str], facts: list[tuple[str, str]] = (), key: str = "", tone: str = "",
-            rows: list[list] = ()) -> dict:  # fmt: skip
-    """rows is the same as a table, with the names of the columns first, for whoever wants a file of it."""
+            rows: list[list] = (), mail: dict | None = None) -> dict:  # fmt: skip
+    """rows is the same as a table, with the names of the columns first, for whoever wants a file of it. mail is what only an
+    email has room for, see letter.py."""
     return {"id": uuid.uuid4().hex, "title": title, "status": status, "lines": [x for x in lines], "key": key or title,
             "facts": [(k, str(v)) for k, v in facts if v not in (None, "")], "tone": tone or TONE.get(status, "info"),
-            "rows": [list(r) for r in rows]}  # fmt: skip
+            "rows": [list(r) for r in rows], "mail": mail, "at": time.time()}  # fmt: skip
 
 
 def wants(c: dict, status: str, before: str = "") -> bool:
@@ -580,9 +565,9 @@ def wants(c: dict, status: str, before: str = "") -> bool:
 def deliver(c: dict, fields: dict, m: dict, tries: int = 3) -> None:
     """Send one message to one channel, or say in plain words why that did not work."""
     if c["brief"] and m["status"] in BRIEF:
-        m = {**m, "title": BRIEF[m["status"]], "lines": ["Open the console for the details."], "facts": [], "rows": []}
-    elif c["brief"]:
-        m = {**m, "lines": ["Open the console for the details."], "facts": [], "rows": []}
+        m = {**m, "title": BRIEF[m["status"]]}
+    if c["brief"]:
+        m = {**m, "lines": ["Open the console for the details."], "facts": [], "rows": [], "mail": None}
     for n in range(tries):
         try:
             SEND[c["kind"]](fields, m, c)
@@ -598,6 +583,19 @@ def deliver(c: dict, fields: dict, m: dict, tries: int = 3) -> None:
             time.sleep(max(err.again, PAUSES[n]))
 
 
+def address(db) -> str:
+    """Where the console is, for a link in an email. Not with a bare IP address: mail filters distrust those."""
+    at = db.setting("console", "")
+    return f"https://{at}/#activity" if at and not re.fullmatch(r"[\d.]+(:\d+)?|\[.*", at) else ""
+
+
+def seen_at(db, host: str, sure: bool = False) -> None:
+    """An administrator uses the console under this name. sure: they are setting up alerts now, so this one counts."""
+    old = db.setting("console", "")
+    if re.fullmatch(r"[A-Za-z0-9.-]{1,253}(:\d{1,5})?", host) and host != old and (sure or not old):
+        db.set_setting("console", host)
+
+
 def send(db, m: dict, before: str = "", only: str | None = None) -> list[dict]:
     """Send to every channel that wants this, side by side. Returns what happened to each."""
 
@@ -607,6 +605,7 @@ def send(db, m: dict, before: str = "", only: str | None = None) -> list[dict]:
         return c["enabled"] if m["status"] == "test" else wants(c, m["status"], before)
 
     todo = [c for c in load(db) if due(c)]
+    m = {**m, "link": address(db)}
 
     def one(c: dict) -> dict:
         error = ""
