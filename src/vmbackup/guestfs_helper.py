@@ -46,12 +46,30 @@ def guess(found):
     return names, os_name
 
 
+def start(sockets, cpus):
+    """Start the small machine that reads the disks. It fails now and then for no lasting reason, so try twice."""
+    global g
+    said = []
+    for again in (True, False):
+        for s in sockets:
+            g.add_drive_opts("", readonly=1, format="raw", protocol="nbd", server=["unix:" + s])
+        g.set_memsize(768)
+        g.set_smp(cpus)
+        try:
+            return g.launch()
+        except RuntimeError as e:
+            if not again:  # the last lines say more than the general advice that comes with the error
+                last = [x for x in "".join(said).splitlines() if x.strip()][-4:]
+                raise RuntimeError(" | ".join([str(e).splitlines()[0], *last])[:1000]) from e
+            g.close()  # one that did not start cannot be used again
+            g = guestfs.GuestFS(python_return_dict=True)
+            g.set_verbose(True)
+            g.set_event_callback(lambda ev, h, text, nums: said.append(text), guestfs.EVENT_APPLIANCE | guestfs.EVENT_LIBRARY)
+
+
 def do_open(sockets, quick=False, cpus=1):
-    for s in sockets:
-        g.add_drive_opts("", readonly=1, format="raw", protocol="nbd", server=["unix:" + s])
-    g.set_memsize(768)
-    g.set_smp(cpus)
-    g.launch()
+    start(sockets, cpus)
+    g.set_verbose(False)
     names, drives, os_name = {}, {}, ""
     found = g.list_filesystems() if quick else None
     if quick:
@@ -197,6 +215,6 @@ for line in sys.stdin:
     try:
         res = {"ok": OPS[req.pop("op")](**req)}
     except Exception as e:  # noqa: BLE001 - reported to the parent
-        res = {"error": str(e)[:500]}
+        res = {"error": str(e)[:1000]}
     sys.stdout.write(json.dumps(res) + "\n")
     sys.stdout.flush()

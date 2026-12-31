@@ -8,6 +8,7 @@ The console shows the part for each new version before you install it. One line 
 - Before a backup, the server checks that its host can reach the datastore of the VM's disks. If not, it names the host, the datastore and where to move the backup server.
 - If vCenter refuses to connect a disk, the server tries twice more. Right after a snapshot, a host sometimes does not know the files yet.
 - A disk that an earlier backup left connected to the backup server is named, with what to do about it.
+- Opening the files in a backup tries a second time by itself if the small machine that reads them does not start. If it still fails, the error says why.
 
 ## 1.21.0
 

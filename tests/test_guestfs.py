@@ -1,12 +1,15 @@
 """The volumes of an Ubuntu-like disk get the same names from a short look as from a full inspection."""
 
+import io
 import shutil
 import subprocess
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
-from vmbackup.guestfs import GuestFS
+from vmbackup.guestfs import HELPER, GuestFS
 
 SCRIPT = """
 part-init /dev/sda gpt
@@ -57,3 +60,40 @@ def test_volume_names_and_order(tmp_path):
             fs.close()
     names = [("/", "/dev/vg0/root"), ("/dev/vg0/data", "/dev/vg0/data"), ("/boot", "/dev/sda1")]
     assert seen == [names, names]
+
+
+@pytest.mark.parametrize("fails", [1, 2])
+def test_the_helper_machine_gets_a_second_try(fails, monkeypatch):
+    made = []
+
+    class Machine:
+        def __init__(self, **kw):
+            made.append(self)
+            self.drives, self.tell = 0, None
+
+        def add_drive_opts(self, *a, **kw):
+            self.drives += 1
+
+        def set_event_callback(self, f, events):
+            self.tell = f
+
+        def launch(self):
+            if len(made) <= fails:
+                if self.tell:
+                    self.tell(0, 0, "qemu: no memory\n", [])
+                raise RuntimeError("guestfs_launch failed.\nThis usually means...")
+
+        def __getattr__(self, name):  # close, set_memsize and so on
+            return lambda *a: None
+
+    fake = types.SimpleNamespace(GuestFS=Machine, EVENT_APPLIANCE=1, EVENT_LIBRARY=2)
+    monkeypatch.setitem(sys.modules, "guestfs", fake)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # it answers questions until there are no more
+    helper: dict = {}
+    exec(compile(HELPER.read_text(), str(HELPER), "exec"), helper)  # noqa: S102
+    if fails == 1:
+        helper["start"](["a", "b"], 1)
+    else:
+        with pytest.raises(RuntimeError, match=r"^guestfs_launch failed\. \| qemu: no memory$"):
+            helper["start"](["a", "b"], 1)
+    assert [m.drives for m in made] == [2, 2]
