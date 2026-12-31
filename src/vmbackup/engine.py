@@ -781,9 +781,10 @@ class Engine:
                     vc.detach(proxy, att)
                     self.db.x("DELETE FROM inflight WHERE id=?", row)
                     break
-                except Exception:  # noqa: BLE001
+                except Exception as e:  # noqa: BLE001
                     if attempt == 4:
-                        raise
+                        raise EngineError(f"{disk_file} could not be disconnected from the backup server. {msg(e)} "
+                                          "Restart the backup server, which then tries again.") from e  # fmt: skip
                     time.sleep(3)
 
     def warm(self) -> None:
@@ -1065,6 +1066,14 @@ class Engine:
                     "This VM's disks are encrypted. VMware only lets an encrypted VM attach them, so encrypt the "
                     "backup server VM's home files first (see docs/encrypted-vms.md)."
                 )
+            for d in disks:
+                try:
+                    why = vc.out_of_reach(proxy, d.file, vm)
+                except Exception as e:  # noqa: BLE001 - then connecting it says whether it works
+                    run.detail(f"{vm.name}: it was not checked whether the backup server can reach the disks: {msg(e)}")
+                    break
+                if why:
+                    raise EngineError(f"{d.label}: {why}")
             point = {
                 "id": pid, "vm_key": vm_key, "vm_name": vm.name, "moref": vm._moId, "vcenter": vc.host,
                 "kind": spec.get("type", "image"), "created": started, "consistency": consistency, "job": jid,

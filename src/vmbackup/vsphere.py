@@ -91,7 +91,13 @@ def store_of(file: str) -> str:
 
 
 def msg(e: Exception) -> str:
-    return getattr(e, "msg", None) or getattr(e, "localizedMessage", None) or str(e) or type(e).__name__
+    """What went wrong. vCenter often puts the real reason in a list next to a general sentence, so that belongs to it."""
+    text = getattr(e, "msg", None) or getattr(e, "localizedMessage", None) or str(e) or type(e).__name__
+    for x in getattr(e, "faultMessage", None) or []:
+        more = (getattr(x, "message", None) or "").strip()
+        if more and more not in text:
+            text = f"{text.rstrip()} {more}"
+    return text
 
 
 @dataclass
@@ -480,7 +486,46 @@ class VCenter:
 
     # ------------------------------------------------------------------ HotAdd
 
+    def out_of_reach(self, proxy, file: str, vm=None) -> str:
+        """Why the backup server cannot connect this disk, as far as that can be seen from outside. Empty if nothing is wrong."""
+        name, host = store_of(file), proxy.runtime.host
+        stores = {d.name: d for d in host.datastore}
+        if not name or not stores:
+            return ""
+
+        def sees(store, h) -> bool:
+            return any(m.key == h and m.mountInfo.accessible is not False for m in store.host)
+
+        if name in stores and sees(stores[name], host):
+            for d in proxy.config.hardware.device:
+                if isinstance(d, vim.vm.device.VirtualDisk) and getattr(d.backing, "fileName", "") == file:
+                    return (f"The disk is still connected to the backup server as {d.deviceInfo.label}, from an earlier backup. "
+                            "Restart the backup server, which then disconnects it. If it stays, remove it from the backup server's "
+                            "VM in vCenter, but do not tick to delete its files.")  # fmt: skip
+            return ""
+        store = stores.get(name) or next((d for d in (vm.datastore if vm else []) if d.name == name), None)
+        others = sorted(m.key.name for m in store.host if m.key != host and m.mountInfo.accessible is not False) if store else []
+        move = f"Move the backup server's VM to {' or '.join(others[:3])}, or move" if others else "Move"
+        return (f"The backup server runs on the host {host.name}, which cannot reach the datastore {name} with this disk. "
+                f"{move} the disk to a datastore that {host.name} can reach.")  # fmt: skip
+
     def attach(self, proxy, file: str, writable: bool) -> Attached:
+        """Hot-add a disk, and try again if vCenter refuses: right after a snapshot its host may not know the files yet."""
+        for tries in (2, 1, 0):
+            try:
+                return self._attach(proxy, file, writable)
+            except vim.fault.InvalidDeviceSpec as e:
+                if tries:
+                    time.sleep(3)
+                    continue
+                try:
+                    why = self.out_of_reach(proxy, file)
+                except Exception:  # noqa: BLE001 - what vCenter said is worth more
+                    why = ""
+                raise VSphereError(f"vCenter could not connect {file} to the backup server. {why or msg(e)}") from e
+        raise AssertionError
+
+    def _attach(self, proxy, file: str, writable: bool) -> Attached:
         """Hot-add a disk to the backup server.
 
         Read attachments are independent non-persistent: ESXi sends any write to a throwaway redo

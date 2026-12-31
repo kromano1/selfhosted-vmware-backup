@@ -11,3 +11,9 @@
 | Restoring a deleted VM in place | Its tags, permissions, DRS and HA rules, storage policies and PCI devices are not in the backup. Give it its tag again if a job picks VMs by tag. |
 | Backup server | One per vCenter, on Linux, on a host that sees the datastores |
 | Not supported | Standalone ESXi without vCenter, other hypervisors, tape, storage-array snapshots, continuous replication |
+
+## The host of the backup server has to reach the disks
+
+A backup connects the disks of a VM to the backup server's own VM. vCenter allows that only if the ESXi host that runs the backup server can reach the datastore they are on. So keep the backup server on a host that sees every datastore you back up, and VMs on shared storage rather than on the local disk of one host. If vCenter moves VMs between hosts by itself, add a rule that keeps the backup server on suitable hosts.
+
+When it does not work, the error names the host and the datastore. Older versions only said "Invalid configuration for device '0'".

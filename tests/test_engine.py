@@ -3,16 +3,17 @@ import os
 import secrets
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pytest
-from pyVmomi import vim
+from pyVmomi import vim, vmodl
 
 from vmbackup import report, watch
 from vmbackup.engine import EngineError
 from vmbackup.guestfs import GuestFSError
 from vmbackup.repository import BLOCK_SIZE as MB
 from vmbackup.repository import DiskReader
-from vmbackup.vsphere import VCenter, VSphereError, mac_type
+from vmbackup.vsphere import VCenter, VSphereError, mac_type, msg
 
 
 def job(e, **kw):
@@ -281,6 +282,70 @@ def test_failure_cleans_up(env):
     e.wait(e.engine.run_job(job(e), "t"), ("failed",))
     assert attached_count(e) == base and not snaps(e)
     assert not e.engine.repo(1).list_points()
+
+
+def refusal(text="Provided backing file is not accessible from host."):
+    """What vCenter sends: a general sentence, and the reason in a list next to it."""
+    f = vim.fault.InvalidDeviceSpec(msg="Invalid configuration for device '0'.")
+    f.faultMessage = [vmodl.LocalizableMessage(key="x", message=x) for x in ("Device: VirtualDisk.", text)]
+    return f
+
+
+def test_the_whole_reason_of_vcenter_is_kept():
+    assert msg(refusal()) == "Invalid configuration for device '0'. Device: VirtualDisk. Provided backing file is not accessible from host."
+    assert msg(vim.fault.InvalidDeviceSpec(msg="Plain")) == "Plain"
+
+
+def test_a_refused_disk_is_tried_again_and_then_explained(env, monkeypatch):
+    e, real, left = env, VCenter._attach, [2]
+    monkeypatch.setattr("vmbackup.vsphere.time.sleep", lambda s, r=time.sleep: r(min(s, 0.1)))
+
+    def flaky(self, *a):
+        if left[0]:
+            left[0] -= 1
+            raise refusal("The file is not known yet.")
+        return real(self, *a)
+
+    monkeypatch.setattr(VCenter, "_attach", flaky)
+    j = job(e)
+    fill(e, 0, MB)
+    e.wait(e.engine.run_job(j, "t"))
+    assert len(e.engine.repo(1).list_points(e.vm.instance_uuid)) == 1 and left[0] == 0
+
+    left[0] = 99
+    fill(e, 0, MB)
+    r = e.wait(e.engine.run_job(j, "t"), "failed")
+    why = json.loads(r["stats"])["items"][0]["error"]
+    assert "could not connect [" in why and "The file is not known yet." in why
+    assert not snaps(e) and left[0] == 96, "tried three times, and nothing stays behind"
+
+
+def test_a_datastore_out_of_reach_is_said_before_anything_is_connected(env, monkeypatch):
+    e = env
+    e.storage.log.clear()
+    real = VCenter.out_of_reach
+
+    class Host:
+        """The host of the backup server, with none of the datastores that count."""
+
+        _moId, name, datastore = "host-b", "esx-b", [SimpleNamespace(name="only-here", host=[])]
+
+    def elsewhere(self, proxy, file, vm=None):
+        assert real(self, proxy, file, vm) == "", "in the simulator everything is in reach"
+        return real(self, SimpleNamespace(runtime=SimpleNamespace(host=Host())), file, vm)
+
+    monkeypatch.setattr(VCenter, "out_of_reach", elsewhere)
+    r = e.wait(e.engine.run_job(job(e), "t"), "failed")
+    why = json.loads(r["stats"])["items"][0]["error"]
+    assert "runs on the host esx-b, which cannot reach the datastore" in why and "Move the backup server's VM to DC0_" in why
+    assert not any(x.startswith("attach") for x in e.storage.log) and not snaps(e)
+
+
+def test_a_disk_that_was_left_behind_is_named(env):
+    e, proxy = env, env.vc.vm(env.proxy.moref)
+    own = next(d for d in proxy.config.hardware.device if isinstance(d, vim.vm.device.VirtualDisk))
+    why = e.vc.out_of_reach(proxy, own.backing.fileName)
+    assert "still connected to the backup server as" in why and "do not tick to delete its files" in why
 
 
 def test_crash_recovery(env):

@@ -2,6 +2,13 @@
 
 The console shows the part for each new version before you install it. One line per change, for the person who runs the server.
 
+## 1.21.1
+
+- "Invalid configuration for device '0'" now comes with the reason. vCenter sends one with it, but only the first line was shown.
+- Before a backup, the server checks that its host can reach the datastore of the VM's disks. If not, it names the host, the datastore and where to move the backup server.
+- If vCenter refuses to connect a disk, the server tries twice more. Right after a snapshot, a host sometimes does not know the files yet.
+- A disk that an earlier backup left connected to the backup server is named, with what to do about it.
+
 ## 1.21.0
 
 - Emails about backups have a new look. The top says in one sentence how it went, on green, yellow or red, with the main numbers below it.
